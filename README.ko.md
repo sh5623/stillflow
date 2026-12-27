@@ -1,0 +1,47 @@
+<p align="center"><img src="web/src/stillflow/assets/Grove-Symbol.svg" width="60" alt=""></p>
+<h1 align="center">Stillflow</h1>
+<p align="center"><strong>여러 AI의 일, 한눈에.</strong><br>지금 진행 중인 일과 내 답을 기다리는 일을 Mac에서 확인하세요.</p>
+<p align="center"><a href="README.md">English</a> · 한국어</p>
+<p align="center">
+  <a href="https://github.com/sh5623/stillflow/releases/latest"><img alt="최신 버전" src="https://img.shields.io/github/v/release/sh5623/stillflow?color=12603e&label=Mac%20beta"></a>
+  <img alt="macOS 14 이상, Apple silicon" src="https://img.shields.io/badge/macOS_14%2B-Apple_silicon-163f2b">
+</p>
+
+<p align="center"><a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip"><strong>Mac용 다운로드</strong></a>　·　<a href="https://seungho-apps.vercel.app/stillflow?lang=ko&amp;watch=1">16초 소개 영상</a>　·　<a href="https://seungho-apps.vercel.app/stillflow?lang=ko">직접 체험하기</a></p>
+
+[![검색 필터 복원, 상품 데이터 가져오기, 주말 일정 정리가 하나의 보드에 흐릅니다. 답변이 필요한 배포 업무에는 분홍 매듭이 생깁니다.](media/stillflow-ko.gif)](https://seungho-apps.vercel.app/stillflow?lang=ko&watch=1)
+
+<p align="center"><sub>예시 업무 · <a href="media/light-ko.png">라이트</a> · <a href="media/dark-ko.png">다크</a> · <a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-ko.mp4">MP4</a></sub></p>
+
+## 보조 모니터에 켜 두세요
+
+Claude Code는 빌드 중이고 Codex는 검색을 고치고 있어요. 그사이 밤비에게 맡긴 배포가 결정을 기다립니다. 분홍색 매듭을 누르면 오른쪽에 맥락이 열려요. 답변과 승인은 원래 대화에서 이어 가세요.
+
+- **업무 흐름**　진행 중인 일은 선으로, 답변 요청은 매듭으로, 완료한 일은 체크로 표시합니다.
+- **위임한 일**　밤비의 요청과 Orca의 담당 세션이 같은 업무로 확인되면 한 줄에 모읍니다.
+- **공간과 색**　한 공간에서는 업무마다 은은한 그라데이션을 씁니다. 업무와 개인의 일이 함께 흐르면 공간별 색으로 구분합니다.
+- **한국어와 영어**　메뉴 언어를 바꿔도 업무 제목은 원문 그대로 남습니다.
+
+## 시작하기
+
+1. [최신 버전](https://github.com/sh5623/stillflow/releases/latest)을 내려받고 압축을 푼 뒤 **Stillflow.app**을 여세요. Apple silicon Mac과 macOS 14 이상이 필요합니다.
+2. 읽어 올 출처를 선택하세요. 연결 없이 빈 보드에서 직접 일을 추가해도 됩니다.
+3. 평소처럼 각 앱에서 업무를 진행하세요. 보조 모니터를 포함해 보드가 보이는 동안 약 3초마다 갱신합니다. **⌘,** 로 설정을 열 수 있어요.
+
+베타는 로컬 서명본으로 Apple 공증 전입니다. macOS에서 실행을 차단할 수 있습니다. [소스에서 직접 빌드](CONTRIBUTING.md)할 수 있으며, 릴리스마다 SHA-256 체크섬을 제공합니다.
+
+| 출처 | 볼 수 있는 내용 |
+| --- | --- |
+| Claude Code | 실행 중인 로컬 세션 |
+| Codex | 최근 로컬 세션의 업무 이벤트 |
+| Orca | 설치된 Orca CLI가 알려 주는 세션 |
+| 밤비 | 선택한 Orca 봇 프로필의 업무, 위임과 질문 |
+| 로컬 폴더 | 선택한 폴더의 마크다운 문서 |
+
+## 데이터와 지원 범위
+
+AI 계정 암호를 요구하지 않습니다. 연결한 출처는 읽기 전용이고 답변 전송, 승인, 에이전트 실행은 지원하지 않습니다. 직접 추가한 일과 답변은 추가 암호화 없이 이 기기의 JSON 파일에 저장합니다. 개인 공간을 숨겨도 기록은 남습니다. [저장 위치와 권한](PRIVACY.md)을 확인하세요.
+
+짧거나 기록이 없는 세션은 놓칠 수 있고 일부 종료된 세션은 목록에서 사라집니다. 담당 세션을 확인하지 못하면 같은 업무가 두 줄로 보일 수 있습니다. 피클, 뮤즈, 닷츠는 직접 추가한 일에 붙이는 표시입니다. 웹사이트에는 개발 예정 기능을 보여주는 체험도 포함돼요.
+
+[문제 신고](https://github.com/sh5623/stillflow/issues/new/choose) · [개발 안내](CONTRIBUTING.md) · [변경 내역](CHANGELOG.md) · [외부 자산 안내](NOTICE.md)

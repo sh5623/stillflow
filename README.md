@@ -1,0 +1,47 @@
+<p align="center"><img src="web/src/stillflow/assets/Grove-Symbol.svg" width="60" alt=""></p>
+<h1 align="center">Stillflow</h1>
+<p align="center"><strong>Many agents. One clear view.</strong><br>See what’s running on your Mac and where your reply is needed.</p>
+<p align="center">English · <a href="README.ko.md">한국어</a></p>
+<p align="center">
+  <a href="https://github.com/sh5623/stillflow/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sh5623/stillflow?color=12603e&label=Mac%20beta"></a>
+  <img alt="macOS 14 and later, Apple silicon" src="https://img.shields.io/badge/macOS_14%2B-Apple_silicon-163f2b">
+</p>
+
+<p align="center"><a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip"><strong>Download for Mac</strong></a>　·　<a href="https://seungho-apps.vercel.app/stillflow?watch=1">Watch the 16s tour</a>　·　<a href="https://seungho-apps.vercel.app/stillflow">Try the interactive preview</a></p>
+
+[![A Mac board follows a deployment, a catalog import and a search task in light and dark mode. A pink knot marks the deployment that needs a reply.](media/stillflow-en.gif)](https://seungho-apps.vercel.app/stillflow?watch=1)
+
+<p align="center"><sub>Sample tasks · <a href="media/light-en.png">Light</a> · <a href="media/dark-en.png">Dark</a> · <a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-en.mp4">MP4</a></sub></p>
+
+## A board you can leave open
+
+Your build is running in Claude Code, Codex is fixing search, and a task you delegated through Orca is waiting for a decision. Glance at Stillflow to find the pink knot. Open that row for context, then reply in the original session.
+
+- **Follow the work.** Lines show active tasks. A knot means it’s your turn. A check marks completed work.
+- **See a handoff once.** A Bambi assignment and its Orca worker share one row when their identifiers match.
+- **Keep your place.** Details open on the right. Pick one source or one space without moving the time axis.
+- **Use either language.** The interface switches between English and Korean. Your task titles stay in their original language.
+
+## Get started
+
+1. Download the [latest release](https://github.com/sh5623/stillflow/releases/latest), unzip it and open **Stillflow.app**. Requires an Apple silicon Mac with macOS 14 or later.
+2. Select the sources you want to read. You can also start with an empty board and add tasks yourself.
+3. Keep working in your usual apps. The board checks for activity about every three seconds while visible, including on a second display. Open **Settings** with **⌘,**.
+
+The beta is locally signed and has no Apple notarization. macOS may block a downloaded copy. You can [build it locally](CONTRIBUTING.md). Each release includes SHA-256 checksums.
+
+| Source | What appears |
+| --- | --- |
+| Claude Code | Active local sessions |
+| Codex | Task events from recent local sessions |
+| Orca | Sessions reported by the installed Orca CLI |
+| Bambi | Tasks, assignments and questions from the selected Orca bot profile |
+| Local folder | Markdown notes from a folder you choose |
+
+## Data and limits
+
+The app reads local sources and runs the installed Orca CLI. It does not ask for AI account passwords or send replies, approve actions, or run your agents. Manual tasks and saved replies are stored in a local JSON file without additional encryption. Hiding personal tasks only changes what is displayed. See [data and permissions](PRIVACY.md).
+
+Very brief or unlogged sessions can be missed. Some completed sessions leave the live list. If the link between two sessions cannot be verified, they can appear separately. Pickle, Meta Muse and dots are labels for manually added tasks. The website includes concept previews of future workflows.
+
+[Report an issue](https://github.com/sh5623/stillflow/issues/new/choose) · [Build and contribute](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Third-party notices](NOTICE.md)

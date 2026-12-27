@@ -1,0 +1,13 @@
+# Releases
+
+## [0.2.1](https://github.com/sh5623/stillflow/releases/tag/v0.2.1)
+
+First standalone public beta for Apple silicon Macs running macOS 14 or later.
+
+- Follow Claude Code, Codex, Orca and Bambi on one board.
+- Use subtle task gradients in one space and distinct colors across two spaces.
+- Open settings with ⌘, and switch between English and Korean or light and dark appearance.
+- Pause periodic reads when the board is hidden and reuse recent assignment metadata.
+- Use the right panel to inspect work without shifting the timeline.
+
+The connectors are read-only. Replies and approvals still happen in the source app. The archive is locally signed and has not been notarized by Apple.

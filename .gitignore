@@ -1,0 +1,11 @@
+/target/
+/web/dist/
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
+/macos/.build/
+.DS_Store
+.env*
+*.log
+
+/.tools/

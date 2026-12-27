@@ -1,0 +1,1020 @@
+import {
+  ArrowUpRight,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Inbox,
+  Layers2,
+  Moon,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sun,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import { desktop, request } from "@/desktop/bridge";
+import { flowKeys, useSnapshot } from "@/features/flow/api/useSnapshot";
+import { useMotion } from "@/features/flow/useMotion";
+import { queryClient } from "@/lib/query-client";
+
+import { Agent } from "./Agent";
+import moonLogo from "./assets/Grove-Night.svg?no-inline";
+import logo from "./assets/Grove-Wordmark.svg?no-inline";
+import { Picker, SourceForm, TaskForm, type Localize } from "./Forms";
+import { usePulse, feedKeys, overlay, feedTitle } from "./live";
+import {
+  collect,
+  localItem,
+  newest,
+  priority,
+  relative,
+  type Book,
+  type Item,
+  type Space,
+  type Stage,
+  type Task,
+} from "./model";
+import { readBook, readSources, writeBook, type SourceSettings } from "./store";
+import { Thread } from "./Thread";
+import { assignTones, singleFlow, type Tones } from "./tones";
+
+import "./stillflow.css";
+
+const areas = ["work", "personal"] as const;
+type Pane =
+  | "activity"
+  | "mine"
+  | "done"
+  | "memory"
+  | "decisions"
+  | "find"
+  | "settings"
+  | "new"
+  | "edit"
+  | "sources";
+function useDark() {
+  const [night, set] = useState(
+    () => window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false,
+  );
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const changed = () => set(media.matches);
+    media?.addEventListener("change", changed);
+    return () => media?.removeEventListener("change", changed);
+  }, []);
+  return night;
+}
+function dateLabel(t: number | null, en: boolean) {
+  if (t === null) return "—";
+  return new Date(t).toLocaleString(en ? "en-GB" : "ko-KR", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+const englishSources: Record<string, string> = {
+  "에이전트 대화": "Agent conversations",
+  자동화: "Automations",
+  "자동화 실행": "Automation runs",
+  "이전 작업 (2,000건 초과)": "Older tasks (over 2,000)",
+  "에이전트 작업·위임": "Agent tasks and assignments",
+  "FE 일일 보고": "Frontend daily reports",
+  "실행 장부": "Activity log",
+};
+export default function Stillflow() {
+  const [library, setBook] = useState<Book>();
+  const [sources, setSources] = useState<SourceSettings>();
+  const [error, report] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void Promise.all([readBook(), desktop ? readSources() : undefined])
+      .then(([book, connections]) => {
+        if (live) {
+          setBook(book);
+          setSources(connections);
+        }
+      })
+      .catch(() => {
+        if (live) report(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+  const en = library
+    ? library.language === "en"
+    : navigator.language.toLowerCase().startsWith("en");
+  const l: Localize = (ko, english) => (en ? english : ko);
+  useEffect(() => {
+    document.title = "Stillflow";
+    document.documentElement.lang = en ? "en" : "ko";
+  }, [en]);
+  if (error)
+    return (
+      <div className="sf sf-welcome">
+        <div role="alert">
+          <h2>{l("저장한 기록을 열 수 없습니다.", "Couldn’t open your saved tasks.")}</h2>
+          <p>
+            {l(
+              "기존 파일은 변경하지 않았습니다. 저장 공간과 접근 권한을 확인하세요.",
+              "Your file is unchanged. Check free space and file access.",
+            )}
+          </p>
+          <button className="sf-solid" onClick={() => location.reload()}>
+            {l("다시 시도", "Retry")}
+          </button>
+        </div>
+      </div>
+    );
+  if (!library)
+    return (
+      <div className="sf sf-welcome">
+        <img src={logo} width="160" alt="Stillflow" />
+      </div>
+    );
+  const configure = async (values: SourceSettings) => {
+    const applied = await request<SourceSettings>("configure", { values });
+    await queryClient.cancelQueries({ queryKey: flowKeys.snapshot() });
+    queryClient.removeQueries({ queryKey: flowKeys.snapshot() });
+    await queryClient.cancelQueries({ queryKey: feedKeys });
+    queryClient.removeQueries({ queryKey: feedKeys });
+    setSources(applied);
+  };
+  if (sources && !sources.configured)
+    return (
+      <div className="sf sf-welcome">
+        <SourceForm
+          initial={sources}
+          onApply={configure}
+          first
+          l={l}
+          onLanguage={async () => {
+            const next: Book = { ...library, language: en ? "ko" : "en" };
+            await writeBook(next);
+            setBook(next);
+          }}
+        />
+      </div>
+    );
+  return (
+    <Board book={library} setBook={setBook} sources={sources} configure={configure} l={l} en={en} />
+  );
+}
+function Board({
+  book,
+  setBook,
+  sources,
+  configure,
+  l,
+  en,
+}: {
+  book: Book;
+  setBook: (b: Book) => void;
+  sources: SourceSettings | undefined;
+  configure: (s: SourceSettings) => Promise<void>;
+  l: Localize;
+  en: boolean;
+}) {
+  const query = useSnapshot(),
+    motion = useMotion(),
+    systemNight = useDark();
+  const { live, enabled, feeds } = usePulse(sources);
+  const [includeWaiting, showWaiting] = useState(false);
+  const [filter, filterBy] = useState("");
+  const refresh = () => {
+    if (desktop) void query.refetch();
+    if (enabled) void live.refetch();
+  };
+  const night = book.theme === "system" ? systemNight : book.theme === "dark";
+  const [space, pickSpace] = useState<Space | "all">("all"),
+    [pane, setPane] = useState<Pane>("activity");
+  const [selected, select] = useState(""),
+    [highlight, light] = useState(""),
+    [term, search] = useState("");
+  const [busy, wait] = useState(false),
+    [warning, warn] = useState(false);
+  const [now, tick] = useState(Date.now),
+    lock = useRef(false),
+    before = useRef<HTMLButtonElement | null>(null);
+  const [release, untie] = useState("");
+  const [remove, confirm] = useState(false);
+  const [answer, reply] = useState("");
+  const [msg, message] = useState("");
+  const records = useMemo(() => collect(query.data), [query.data]);
+  const { rows, unavailable } = live.data ?? {};
+  const all = useMemo(
+    () => [
+      ...book.tasks.map(localItem),
+      ...overlay(records, rows && unavailable ? { rows, unavailable } : undefined, live.isError),
+    ],
+    [book.tasks, records, rows, unavailable, live.isError],
+  );
+  const [assigned, remember] = useState<Tones>(() => assignTones(new Map(), all));
+  const tones = useMemo(() => assignTones(assigned, all), [assigned, all]);
+  if (tones !== assigned) remember(tones);
+  const visible = all.filter(
+    (t) => (book.personal || t.space !== "personal") && (space === "all" || t.space === space),
+  );
+  const filtered = filter ? visible.filter((t) => t.live?.sources.includes(filter)) : visible;
+  const active = filtered
+    .filter(
+      (t) =>
+        t.source !== "memory" &&
+        t.stage !== "done" &&
+        (t.source !== "question" || t.stage === "reply"),
+    )
+    .sort(priority);
+  const focus = visible.find((t) => t.id === selected);
+  const mine = active.filter((t) => t.stage === "reply"),
+    done = filtered.filter((t) => t.source !== "memory" && t.stage === "done").sort(newest);
+  const memory = visible.filter((t) => t.source === "memory").sort(newest);
+  const decisions = visible.filter((t) => t.source === "question").sort(newest);
+  const byTime = [...filtered].sort(newest);
+  const list =
+    pane === "mine"
+      ? mine
+      : pane === "done"
+        ? done
+        : pane === "memory"
+          ? memory
+          : pane === "decisions"
+            ? decisions
+            : pane === "find"
+              ? byTime.filter((t) =>
+                  [t.title, t.live?.project ?? "", ...t.agents, ...t.details]
+                    .join(" ")
+                    .toLowerCase()
+                    .includes(term.toLowerCase().trim()),
+                )
+              : byTime.slice(0, 8);
+  const primary = active.filter(
+    (t) => !enabled || t.stage !== "waiting" || t.task || t.live?.stale,
+  );
+  const waiting = active.length - primary.length;
+  const rolling =
+    includeWaiting || !primary.length
+      ? active.length
+        ? active
+        : filter
+          ? filtered.slice(0, 4)
+          : done.slice(0, 4)
+      : primary;
+  const vary = singleFlow(rolling);
+  const pulse = live.data;
+  const broken = live.isError || !!pulse?.unavailable.length;
+  const sync = live.dataUpdatedAt || query.data?.checked;
+  const stats = filtered.filter((t) => t.live && t.stage === "running").length;
+  const history = focus && rolling.some((t) => t.id === selected) ? rolling : list;
+  const pos = history.findIndex((t) => t.id === selected);
+  const status: Record<Stage, string> = {
+    running: l("진행 중", "In progress"),
+    reply: l("내 차례", "Your turn"),
+    done: l("완료", "Done"),
+    waiting: l("대기 중", "Waiting"),
+    issue: l("확인 필요", "Check status"),
+  };
+  const spaceName = (s: Space) => (s === "work" ? l("업무", "Work") : l("개인", "Personal"));
+  const origin = (t: Item) =>
+    t.live
+      ? t.live.sources.map((k) => feedTitle(k, en)).join(" · ")
+      : t.source === "manual"
+        ? l("직접 추가", "Manual")
+        : t.source === "orca"
+          ? "Orca"
+          : t.source === "question"
+            ? l("확인할 질문", "Question")
+            : t.source === "memory"
+              ? l("기억", "Memory")
+              : l("내 할 일", "My tasks");
+  const header: Record<Pane, string> = {
+    activity: l("최근 활동", "Activity"),
+    mine: l("내 차례", "Your turn"),
+    done: l("완료한 일", "Completed"),
+    memory: l("기억", "Memory"),
+    decisions: l("확인할 질문", "Questions"),
+    find: l("검색", "Search"),
+    settings: l("설정", "Settings"),
+    new: l("새로운 일", "New task"),
+    edit: l("수정", "Edit task"),
+    sources: l("업무 가져오기", "Work sources"),
+  };
+  const hide = () => {
+    select("");
+    confirm(false);
+    reply("");
+    message("");
+    light("");
+  };
+  const open = (id: string) => {
+    if (["settings", "edit", "sources", "new"].includes(pane)) setPane("activity");
+    hide();
+    select(id);
+    if (document.activeElement instanceof HTMLButtonElement)
+      before.current = document.activeElement;
+  };
+  const show = (p: Pane) => {
+    if (["settings", "new", "memory", "decisions", "sources"].includes(p)) filterBy("");
+    hide();
+    setPane(p);
+    search("");
+  };
+  const close = () => {
+    if (focus) {
+      if (pane === "edit") setPane("activity");
+      hide();
+      before.current?.focus({ preventScroll: true });
+    } else show("activity");
+  };
+  const switchSpace = (s: Space | "all") => {
+    pickSpace(s);
+    filterBy("");
+    show("activity");
+  };
+
+  useEffect(() => {
+    const update = () => {
+      if (!document.hidden) tick(Date.now());
+    };
+    const id = setInterval(update, 15000);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  useEffect(() => {
+    if (!release) return;
+    const id = setTimeout(() => untie(""), 850);
+    return () => clearTimeout(id);
+  }, [release]);
+  useEffect(() => {
+    if (!msg) return;
+    const id = setTimeout(() => message(""), 3200);
+    return () => clearTimeout(id);
+  }, [msg]);
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        show("find");
+        return;
+      }
+      if (
+        (e.target instanceof HTMLElement && e.target.closest("input,textarea,select")) ||
+        e.altKey ||
+        e.metaKey ||
+        e.ctrlKey
+      )
+        return;
+      if (e.key.toLowerCase() === "d" && !e.repeat)
+        void persist({ ...book, theme: night ? "light" : "dark" });
+      if (e.key.toLowerCase() === "n" && !e.repeat) show(pane === "mine" ? "activity" : "mine");
+      if (focus && pane !== "edit" && ["ArrowDown", "ArrowUp"].includes(e.key)) {
+        const item = history[pos + (e.key === "ArrowDown" ? 1 : -1)];
+        if (item) {
+          e.preventDefault();
+          open(item.id);
+        }
+      }
+    };
+    const settings = () => show("settings");
+    window.addEventListener("keydown", key);
+    window.addEventListener("stillflow-settings", settings);
+    return () => {
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("stillflow-settings", settings);
+    };
+  });
+  async function persist(next: Book, after?: () => void) {
+    if (lock.current) return;
+    lock.current = true;
+    wait(true);
+    warn(false);
+    try {
+      await writeBook(next);
+      setBook(next);
+      tick(Date.now);
+      after?.();
+    } catch {
+      warn(true);
+    } finally {
+      wait(false);
+      lock.current = false;
+    }
+  }
+  useEffect(() => {
+    if (pane === "new" || pane === "find" || pane === "edit")
+      document.querySelector<HTMLInputElement>(".sf-panel input")?.focus();
+  }, [pane]);
+  function save(task: Task) {
+    const updated = task;
+    const answerGiven = focus?.stage === "reply" && task.stage === "running";
+    void persist(
+      { ...book, tasks: [updated, ...book.tasks.filter((t) => t.id !== task.id)] },
+      () => {
+        if (answerGiven && !motion.paused) untie(task.id);
+        if (space !== "all" && task.space !== space) pickSpace(task.space);
+        filterBy("");
+        show("activity");
+        open(task.id);
+        if (answerGiven) message(l("이 기기에 답변을 저장했어요.", "Reply saved on this device."));
+      },
+    );
+  }
+  function detail(t: Item) {
+    const m = t.task;
+    return (
+      <div className="sf-detail" key={t.id}>
+        <div className="sf-kicker">
+          {spaceName(t.space)}　/　{origin(t)}
+        </div>
+        <h2>{t.title}</h2>
+        {t.live?.project && <small className="sf-project">{t.live.project}</small>}
+        {t.live?.stale && (
+          <small className="sf-danger">
+            {l(
+              "마지막으로 확인한 기록입니다. 현재 상태를 확인하지 못했어요.",
+              "Last known record. Live status is unavailable.",
+            )}
+          </small>
+        )}
+        <div className="sf-people">
+          {t.agents.map((a) => (
+            <Agent key={a} name={a === "Bambi" ? feedTitle("bambi", en) : a} />
+          ))}
+          <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
+        </div>
+        {t.details.map((line, i) => (
+          <p key={i}>{line}</p>
+        ))}
+        <div className="sf-time">
+          {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
+        </div>
+        {m && (
+          <>
+            {t.stage === "reply" && (
+              <form
+                className="sf-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (answer.trim())
+                    save({ ...m, updated: Date.now(), answer: answer.trim(), stage: "running" });
+                }}
+              >
+                <label>
+                  {l("내 답변", "My reply")}
+                  <textarea
+                    required
+                    value={answer}
+                    maxLength={1000}
+                    onChange={(e) => reply(e.target.value)}
+                  />
+                </label>
+                <small>
+                  {l(
+                    "이 기기에만 저장하며 AI에 전송하지 않아요.",
+                    "Stored on this device, not sent to the AI.",
+                  )}
+                </small>
+                <button className="sf-solid" disabled={busy || !answer.trim()}>
+                  {l("답변 저장하고 계속", "Save and resume")}
+                </button>
+              </form>
+            )}
+            <div className="sf-actions">
+              <button
+                className="sf-solid"
+                disabled={busy}
+                onClick={() =>
+                  save({
+                    ...m,
+                    updated: Date.now(),
+                    stage: m.stage === "done" ? "running" : "done",
+                  })
+                }
+              >
+                <Check size={17} />
+                {m.stage === "done" ? l("다시 열기", "Reopen") : l("완료로 표시", "Mark done")}
+              </button>
+              <button onClick={() => setPane("edit")}>{l("수정", "Edit")}</button>
+              {remove ? (
+                <>
+                  <button
+                    className="sf-danger"
+                    disabled={busy}
+                    onClick={() =>
+                      void persist(
+                        { ...book, tasks: book.tasks.filter((k) => k.id !== m.id) },
+                        () => show("activity"),
+                      )
+                    }
+                  >
+                    {l("삭제 확인", "Confirm delete")}
+                  </button>
+                  <button onClick={() => confirm(false)}>{l("취소", "Cancel")}</button>
+                </>
+              ) : (
+                <button className="sf-danger" onClick={() => confirm(true)}>
+                  {l("삭제", "Delete")}
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        {!m && t.stage === "reply" && (
+          <p className="sf-call">
+            {l(
+              "답변과 승인은 원래 대화에서 진행하세요. 처리되면 새로 고칠 때 반영됩니다.",
+              "Reply or approve in the original conversation. Changes appear on refresh.",
+            )}
+          </p>
+        )}
+        {t.links.map((url, i) => (
+          <a className="sf-solid" key={url} href={url} target="_blank" rel="noopener noreferrer">
+            {l("Slack에서 열기", "Open in Slack")} {t.links.length > 1 ? i + 1 : ""}
+            <ArrowUpRight size={16} />
+          </a>
+        ))}
+      </div>
+    );
+  }
+  const settings = (
+    <div className="sf-form sf-settings" aria-busy={busy}>
+      <label>
+        {l("화면 언어", "Language")}
+        <Picker
+          value={book.language}
+          onChange={(e) =>
+            void persist({ ...book, language: e.target.value === "en" ? "en" : "ko" })
+          }
+        >
+          <option value="ko">{l("한국어", "Korean")}</option>
+          <option value="en">English</option>
+        </Picker>
+      </label>
+      <small>
+        {l(
+          "업무 제목과 대화 내용은 원문으로 표시합니다.",
+          "Task titles and conversations stay in their original language.",
+        )}
+      </small>
+      <label>
+        {l("화면 모드", "Appearance")}
+        <Picker
+          value={book.theme}
+          onChange={(e) => void persist({ ...book, theme: e.target.value as Book["theme"] })}
+        >
+          <option value="system">{l("시스템 설정", "System")}</option>
+          <option value="light">{l("라이트", "Light")}</option>
+          <option value="dark">{l("다크", "Dark")}</option>
+        </Picker>
+      </label>
+      <label className="sf-switch">
+        <input
+          type="checkbox"
+          checked={book.personal}
+          disabled={busy}
+          onChange={() =>
+            void persist({ ...book, personal: !book.personal }, () => {
+              pickSpace("all");
+              hide();
+            })
+          }
+        />
+        {l("개인 공간 표시", "Show personal space")}
+      </label>
+      <small>
+        {l(
+          "끄면 보드, 검색, 최근 활동에서 개인 기록이 숨겨집니다.",
+          "Hide personal records from the board, search and activity.",
+        )}
+      </small>
+      {sources ? (
+        <button className="sf-soft" onClick={() => show("sources")}>
+          {l("실시간 연결과 문서 폴더", "Live sources and documents")}
+          <ArrowRight size={16} />
+        </button>
+      ) : null}
+      <small>
+        {l(
+          "직접 추가한 일과 답변은 이 기기에만 저장돼요.",
+          "Tasks and replies you add stay on this device.",
+        )}
+      </small>
+    </div>
+  );
+  const inForm = pane === "new" || pane === "edit";
+  const label = (t: Item) =>
+    t.live?.stale
+      ? l("연결 확인 중", "Reconnecting")
+      : t.source === "memory"
+        ? l("문서", "Document")
+        : t.stage === "reply"
+          ? l("내 답변 대기", "Awaiting reply")
+          : status[t.stage];
+
+  return (
+    <div
+      className={`sf ${night ? "night" : ""} ${motion.paused ? "still" : ""} ${focus || pane !== "activity" ? "peek" : ""}`}
+    >
+      <div className="sf-bar">
+        <button className="sf-logo" onClick={() => switchSpace("all")} aria-label="Stillflow">
+          <img src={night ? moonLogo : logo} alt="Stillflow" />
+        </button>
+        <div className="sf-tabs">
+          {(["all", ...areas] as const).map((a) =>
+            a === "personal" && !book.personal ? null : (
+              <button key={a} aria-pressed={space === a} onClick={() => switchSpace(a)}>
+                {a === "all" ? l("전체 보기", "All") : spaceName(a)}
+              </button>
+            ),
+          )}
+        </div>
+        <div className="sf-tools">
+          <button
+            onClick={() => show("decisions")}
+            title={header.decisions}
+            aria-label={header.decisions}
+          >
+            <Layers2 />
+            <span>{header.decisions}</span>
+            {decisions.length > 0 && <b>{decisions.length}</b>}
+          </button>
+          <button onClick={() => show("memory")} title={header.memory} aria-label={header.memory}>
+            <BookOpen />
+            <span>{header.memory}</span>
+          </button>
+          <button onClick={() => show("find")} title={header.find} aria-label={header.find}>
+            <Search />
+          </button>
+          <button
+            disabled={busy}
+            onClick={() => void persist({ ...book, theme: night ? "light" : "dark" })}
+            aria-label={night ? l("라이트 모드", "Light mode") : l("다크 모드", "Dark mode")}
+          >
+            {night ? <Sun /> : <Moon />}
+          </button>
+          <button
+            onClick={() => show("settings")}
+            title={header.settings}
+            aria-label={header.settings}
+          >
+            <Settings />
+          </button>
+          <button
+            className="sf-mine"
+            aria-pressed={pane === "mine"}
+            onClick={() => show(pane === "mine" ? "activity" : "mine")}
+          >
+            <Inbox />
+            {header.mine}
+            <b>{mine.length}</b>
+          </button>
+        </div>
+      </div>
+      {(warning || query.isError || !!query.data?.unavailable.length) && (
+        <div className="sf-warning" role="alert">
+          {warning
+            ? l("저장하지 못했어요. 저장 공간을 확인하세요.", "Unable to save. Check storage.")
+            : query.isError
+              ? l(
+                  "가져온 기록을 갱신하지 못했어요. 직접 추가한 일은 계속 사용할 수 있습니다.",
+                  "Sync failed. You can still manage tasks on this device.",
+                )
+              : l("일부 기록을 읽지 못했어요.", "Some records are unavailable.") +
+                " " +
+                query.data?.unavailable
+                  .map((name) => (en ? (englishSources[name] ?? name) : name))
+                  .join(", ")}{" "}
+          <button
+            onClick={() => {
+              warn(false);
+              refresh();
+            }}
+          >
+            {l("다시 시도", "Retry")}
+          </button>
+        </div>
+      )}
+      {enabled && (
+        <div className="sf-pulse" data-status={broken ? "offline" : "on"}>
+          <button
+            className="sf-sync"
+            onClick={() => {
+              filterBy("");
+              show("sources");
+            }}
+          >
+            <i />{" "}
+            {broken
+              ? l("일부 연결 중단", "Check sources")
+              : !pulse
+                ? l("연결 중", "Connecting")
+                : l("실시간", "Live")}
+          </button>
+          {space !== "personal" &&
+            feeds.map((k) => {
+              const failed = live.isError || pulse?.unavailable.includes(k);
+              const count = visible.filter(
+                (t) =>
+                  t.live?.sources.includes(k) && ["reply", "running", "issue"].includes(t.stage),
+              ).length;
+              return (
+                <button
+                  key={k}
+                  aria-pressed={filter === k}
+                  onClick={() => {
+                    filterBy(filter === k ? "" : k);
+                    show("activity");
+                  }}
+                  className={failed ? "sf-danger" : ""}
+                >
+                  {feedTitle(k, en)}
+                  <b>{failed ? "!" : count}</b>
+                </button>
+              );
+            })}
+          <span className="sf-total">
+            {l("진행 중", "Running")} {stats}
+          </span>
+          {waiting > 0 && primary.length > 0 && (
+            <button className="sf-fold" onClick={() => showWaiting(!includeWaiting)}>
+              {includeWaiting
+                ? l("대기 접기", "Hide waiting")
+                : l("대기", "Waiting") + " " + waiting}
+              {includeWaiting ? <ChevronUp /> : <ChevronDown />}
+            </button>
+          )}
+        </div>
+      )}
+      {enabled && (broken || pulse?.limited) && (
+        <output className="sf-connection-note">
+          {broken
+            ? live.isError
+              ? l("수집기에 다시 연결하고 있어요.", "Reconnecting to the collector.")
+              : l("확인할 수 없는 출처", "Unavailable") +
+                " · " +
+                pulse?.unavailable.map((k) => feedTitle(k, en)).join(", ")
+            : l(
+                "일부 작업은 다음 갱신에서 확인할 수 있어요.",
+                "Only part of the activity is available.",
+              )}
+        </output>
+      )}
+      <div className="sf-layout">
+        <section className="sf-board" aria-label={l("업무 흐름", "Task flow")}>
+          <div className="sf-axis">
+            <span>
+              {new Date(now).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
+              　·　{l("지금", "Now")}
+            </span>
+            <small>{l("최근 변경", "Updated")}</small>
+          </div>
+          {filter && rolling.length === 0 ? (
+            <div className="sf-empty">
+              <h2>{l("진행 중인 일이 없어요", "No active tasks")}</h2>
+              <button className="sf-soft" onClick={() => filterBy("")}>
+                {l("필터 해제", "Clear filter")}
+              </button>
+            </div>
+          ) : rolling.length === 0 ? (
+            <div className="sf-empty">
+              <h2>
+                {(desktop && query.isPending) || (enabled && live.isPending)
+                  ? l("기록을 불러오고 있어요", "Loading tasks")
+                  : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
+              </h2>
+              <p>
+                {l(
+                  "AI에게 맡긴 일과 직접 하는 일을 한곳에서 관리하세요.",
+                  "Track tasks you handle and work you delegate.",
+                )}
+              </p>
+              <button className="sf-solid" onClick={() => show("new")}>
+                <Plus size={17} />
+                {header.new}
+              </button>
+            </div>
+          ) : (
+            <div className="sf-tracks">
+              {areas.map((area) => {
+                const rows = rolling.filter((t) => t.space === area);
+                if (!rows.length) return null;
+                return (
+                  <div className={"sf-group " + area} key={area}>
+                    <h2>
+                      {spaceName(area)}
+                      <small>{rows.length}</small>
+                    </h2>
+                    {rows.map((t) => (
+                      <button
+                        key={t.id}
+                        data-task={t.id}
+                        data-tone={vary ? tones.get(t.id) : undefined}
+                        className={`sf-entry ${t.stage} ${release === t.id ? "untie" : ""}`}
+                        aria-pressed={selected === t.id}
+                        data-linked={t.id === highlight}
+                        onClick={() => open(t.id)}
+                      >
+                        <Thread
+                          stage={release === t.id ? "reply" : t.stage}
+                          minutes={t.start === null ? null : (now - t.start) / 60000}
+                        />
+                        <span className="sf-text">
+                          {t.live && t.live.project && t.live.project !== t.title && (
+                            <span className="sf-project">{t.live.project}</span>
+                          )}
+                          <strong title={t.title}>{t.title}</strong>
+                          <span className="sf-meta">
+                            {t.agents.length
+                              ? t.agents
+                                  .slice(0, 2)
+                                  .map((a) => (
+                                    <Agent
+                                      key={a}
+                                      name={a === "Bambi" ? feedTitle("bambi", en) : a}
+                                    />
+                                  ))
+                              : origin(t)}
+                            <i>·</i>
+                            <span className={"sf-state " + t.stage}>{label(t)}</span>
+                          </span>
+                        </span>
+                        <span className="sf-age">{relative(t.updated, now, en)}</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+        <section
+          className="sf-panel"
+          aria-label={l("상세 정보", "Details")}
+          key={pane + (focus?.id ?? "")}
+        >
+          <div className="sf-panelhead">
+            <h2>{focus && pane !== "edit" ? l("상세 정보", "Details") : header[pane]}</h2>
+            {focus && pane !== "edit" && (
+              <>
+                <button
+                  disabled={pos <= 0}
+                  onClick={() => open(history[pos - 1]!.id)}
+                  aria-label={l("이전", "Previous")}
+                >
+                  <ChevronUp />
+                </button>
+                <button
+                  disabled={pos < 0 || pos + 1 >= history.length}
+                  onClick={() => open(history[pos + 1]!.id)}
+                  aria-label={l("다음", "Next")}
+                >
+                  <ChevronDown />
+                </button>
+              </>
+            )}
+            {focus || pane !== "activity" ? (
+              <button onClick={close} aria-label={l("닫기", "Close")}>
+                {focus && pane !== "activity" ? <ArrowLeft /> : <X />}
+              </button>
+            ) : (
+              <button className="sf-all" onClick={() => show("find")}>
+                {l("모두 보기", "See all")}
+                <ArrowRight size={15} />
+              </button>
+            )}
+          </div>
+          {inForm ? (
+            <TaskForm
+              initial={pane === "edit" ? focus?.task : undefined}
+              space={space === "personal" ? "personal" : "work"}
+              personal={book.personal}
+              save={save}
+              l={l}
+              busy={busy}
+            />
+          ) : focus ? (
+            detail(focus)
+          ) : pane === "settings" ? (
+            settings
+          ) : pane === "sources" && sources ? (
+            <SourceForm
+              initial={sources}
+              first={false}
+              l={l}
+              onApply={async (values) => {
+                await configure(values);
+                filterBy("");
+                show("activity");
+                refresh();
+              }}
+            />
+          ) : (
+            <>
+              {pane === "find" && (
+                <input
+                  aria-label={header.find}
+                  className="sf-search"
+
+                  placeholder={l("제목, 내용, AI 이름 검색", "Search titles, notes and AI names")}
+                  value={term}
+                  onChange={(e) => search(e.target.value)}
+                />
+              )}
+              {!list.length && (
+                <p className="sf-note">
+                  {pane === "mine"
+                    ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
+                    : l("표시할 기록이 없어요.", "No records to show.")}
+                </p>
+              )}
+              <div className="sf-events">
+                {list.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => open(t.id)}
+                    onPointerEnter={() => light(t.id)}
+                    onPointerLeave={() => light("")}
+                    onFocus={() => light(t.id)}
+                    onBlur={() => light("")}
+                  >
+                    <time>{relative(t.updated, now, en)}</time>
+                    <i className={t.stage} />
+                    <span>
+                      <b>{t.title}</b>
+                      <small>
+                        {spaceName(t.space)} ·{" "}
+                        {t.agents[0] === "Bambi"
+                          ? feedTitle("bambi", en)
+                          : (t.agents[0] ?? origin(t))}{" "}
+                        · {label(t)}
+                      </small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {msg && <output className="sf-call">{msg}</output>}
+        </section>
+      </div>
+      <div className="sf-foot">
+        <button onClick={() => show("new")} className="sf-add">
+          <Plus />
+          {header.new}
+        </button>
+        {desktop && (
+          <button
+            onClick={refresh}
+            disabled={query.isFetching}
+            aria-label={l("새로고침", "Refresh")}
+          >
+            <RefreshCw size={15} />
+            <span>
+              {query.isFetching && !enabled
+                ? l("동기화 중", "Updating")
+                : sync
+                  ? l("최근 동기화", "Last sync") +
+                    " " +
+                    new Date(sync).toLocaleTimeString("en-GB", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })
+                  : l("새로고침", "Refresh")}
+            </span>
+          </button>
+        )}
+        <button className="sf-completed" onClick={() => show("done")}>
+          {l("완료", "Done")} {done.length}
+        </button>
+        <button
+          onClick={motion.toggle}
+          disabled={motion.reduced}
+          aria-label={
+            motion.paused ? l("움직임 재생", "Resume motion") : l("움직임 멈추기", "Pause motion")
+          }
+        >
+          {motion.paused ? <Play /> : <Pause />}
+        </button>
+      </div>
+    </div>
+  );
+}

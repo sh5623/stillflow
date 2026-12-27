@@ -1,0 +1,26 @@
+name: Report a problem
+description: Report a reproducible issue with Stillflow.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Use fictional tasks. Remove account names, local paths and private data from screenshots.
+  - type: input
+    id: versions
+    attributes:
+      label: Stillflow and macOS versions
+      placeholder: "Stillflow 0.2.1, macOS 15.4, Apple silicon"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Affected area
+      options: ["Board", "Claude Code", "Codex", "Orca", "Bambi", "Notes", "Other"]
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened?
+      description: Include steps to reproduce and what you expected.
+    validations:
+      required: true
