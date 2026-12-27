@@ -17,6 +17,11 @@ struct ProjectAgent: Codable, Sendable {
   var template: String = "coordinator"
   var created = Date.now.timeIntervalSince1970
   var externalID: String?
+  // nil is the original 0.4 profile. A deliberate local choice always wins.
+  var followOrca: Bool?
+  func followsOrca(hasLocalImage: Bool) -> Bool {
+    external && (followOrca ?? (name == "agent" && icon == "sprout" && !hasLocalImage))
+  }
   var enabled: [String] = []
   var records: [ContinuityRecord] = []
   var external: Bool { provider == "orca" }

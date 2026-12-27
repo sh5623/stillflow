@@ -41,6 +41,38 @@ import UniformTypeIdentifiers
     }
     let link = OrcaLink(id: UUID().uuidString, slack: true, provider: "claude", paused: false)
     let homeID = UUID().uuidString
+    do {
+      let actor = ["botId": link.id, "chatId": homeID]
+      var item: [String: Any] = [
+        "number": 4, "status": "needs_you", "owner": ["botId": link.id], "chat": ["id": homeID],
+        "question": ["asked": ["actor": actor]],
+      ]
+      func match(_ expected: String) throws -> String {
+        try QuestionRoute.questionChat(item: item, number: 4, expected: expected, bot: link.id)
+      }
+      check(try match(homeID) == homeID, "verified asking thread")
+      check((try? match(UUID().uuidString)) == nil, "reject a different chat")
+      item["owner"] = ["botId": UUID().uuidString]
+      check((try? match(homeID)) == nil, "reject a different bot")
+      item["owner"] = ["botId": link.id]
+      item["status"] = "done"
+      check((try? match(homeID)) == nil, "reject a resolved question")
+      let key = "codex:" + homeID
+      func active(_ state: String, _ unavailable: [String], _ project: String) throws -> String {
+        let data: [String: Any] = [
+          "unavailable": unavailable,
+          "rows": [
+            ["id": key, "sources": ["codex"], "state": state, "project": "Sample"] as [String: Any]
+          ],
+        ]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: data), as: UTF8.self)
+        return try QuestionRoute.activeSession(json, id: key, project: project)
+      }
+      check(try active("reply", [], "Sample") == homeID, "verified session")
+      check((try? active("reply", ["codex"], "Sample")) == nil, "reject stale session")
+      check((try? active("done", [], "Sample")) == nil, "reject resolved session")
+      check((try? active("reply", [], "Another")) == nil, "reject another project")
+    }
     let requestID = UUID().uuidString
     for shared in [false, true] {
       var sent = ""
@@ -78,6 +110,67 @@ import UniformTypeIdentifiers
     let root = fm.temporaryDirectory.appendingPathComponent("profile-check-" + UUID().uuidString)
     try fm.createDirectory(at: root, withIntermediateDirectories: false)
     defer { try? fm.removeItem(at: root) }
+    do {
+      let dir = root.appendingPathComponent("fixture")
+      try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+      let file = dir.appendingPathComponent("bot.json")
+      let image = dir.appendingPathComponent("avatar.png")
+      func writeBot(_ name: String, avatar: String = "upload", id: String = link.id) throws {
+        try JSONSerialization.data(withJSONObject: ["id": id, "name": name, "avatar": avatar])
+          .write(to: file)
+      }
+      var profile = ProjectAgent(
+        root: "", name: "agent", icon: "sprout", provider: "orca", purpose: "")
+      profile.externalID = link.id
+      let prior = try JSONEncoder().encode(profile)
+      let legacy = try JSONDecoder().decode(ProjectAgent.self, from: prior)
+      check(
+        legacy.followsOrca(hasLocalImage: false) && !legacy.followsOrca(hasLocalImage: true),
+        "legacy default follows, local photo wins")
+      profile.name = "Custom"
+      check(!profile.followsOrca(hasLocalImage: false), "local alias wins")
+      profile.followOrca = true
+      check(profile.followsOrca(hasLocalImage: true), "explicit follow is reversible")
+      try writeBot("Sample")
+      try sample(360, 180, .png).write(to: image)
+      func read(_ bot: OrcaLink) throws -> [String: Any] {
+        try bot.presentation(at: dir, boundTo: nil, profiles: [profile])
+      }
+      let shown = try read(link)
+      check(
+        shown["picture"] is String && shown["profileName"] as? String == "Sample"
+          && shown["linkedProfiles"] as? [String] == [profile.id] && shown["id"] == nil,
+        "matched display only")
+      let mismatch = try link.presentation(at: dir, boundTo: UUID().uuidString, profiles: [profile])
+      check(
+        mismatch["bound"] as? Bool == false && mismatch["picture"] == nil
+          && mismatch["profileName"] == nil, "no display for another bot")
+      try fm.removeItem(at: image)
+      try writeBot("Updated")
+      let next = try read(link)
+      check(
+        next["profileName"] as? String == "Updated" && next["picture"] == nil
+          && next["imageUnavailable"] as? Bool == true, "refresh name and clear missing upload")
+      try fm.createSymbolicLink(at: image, withDestinationURL: file)
+      check(try read(link)["picture"] == nil, "ignore redirected upload")
+      try writeBot("Updated", avatar: "🌿")
+      check(try read(link)["emoji"] as? String == "🌿", "emoji fallback")
+      let listing: [String: Any] = ["id": link.id, "linked": ["Slack Workspace"], "paused": false]
+      check(try OrcaLink.matched(id: link.id, bots: [listing]).slack == true, "Slack present")
+      check(
+        try OrcaLink.matched(
+          id: link.id, bots: [["id": link.id, "paused": false, "linked": ["Slackish"]]]
+        ).slack == false, "no partial connector match")
+      let paused = try OrcaLink.matched(id: link.id, bots: [["id": link.id, "paused": true]])
+      check(
+        try read(paused)["profileName"] == nil && paused.slack == nil,
+        "no connection claim when paused or unknown")
+      check(
+        (try? OrcaLink.matched(id: link.id, bots: [listing, listing])) == nil,
+        "ambiguous listing rejected")
+      try writeBot("Unrelated", id: UUID().uuidString)
+      check((try? read(link)) == nil, "reject switched profile")
+    }
     let store = ContinuityStore(directory: root)
     let folder = root.appendingPathComponent("demo", isDirectory: true)
     try fm.createDirectory(at: folder, withIntermediateDirectories: false)

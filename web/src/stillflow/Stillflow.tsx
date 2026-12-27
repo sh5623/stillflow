@@ -1,9 +1,7 @@
 import {
-  ArrowUpRight,
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Bot,
   Send,
   Check,
   ChevronDown,
@@ -17,7 +15,6 @@ import {
   RefreshCw,
   Search,
   Settings,
-  SlidersHorizontal,
   Sun,
   X,
 } from "lucide-react";
@@ -29,6 +26,11 @@ import { useMotion } from "@/features/flow/useMotion";
 import { queryClient } from "@/lib/query-client";
 
 import { Agent } from "./Agent";
+import { ReplyPath, canHandoff, SlackLinks } from "./ReplyPath";
+import { RecordStatusBadge } from "./DeliveryStatus";
+import { providerName } from "./continuity";
+import { SourceBar } from "./SourceBar";
+import { AgentMark, OrcaContext, orcaKey, selectedAgent, useOrcaPresence } from "./OrcaStatus";
 import moonLogo from "./assets/Grove-Night.svg?no-inline";
 import logo from "./assets/Grove-Wordmark.svg?no-inline";
 import { Picker, SourceForm, TaskForm, type Localize } from "./Forms";
@@ -165,6 +167,8 @@ export default function Stillflow() {
     queryClient.removeQueries({ queryKey: flowKeys.snapshot() });
     await queryClient.cancelQueries({ queryKey: feedKeys });
     queryClient.removeQueries({ queryKey: feedKeys });
+    await queryClient.cancelQueries({ queryKey: orcaKey });
+    queryClient.removeQueries({ queryKey: orcaKey });
     setSources(applied);
   };
   if (sources && !sources.configured)
@@ -214,6 +218,18 @@ function Board({
 }) {
   const hub = useStudio();
   const [desk, openDesk] = useState<StartAgent | null>(initialDesk);
+  const presence = useOrcaPresence(sources, hub.state.profiles, !!desk);
+  const manager = selectedAgent(hub.state.profiles, presence.identity);
+  const single = hub.state.profiles.length === 1 ? hub.state.profiles[0] : undefined;
+  const contact = manager ?? (single?.provider !== "orca" ? single : undefined);
+  const agentLabel = contact
+    ? contact.name + l(" · 기준과 전달", " · Rules & delivery")
+    : l("agent 관리", "Manage agent");
+  const hasOrcaProfile = hub.state.profiles.some((p) => p.provider === "orca");
+  const managerIssue =
+    hasOrcaProfile &&
+    (["paused", "unavailable"].includes(presence.identity.status) ||
+      (presence.identity.status === "connected" && presence.identity.profiles?.length === 0));
   const candidates = hub.state.profiles.flatMap((p) => pendingOf(p).map((r) => ({ p, r })));
   const query = useSnapshot(),
     motion = useMotion(),
@@ -224,6 +240,7 @@ function Board({
   const refresh = () => {
     if (desktop) void query.refetch();
     if (enabled) void live.refetch();
+    presence.refresh();
   };
   const night = book.theme === "system" ? systemNight : book.theme === "dark";
   const [space, pickSpace] = useState<Space | "all">("all"),
@@ -410,7 +427,7 @@ function Board({
       return;
     }
     setReader(null);
-    if (["settings", "new", "decisions", "sources"].includes(p)) filterBy("");
+    if (["settings", "new", "decisions"].includes(p)) filterBy("");
     hide();
     setPane(p);
     search("");
@@ -524,8 +541,46 @@ function Board({
       },
     );
   }
+  function managerFor(t: Item) {
+    if (t.space === "personal" || t.live?.stale) return;
+    return t.live?.sources.includes("agent") ||
+      index.byId.get(t.id)?.kind === "job" ||
+      t.source === "question"
+      ? manager
+      : undefined;
+  }
+  function assignees(t: Item, compact = false) {
+    const owner = managerFor(t);
+    const names = owner ? t.agents.filter((a) => a !== "agent") : t.agents;
+    return (
+      <>
+        {owner && (
+          <span className="sf-agent ag-owner" title={owner.name}>
+            <AgentMark profile={owner} small />
+            <span>{owner.name}</span>
+          </span>
+        )}
+        {names.slice(0, compact ? (owner ? 1 : 2) : undefined).map((a) => (
+          <Agent name={a} key={a} />
+        ))}
+      </>
+    );
+  }
   function detail(t: Item) {
     const m = t.task;
+    const receipts =
+      t.space === "work"
+        ? hub.state.profiles.flatMap((p) =>
+            p.records
+              .filter(
+                (r) => r.kind === "handoff" && r.origins.includes(t.id) && r.status !== "cancelled",
+              )
+              .map((r) => ({ p, r })),
+          )
+        : [];
+    const context = [t.title, ...t.details, index.byId.get(t.id)?.body]
+      .filter(Boolean)
+      .join("\n\n");
     const entry = index.byId.get(t.id);
     const area = t.live?.project ? index.areas.get(t.live.project) : undefined;
     const trace = index.traces.get(t.id);
@@ -546,9 +601,7 @@ function Board({
           </small>
         )}
         <div className="sf-people">
-          {t.agents.map((a) => (
-            <Agent key={a} name={a} />
-          ))}
+          {assignees(t)}
           <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
         </div>
         {t.live?.questions?.map((q, i) => (
@@ -566,8 +619,11 @@ function Board({
             )}
           </section>
         ))}
+        {!m && t.stage === "reply" && !!t.live?.questions?.length && (
+          <ReplyPath item={t} entry={entry} l={l} />
+        )}
         {entry?.kind === "decision" ? (
-          <Interview entry={entry} l={l} />
+          <Interview entry={entry} l={l} showGuidance={t.stage !== "reply"} />
         ) : (
           t.details.map((line, i) => (
             <p key={i}>
@@ -580,6 +636,9 @@ function Board({
               {line}
             </p>
           ))
+        )}
+        {!m && t.stage === "reply" && !t.live?.questions?.length && (
+          <ReplyPath item={t} entry={entry} l={l} />
         )}
         <div className="sf-time">
           {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
@@ -611,7 +670,7 @@ function Board({
                   )}
                 </small>
                 <button className="sf-solid" disabled={busy || !answer.trim()}>
-                  {l("답변 저장하고 계속", "Save and resume")}
+                  {l("이 Mac에 답변 저장", "Save reply on this Mac")}
                 </button>
               </form>
             )}
@@ -655,15 +714,7 @@ function Board({
             </div>
           </>
         )}
-        {!m && entry?.kind !== "decision" && t.stage === "reply" && (
-          <p className="sf-call">
-            {l(
-              "답변과 승인은 원래 대화에서 진행하세요. 처리되면 새로 고칠 때 반영됩니다.",
-              "Reply or approve in the original conversation. Changes appear on refresh.",
-            )}
-          </p>
-        )}
-        {desktop && t.space === "work" && (
+        {desktop && canHandoff(t) && (
           <button
             className="sf-soft kb-inspect"
             onClick={() =>
@@ -671,16 +722,34 @@ function Board({
                 tab: "handoff",
                 source: t.id,
                 project: t.live?.project ?? "",
-                input: [t.title, ...t.details, entry?.body]
-                  .filter(Boolean)
-                  .join("\n\n")
-                  .slice(0, 5000),
+                input: context.slice(0, 5000),
+                trimmed: context.length > 5000,
               })
             }
           >
             <Send />
             {l("다른 AI로 이어가기", "Continue with another AI")}
           </button>
+        )}
+        {receipts.length > 0 && (
+          <div className="kb-links">
+            <h4>{l("이 업무의 인계 기록", "Handoffs from this task")}</h4>
+            {receipts.map(({ p, r }) => (
+              <button
+                key={r.id}
+                onClick={() => openDesk({ id: p.id, tab: "review", record: r.id })}
+              >
+                <span>
+                  <b>
+                    {r.target && providerName(r.target)} ·{" "}
+                    {new Date(r.created * 1000).toLocaleDateString()}
+                  </b>
+                  <RecordStatusBadge r={r} l={l} />
+                </span>
+                <ArrowRight />
+              </button>
+            ))}
+          </div>
         )}
         {entry && (
           <button className="sf-soft kb-inspect" onClick={() => setReader({ id: entry.id })}>
@@ -708,12 +777,7 @@ function Board({
             </button>
           )
         )}
-        {t.links.map((url, i) => (
-          <a className="sf-solid" key={url} href={url} target="_blank" rel="noopener noreferrer">
-            {l("Slack에서 열기", "Open in Slack")} {t.links.length > 1 ? i + 1 : ""}
-            <ArrowUpRight size={16} />
-          </a>
-        ))}
+        {t.stage !== "reply" && <SlackLinks item={t} l={l} />}
       </div>
     );
   }
@@ -794,7 +858,7 @@ function Board({
           ? l("내 답변 대기", "Awaiting reply")
           : status[t.stage];
 
-  return (
+  const view = (
     <div
       className={`sf ${night ? "night" : ""} ${motion.paused ? "still" : ""} ${focus || pane !== "activity" ? "peek" : ""}`}
     >
@@ -815,12 +879,18 @@ function Board({
           {desktop && space !== "personal" && (
             <button
               aria-pressed={!!desk}
-              aria-label="agent"
-              title="agent"
-              onClick={() => openDesk(desk ? null : {})}
+              className="sf-manager"
+              aria-label={agentLabel}
+              data-attention={managerIssue}
+              title={
+                managerIssue ? l("agent 연결 상태 확인", "Review agent connection") : agentLabel
+              }
+              onClick={() =>
+                openDesk(desk ? null : contact ? { id: contact.id, tab: "review" } : {})
+              }
             >
-              <Bot />
-              <span>agent</span>
+              <AgentMark profile={contact} />
+              <span className="sf-manager-label">{contact?.name ?? "agent"}</span>
             </button>
           )}
           {space !== "personal" &&
@@ -906,62 +976,25 @@ function Board({
           </button>
         </div>
       )}
-      {enabled && (
-        <div className="sf-pulse" data-status={broken ? "offline" : "on"}>
-          <button
-            className="sf-sync"
-            title={header.sources}
-            aria-label={l("실시간 출처 설정", "Live source settings")}
-            aria-pressed={pane === "sources" && !reader}
-            onClick={() => {
-              filterBy("");
-              show(pane === "sources" && !reader ? "activity" : "sources");
-            }}
-          >
-            <i />{" "}
-            {broken
-              ? l("일부 연결 중단", "Check sources")
-              : !pulse
-                ? l("연결 중", "Connecting")
-                : l("실시간", "Live")}
-            <SlidersHorizontal />
-          </button>
-          {space !== "personal" &&
-            feeds.map((k) => {
-              const failed = live.isError || pulse?.unavailable.includes(k);
-              const count = visible.filter(
-                (t) =>
-                  t.live?.sources.includes(k) && ["reply", "running", "issue"].includes(t.stage),
-              ).length;
-              return (
-                <button
-                  key={k}
-                  aria-pressed={filter === k}
-                  onClick={() => {
-                    filterBy(filter === k ? "" : k);
-                    show("activity");
-                  }}
-                  className={failed ? "sf-danger" : ""}
-                >
-                  {feedTitle(k)}
-                  <b>{failed ? "!" : count}</b>
-                </button>
-              );
-            })}
-          <span className="sf-total">
-            {l("진행 중", "Running")} {stats}
-          </span>
-          {waiting > 0 && primary.length > 0 && (
-            <button className="sf-fold" onClick={() => showWaiting(!includeWaiting)}>
-              {includeWaiting
-                ? l("대기 접기", "Hide waiting")
-                : l("대기", "Waiting") + " " + waiting}
-              {includeWaiting ? <ChevronUp /> : <ChevronDown />}
-            </button>
-          )}
-        </div>
+      {enabled && !desk && !reader && (
+        <SourceBar
+          l={l}
+          feeds={space === "personal" ? [] : feeds}
+          visible={visible}
+          filter={filter}
+          setFilter={filterBy}
+          busy={!pulse}
+          failed={live.isError}
+          unavailable={pulse?.unavailable ?? []}
+          stats={stats}
+          waiting={primary.length ? waiting : 0}
+          expanded={includeWaiting}
+          toggleWaiting={() => showWaiting(!includeWaiting)}
+          settingsOpen={pane === "sources"}
+          settings={() => show(pane === "sources" ? "activity" : "sources")}
+        />
       )}
-      {enabled && (broken || pulse?.limited) && (
+      {enabled && !desk && !reader && (broken || pulse?.limited) && (
         <output className="sf-connection-note">
           {broken
             ? live.isError
@@ -999,7 +1032,10 @@ function Board({
           <section className="sf-board" aria-label={l("업무 흐름", "Task flow")}>
             <div className="sf-axis">
               <span>
-                {new Date(now).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
+                {new Date(now).toLocaleTimeString("en-GB", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
                 　·　{l("지금", "Now")}
               </span>
               <small>{l("최근 변경", "Updated")}</small>
@@ -1060,9 +1096,7 @@ function Board({
                             )}
                             <strong title={t.title}>{t.title}</strong>
                             <span className="sf-meta">
-                              {t.agents.length
-                                ? t.agents.slice(0, 2).map((a) => <Agent key={a} name={a} />)
-                                : origin(t)}
+                              {t.agents.length || managerFor(t) ? assignees(t, true) : origin(t)}
                               <i>·</i>
                               <span className={"sf-state " + t.stage}>{label(t)}</span>
                             </span>
@@ -1132,6 +1166,7 @@ function Board({
                 l={l}
                 onApply={async (values) => {
                   await configure(values);
+                  await hub.dispatch({ op: "state" });
                   filterBy("");
                   show("activity");
                   refresh();
@@ -1161,11 +1196,14 @@ function Board({
                       <span>{candidates.length}</span>
                     </h4>
                     {candidates.map(({ p, r }) => (
-                      <button key={r.id} onClick={() => openDesk({ id: p.id, tab: "review" })}>
+                      <button
+                        key={r.id}
+                        onClick={() => openDesk({ id: p.id, tab: "review", record: r.id })}
+                      >
                         <span>
                           <b>{r.text}</b>
                           <small>
-                            {p.name} · {p.project}
+                            <AgentMark profile={p} small /> {p.name} · {p.project}
                           </small>
                         </span>
                         <ArrowRight />
@@ -1175,6 +1213,12 @@ function Board({
                 )}
                 {pane === "decisions" && hasInterviews && (
                   <div className="kb-question-info">
+                    {manager && (
+                      <div className="ag-interview-owner">
+                        <AgentMark profile={manager} small />
+                        <span>{manager.name}</span> · {l("인터뷰", "Interviews")}
+                      </div>
+                    )}
                     <button
                       className="sf-soft kb-inspect"
                       onClick={() => setReader({ shelf: "decisions" })}
@@ -1227,7 +1271,8 @@ function Board({
                               <span>
                                 <b>{t.live?.questions?.[0]?.title ?? t.title}</b>
                                 <small>
-                                  {spaceName(t.space)} · {t.agents[0] ?? origin(t)} · {label(t)}
+                                  {spaceName(t.space)} ·{" "}
+                                  {managerFor(t)?.name ?? t.agents[0] ?? origin(t)} · {label(t)}
                                 </small>
                               </span>
                             </button>
@@ -1284,4 +1329,5 @@ function Board({
       </div>
     </div>
   );
+  return <OrcaContext.Provider value={presence}>{view}</OrcaContext.Provider>;
 }

@@ -42,32 +42,32 @@ The beta is locally signed and has no Apple notarization. macOS may block a down
 
 ![Choose an existing bot, a new agent or a standalone board](media/setup-en.png)
 
-On first launch, connect an existing bot, create an agent or just use the board. After updating, select **agent** (the robot icon on narrow windows).
+On first launch, connect an existing bot, create an agent or just use the board. Use the **agent** icon or linked profile at the top for guidelines, delivery status and settings. Start handoffs from a task.
 
-- **Existing bot.** Choose the Orca profile in Sources. Pick a local alias and icon. An optional role accompanies only messages you send here. Confirm before sending to the existing home chat. The bot may act with its current permissions. Its memory, model and Slack connection stay in Orca. Check Slack or request a connection card from Chat.
+- **Existing bot.** Choose an Orca profile in **Source settings**. The selected bot keeps its memory, permissions, model and Slack connection. A draft request goes to the existing home chat only after confirmation. Use **Profile** to request a Slack connection card if disconnected.
 - **New agent.** Choose a project folder and a signed-in Claude Code or Codex CLI. Set a role, icon, name, model and effort. Keep the CLI defaults or try one test question. Provider usage charges may apply. This manager drafts and suggests. It does not provision a separate Slack bot.
 - **Board only.** Skip agent setup. You can add a manager later.
 
 ### Pictures and Slack
 
-Choose a photo or import the selected Orca bot’s name and uploaded photo. Use PNG, JPEG, WebP, GIF or AVIF up to 10 MB, with both sides at least 128 pixels. Stillflow centers the first frame and saves a 512 × 512 PNG. The original file and the Orca profile stay unchanged.
+The default profile follows the selected bot’s name and uploaded image while connected. Older custom names and photos are preserved. **Customize on this Mac** lets you set a separate name and image or make a one-time copy. Use PNG, JPEG, WebP, GIF or AVIF up to 10 MB, with both sides at least 128 pixels. Stillflow centers the first frame and saves a 512 × 512 PNG. The original file and the Orca profile stay unchanged.
 
 Slack displays the identity configured in Orca. Request a bot creation card from a saved local profile and review it in the connected home chat. If you have no bot yet, create your first one in Orca. Choose **Profile folder → avatar.png** in Orca and approve its Slack connection there. Select the new profile in Sources and switch to **Existing Orca bot**. Local name and picture changes do not automatically update Slack.
 
 ### Use the next session
 
-1. Open a task and choose **Continue with another AI**. Select what to share and review the recipient. You can draft a note without invoking an AI.
+1. Open an active or completed work task and choose **Continue with another AI**. Select the recipient. **Review as written** keeps your text local. Requesting a draft sends the edited context to the chosen manager. Its role applies to drafting only.
 2. Review and queue a one-time handoff. Copy it instead if you prefer manual delivery.
 3. Add a suggestion to **Questions**. Edit, skip or approve it. Approved local guidelines appear in **Memory → Guidelines**. An existing bot keeps its original interview process.
 4. Under **agent → Rules & delivery**, enable only the tools you want. Review the settings change and the entry in `/hooks` in the relevant CLI. Where trust is required, the hook will not run until you approve it. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. An offer to the session hook does not prove that the model followed a guideline.
 
 ## Trace a decision
 
-Choose **Live → Choose a knowledge folder** and select a local folder. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
+**Live** shows collector status. **All sources** resets the source filter in this space. Use **Source settings → Choose a knowledge folder** and select a local folder. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
 
 A task can link to several assignments, interviews and draft notes. The links use recorded IDs and explicit file paths. Two tasks with similar titles stay separate. A link to a project guide means the guide is available. It does not prove that a session used it.
 
-**Questions** shows pending session prompts and approvals. When a connected profile maintains an interview queue, you can also see suggested choices, recorded answers and where decisions were applied. Respond in the original conversation. Stillflow does not run interviews, merge private agent memories, or write back to your documents.
+**Questions** shows pending session prompts and approvals. When a connected profile maintains an interview queue, you can also see suggested choices, recorded answers and where decisions were applied. Open an available Orca question, Codex thread or Slack reference from the detail panel. If no direct route is available, copy the question and a draft to paste into the original conversation. Copying does not send a reply or change the status. Manual task replies stay on your Mac. Stillflow does not run interviews, merge private agent memories, or write back to your documents.
 
 ## Data and limits
 

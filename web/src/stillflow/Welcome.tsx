@@ -9,7 +9,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useState } from "react";
-import type { StartAgent } from "./continuity";
+import { Status } from "./OrcaStatus";
+import type { Profile, StartAgent } from "./continuity";
 import { SourceForm, type Localize } from "./Forms";
 import type { SourceSettings } from "./store";
 import word from "./assets/Grove-Wordmark.svg?no-inline";
@@ -152,12 +153,14 @@ export function Ready({
   l,
   title,
   external,
+  profile,
   start,
   delivery,
 }: {
   l: Localize;
   title: string;
   external: boolean;
+  profile: Profile;
   start: () => void;
   delivery: () => void;
 }) {
@@ -168,11 +171,12 @@ export function Ready({
         {title}
         {l(" 설정을 저장했습니다.", " is ready.")}
       </h2>
+      {external && <Status p={profile} l={l} />}
       <p>
         {external
           ? l(
-              "원래 봇의 홈 대화에 연결했습니다. Slack 연결은 대화 탭에서 확인하세요. 봇 설정은 그대로입니다.",
-              "Your original bot stays in charge. Check its Slack connection from Chat.",
+              "원래 봇의 홈 대화와 기억을 사용합니다. 봇 설정은 그대로입니다.",
+              "Your original bot keeps its home chat, memory and settings.",
             )
           : l(
               "역할과 검토 원칙을 만들었습니다. 자동 전달은 직접 켜기 전까지 꺼져 있습니다.",
@@ -190,7 +194,7 @@ export function Ready({
       </div>
       <div className="ag-actions">
         <button className="sf-solid" onClick={start}>
-          {l("대화 시작", "Start a conversation")}
+          {l("보드에서 업무 선택", "Choose a task on the board")}
           <ArrowRight />
         </button>
         <button className="sf-soft" onClick={delivery}>

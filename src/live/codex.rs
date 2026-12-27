@@ -32,8 +32,8 @@ pub(super) struct Cursor {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Question {
-    title: String,
-    options: Vec<String>,
+    pub(super) title: String,
+    pub(super) options: Vec<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pending {

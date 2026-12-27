@@ -3,7 +3,7 @@ import { desktop, request } from "@/desktop/bridge";
 import type { Localize } from "./Forms";
 export type Target = "claude" | "codex";
 export type Provider = Target | "orca";
-export type AgentTab = "chat" | "handoff" | "review" | "setup";
+export type AgentTab = "handoff" | "review" | "setup";
 export type RecordStatus =
   | "candidate"
   | "queued"
@@ -33,7 +33,9 @@ export type Profile = {
   model: string;
   effort: string;
   icon: string;
-  picture?: string;
+  followOrca?: boolean;
+  emoji?: string | undefined;
+  picture?: string | undefined;
   template: string;
   enabled: Target[];
   records: Recall[];
@@ -50,6 +52,8 @@ export type StartAgent = {
   id?: string;
   tab?: AgentTab;
   source?: string;
+  record?: string;
+  trimmed?: boolean;
   input?: string;
   project?: string;
 };
@@ -58,7 +62,7 @@ export type Response = {
   ok: boolean;
   error?: string;
   selected?: string;
-  picture?: string;
+  picture?: string | undefined;
   imageToken?: string;
   profileName?: string;
   text?: string;
@@ -70,6 +74,9 @@ export type Response = {
   slack?: boolean;
   paused?: boolean;
   bound?: boolean;
+  linkedProfiles?: string[];
+  emoji?: string | undefined;
+  imageUnavailable?: boolean;
   provider?: string;
 } & Partial<Studio>;
 export const targets: Target[] = ["claude", "codex"];

@@ -232,7 +232,27 @@ fn agent_row(job: &V, now: i64) -> Option<LiveRow> {
         project: String::new(),
         agents: vec!["agent".into()],
         sources: vec!["agent".into()],
-        questions: vec![],
+        questions: if state == "reply" {
+            array(&job["question"]["decisions"])
+                .iter()
+                .take(12)
+                .filter_map(|decision| {
+                    let title = crate::sources::text(s(&decision["question"]));
+                    if title.is_empty() {
+                        return None;
+                    }
+                    let options = array(&decision["replies"])
+                        .iter()
+                        .take(16)
+                        .map(|r| crate::sources::text(s(&r["label"])))
+                        .filter(|v| !v.is_empty())
+                        .collect();
+                    Some(codex::Question { title, options })
+                })
+                .collect()
+        } else {
+            vec![]
+        },
         state: state.into(),
         started: time(&job["createdAt"]),
         updated,
@@ -574,6 +594,12 @@ mod tests {
     fn no_alias_for_missing_or_wrong_evidence() {
         assert!(Binding::from("ctx_x", json!({"dispatch":{"id":"ctx_y"}})).is_none());
         assert!(!Binding::default().matches(&json!({})));
+        let mut pending = json!({"number":8,"status":"needs_you","question":{"decisions":[{"question":"Continue?", "replies":[{"label":"Wait","recommended":true},{"label":"Go"}]}]}});
+        let current = agent_row(&pending, 72000).unwrap();
+        assert_eq!(current.questions[0].title, "Continue?");
+        assert_eq!(current.questions[0].options, ["Wait", "Go"]);
+        pending["status"] = json!("in_progress");
+        assert!(agent_row(&pending, 72000).unwrap().questions.is_empty());
         assert!(agent_row(&json!({"number":7,"status":"planned"}), 72000).is_none());
         assert_eq!(
             agent_row(&json!({"number":7,"status":"waiting"}), 72000)

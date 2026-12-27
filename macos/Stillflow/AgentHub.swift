@@ -61,6 +61,8 @@ import Foundation
       json.removeValue(forKey: "externalID")
       json.removeValue(forKey: "root")
       let avatar = store.home(p.id).appendingPathComponent("avatar.png")
+      json["followOrca"] = p.followsOrca(
+        hasLocalImage: FileManager.default.fileExists(atPath: avatar.path))
       if thumbnails[p.id] == nil,
         let data = try? AgentPicture.read(avatar, limit: AgentPicture.maxUpload)
       {
@@ -171,19 +173,23 @@ import Foundation
         },
       ]
     case "external":
+      let saved = id.isEmpty ? nil : try profile(id)
+      if let saved, saved.external && saved.externalID == nil {
+        return ["ok": true, "bound": false]
+      }
       let link = try await OrcaLink.selected(defaults)
-      let bound = try id.isEmpty ? true : profile(id).externalID == link.id
-      return [
-        "ok": true, "slack": link.slack, "paused": link.paused, "provider": link.provider,
-        "bound": bound,
-      ]
+      return try link.presentation(
+        at: OrcaLink.base(defaults), boundTo: saved?.external == true ? saved?.externalID : nil,
+        profiles: store.load().profiles)
     case "save":
-      let imageToken = field("imageToken")
+      let follow = provider == "orca" && (body["followOrca"] as? Bool ?? true)
+      let imageToken = follow ? "" : field("imageToken")
       guard imageToken.isEmpty || imageToken == "clear" || pendingPicture?.token == imageToken
       else { throw ContinuityError.stale }
       let imageData = pendingPicture?.data
-      let name = field("name")
-      let icon = field("icon")
+      let old = id.isEmpty ? nil : try profile(id)
+      let name = follow ? old?.name ?? "agent" : field("name")
+      let icon = follow ? old?.icon ?? "sprout" : field("icon")
       let purpose = field("purpose")
       let model = field("model")
       let effort = field("effort")
@@ -194,7 +200,6 @@ import Foundation
       else { throw ContinuityError.invalid }
       let external = provider == "orca" ? try await OrcaLink.selected(defaults) : nil
       if external?.paused == true { throw ContinuityError.unavailable }
-      let old = id.isEmpty ? nil : try profile(id)
       let selectedRoot = selection?.token == field("token") ? selection?.root : nil
       let root = old.flatMap { $0.root.isEmpty ? nil : $0.root } ?? selectedRoot ?? ""
       guard !root.isEmpty || provider == "orca" else { throw ContinuityError.invalid }
@@ -221,6 +226,7 @@ import Foundation
       next.effort = external == nil ? effort : ""
       next.template = template
       next.externalID = external?.id
+      next.followOrca = follow
       try store.change { book in
         guard !book.profiles.contains(where: { $0.id != id && $0.root == root }) else {
           throw ContinuityError.busy
@@ -389,19 +395,20 @@ import Foundation
       guard active.insert(id).inserted else { throw ContinuityError.busy }
       defer { active.remove(id) }
       var input = field("input")
-      let mode = field("mode")
+      let mode = op == "slack" ? "connector" : field("mode")
       if op == "slack" {
         guard p.external else { throw ContinuityError.invalid }
         input =
           "Please offer a Slack connection card in this Orca chat using orca bot connectors --offer slack. Do not send a Slack message or change any other settings."
       }
-      guard !input.isEmpty, input.utf8.count <= 96000, ["handoff", "chat"].contains(mode) else {
+      guard !input.isEmpty, input.utf8.count <= 96000, op == "slack" || mode == "handoff" else {
         throw ContinuityError.invalid
       }
       if p.external {
         guard input.utf8.count <= 16000 else { throw ContinuityError.limit }
         let link = try await OrcaLink.selected(defaults)
         guard link.id == p.externalID else { throw ContinuityError.stale }
+        if op == "slack", link.slack != false { throw ContinuityError.stale }
         if op == "ask", !p.purpose.isEmpty {
           input =
             "Additional role for this request only. Preserve existing permissions and settings.\n"

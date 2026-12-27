@@ -570,11 +570,6 @@
 .kb-start dd {
   margin: 0;
 }
-.sf .sf-sync svg {
-  width: 14px;
-  height: 14px;
-  margin-left: 2px;
-}
 .sf .sf-form .sf-folder {
   display: flex;
   align-items: center;

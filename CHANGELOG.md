@@ -1,5 +1,12 @@
 # Releases
 
+## [0.4.1](https://github.com/sh5623/stillflow/releases/tag/v0.4.1)
+
+- Follow a linked Orca profile on this Mac and check Slack connection status without sending messages.
+- Filter with All sources. Live shows connection status. Source settings has its own button.
+- Return to the original conversation for pending questions or copy a draft. Start handoffs only from active or completed work.
+- Replaced the separate Chat tab with task-based handoffs. Review registered hooks, queued notes, delivery receipts and confirmed use separately.
+
 ## [0.4.0](https://github.com/sh5623/stillflow/releases/tag/v0.4.0)
 
 - Set up a named local agent with Claude Code or Codex, connect an existing Orca bot, or keep using the board alone.

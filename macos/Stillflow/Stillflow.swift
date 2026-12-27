@@ -142,6 +142,17 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             do { return try await hub.handle(body,en:language=="en") }
             catch let error as ContinuityError {return ["ok":false,"error":String(describing:error)] as [String:Any]}
             catch { return ["ok":false,"error":"unavailable"] as [String:Any] }
+        case "copyReply":
+            guard let text=body["text"] as? String,!text.isEmpty,text.utf8.count<=96000 else {return false}
+            let pasteboard=NSPasteboard.general
+            pasteboard.clearContents()
+            return pasteboard.setString(text,forType:.string)
+        case "openQuestion":
+            let feed=sessions
+            let active=monitor
+            return try await QuestionRoute.open(body,defaults:defaults,sessions:feed){
+                self.monitor===active && self.sessions===feed
+            }
         case "sources":return sourceInfo()
         case "library":
             guard FileManager.default.fileExists(atPath:file.path) else{return NSNull()}

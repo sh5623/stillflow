@@ -162,7 +162,15 @@ export function Connections({ entry, index, open, l, en, project }: LinksProps) 
   );
 }
 
-export function Interview({ entry: e, l }: { entry: Entry; l: Localize }) {
+export function Interview({
+  entry: e,
+  l,
+  showGuidance = true,
+}: {
+  entry: Entry;
+  l: Localize;
+  showGuidance?: boolean;
+}) {
   const q = e.question ?? e.info.find((t) => !t.startsWith("답변 · ") && !t.startsWith("출처 · "));
   const answer = e.answer ?? e.info.find((t) => t.startsWith("답변 · "))?.slice(5);
   const source = e.info.find((t) => t.startsWith("출처 · "))?.slice(5);
@@ -213,7 +221,7 @@ export function Interview({ entry: e, l }: { entry: Entry; l: Localize }) {
           </small>
         )
       )}
-      {["blocking", "asked"].includes(e.status) && (
+      {showGuidance && ["blocking", "asked"].includes(e.status) && (
         <p className="kb-call">
           {l(
             "질문을 받은 대화에서 답해주세요. 다음 동기화 때 답변이 표시됩니다.",
