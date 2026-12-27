@@ -1,4 +1,5 @@
 import { needsOwner } from "@/features/flow/model";
+import type { LiveRow } from "@/lib/api/generated/LiveRow";
 import type { Snapshot } from "@/lib/api/generated/Snapshot";
 
 export const assistants = ["Claude", "Codex", "Meta Muse", "ChatGPT · dots", "Pickle"] as const;
@@ -31,7 +32,7 @@ export type Item = {
   stage: Stage;
   start: number | null;
   updated: number | null;
-  live?: { sources: string[]; project: string; stale: boolean };
+  live?: { sources: string[]; project: string; stale: boolean; questions?: LiveRow["questions"] };
   source: "manual" | "live" | "orca" | "record" | "question" | "memory";
   details: string[];
   links: string[];
@@ -151,12 +152,7 @@ export function collect(data: Snapshot | undefined): Item[] {
       source: memory ? "memory" : query ? "question" : personal ? "record" : "orca",
       details: [
         ...new Set(
-          [
-            trace?.request,
-            trace?.goal,
-            ...e.info,
-            ...(trace?.branches.flatMap((b) => (b.report ? [b.report] : [])) ?? []),
-          ].filter((s): s is string => !!s && s !== e.title),
+          [trace?.request, trace?.goal, ...e.info].filter((s): s is string => !!s && s !== e.title),
         ),
       ],
       links:

@@ -7,6 +7,15 @@ export type Entry = {
   status: string;
   at: number | null;
   info: Array<string>;
+  body?: string;
+  context?: string;
+  question?: string;
+  answer?: string;
+  recommended?: string;
+  options?: string[];
+  appliedTo?: string;
+  verifiedAt?: number;
+  projects?: string[];
   links: Array<string>;
   slackUrls?: Array<string>;
   next: number | null;

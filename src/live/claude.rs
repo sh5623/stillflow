@@ -137,6 +137,7 @@ fn to_session(meta: Meta, process_start: &str, now: i64) -> Option<Session> {
     Some(Session {
         id: meta.session_id,
         provider: "claude".to_owned(),
+        questions: vec![],
         title,
         project,
         state: state.to_owned(),

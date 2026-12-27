@@ -27,6 +27,19 @@ pub(super) struct Cursor {
     state: String,
     turn: Option<String>,
     project: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Pending>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Question {
+    title: String,
+    options: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Pending {
+    call: String,
+    index: usize,
+    question: Question,
 }
 fn regular(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
@@ -91,10 +104,107 @@ fn collect_files(
     }
     Ok(())
 }
+// A queued asynchronous call is acknowledged before it is answered. Match
+// the later structured reply by both call and question index. Never retain
+// answer text, input messages, tool output or unrelated call arguments.
+const ASK: &str = "request_user_input_async";
+const REPLY: &str = "<send_user_message_question_reply>";
+fn async_input(c: &mut Cursor, p: &Value) {
+    let call = p["call_id"].as_str().unwrap_or_default();
+    match p["type"].as_str() {
+        Some("function_call") if p["name"] == ASK && valid_id(call) => {
+            let Ok(args) = serde_json::from_str::<Value>(p["arguments"].as_str().unwrap_or(""))
+            else {
+                return;
+            };
+            let Some(questions) = args["questions"].as_array() else {
+                return;
+            };
+            for (index, q) in questions.iter().enumerate().take(16) {
+                if c.pending.len() >= 32
+                    || c.pending.iter().any(|x| x.call == call && x.index == index)
+                {
+                    continue;
+                }
+                let Some(title) = q["title"].as_str().filter(|x| !x.trim().is_empty()) else {
+                    continue;
+                };
+                let options = q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .take(12)
+                    .map(|x| x.chars().take(300).collect())
+                    .collect();
+                c.pending.push(Pending {
+                    call: call.into(),
+                    index,
+                    question: Question {
+                        title: title.chars().take(1200).collect(),
+                        options,
+                    },
+                });
+            }
+            if c.state.is_empty() {
+                c.state = "running".into()
+            }
+        }
+        Some("function_call_output") if c.pending.iter().any(|x| x.call == call) => {
+            if let Ok(result) = serde_json::from_str::<Value>(p["output"].as_str().unwrap_or(""))
+                && (result["accepted"] == false
+                    || result.get("error").is_some_and(|e| !e.is_null()))
+            {
+                c.pending.retain(|x| x.call != call);
+            }
+        }
+        Some("message") if p["role"] == "user" => {
+            for part in p["content"].as_array().into_iter().flatten() {
+                if part["type"] != "input_text" {
+                    continue;
+                }
+                let Some(data) = part["text"]
+                    .as_str()
+                    .map(str::trim)
+                    .and_then(|s| s.strip_prefix(REPLY))
+                    .and_then(|s| s.strip_suffix("</send_user_message_question_reply>"))
+                else {
+                    continue;
+                };
+                let Ok(replies) = serde_json::from_str::<Vec<Value>>(data) else {
+                    continue;
+                };
+                for reply in replies {
+                    if let Some(raw) = reply["questionItemId"].as_str()
+                        && let Ok((name, id, index)) =
+                            serde_json::from_str::<(String, String, usize)>(raw)
+                        && name == ASK
+                    {
+                        c.pending.retain(|x| x.call != id || x.index != index);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
 fn record(c: &mut Cursor, line: &[u8], at: i64) {
-    // Exclude model output, tools, prompts and token usage before decoding any events.
+    if line.len() > RECORD {
+        return;
+    }
+    let Ok(raw) = std::str::from_utf8(line) else {
+        return;
+    };
     let prefix = &line[..line.len().min(184)];
-    if line.len() > RECORD || !prefix.windows(11).any(|s| s == b"\"event_msg\"") {
+    if !prefix.windows(11).any(|s| s == br#""event_msg""#) {
+        if (raw.contains(ASK)
+            || (!c.pending.is_empty()
+                && (raw.contains(REPLY) || raw.contains(r#""function_call_output""#))))
+            && let Ok(v) = serde_json::from_slice::<Value>(line)
+            && v["type"] == "response_item"
+        {
+            async_input(c, &v["payload"]);
+        }
         return;
     }
     let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -109,6 +219,7 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
     match p["type"].as_str().unwrap_or_default() {
         "task_started" | "turn_started" => {
             c.turn = turn.filter(|x| valid_id(x)).map(String::from);
+            c.pending.clear();
             c.started = time;
             c.state = "running".into()
         }
@@ -124,6 +235,9 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
             c.state = "running".into()
         }
         _ => {}
+    }
+    if matches!(c.state.as_str(), "done" | "issue") {
+        c.pending.clear()
     }
 }
 fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cursor> {
@@ -166,6 +280,7 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
             started: 0,
             updated: at,
             turn: None,
+            pending: vec![],
             state: String::new(),
             project,
         }
@@ -183,6 +298,7 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
         if index == 0 && begin != cursor.offset {
             cursor.turn = None;
             cursor.state.clear();
+            cursor.pending.clear();
             cursor.started = 0;
             continue;
         }
@@ -213,7 +329,9 @@ pub(super) fn scan(
             continue;
         };
         if !c.state.is_empty() && now - at <= 6 * 3_600_000 {
-            let state = if c.state == "running" && now - at > 15 * 60_000 {
+            let state = if !c.pending.is_empty() {
+                "reply"
+            } else if c.state == "running" && now - at > 15 * 60_000 {
                 "waiting"
             } else {
                 &c.state
@@ -221,6 +339,7 @@ pub(super) fn scan(
             out.push(Session {
                 id: c.id.clone(),
                 provider: "codex".into(),
+                questions: c.pending.iter().map(|p| p.question.clone()).collect(),
                 project: c.project.clone(),
                 title: names
                     .get(&c.id)
@@ -241,6 +360,82 @@ pub(super) fn scan(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn asynchronous_questions_survive_activity_and_clear_by_call_and_index() {
+        let mut cursor = Cursor {
+            id: "demo".into(),
+            inode: 1,
+            offset: 0,
+            updated: 1,
+            started: 1,
+            state: "running".into(),
+            turn: None,
+            project: "shop".into(),
+            pending: vec![],
+        };
+        fn response(c: &mut Cursor, payload: Value) {
+            record(
+                c,
+                json!({"type":"response_item","payload":payload})
+                    .to_string()
+                    .as_bytes(),
+                1,
+            );
+        }
+        let ask = |id: &str| {
+            json!({"type":"function_call","call_id":id,"name":ASK,"arguments":json!({
+            "questions":[{"title":"Keep settings?","options":["Yes","No"]},{"title":"When?"}]
+        }).to_string()})
+        };
+        let answer = |id: &str, index: usize| {
+            json!({"type":"message","role":"user","content":[{"type":"input_text",
+            "text":format!("{}\n{}\n</send_user_message_question_reply>",REPLY,json!([{"questionItemId":json!([ASK,id,index]).to_string(),"answer":"private reply"}]))}]})
+        };
+        response(&mut cursor, ask("call_a"));
+        response(&mut cursor, ask("call_a"));
+        response(
+            &mut cursor,
+            json!({"type":"function_call_output","call_id":"call_a","output":json!({"accepted":true}).to_string()}),
+        );
+        record(
+            &mut cursor,
+            json!({"type":"event_msg","payload":{"type":"item_completed"}})
+                .to_string()
+                .as_bytes(),
+            1,
+        );
+        assert_eq!(cursor.pending.len(), 2);
+        assert_eq!(cursor.pending[0].question.options, ["Yes", "No"]);
+        response(&mut cursor, answer("other", 1));
+        let mut not_user = answer("call_a", 1);
+        not_user["role"] = json!("assistant");
+        response(&mut cursor, not_user);
+        assert_eq!(cursor.pending.len(), 2);
+        response(&mut cursor, answer("call_a", 1));
+        assert_eq!(cursor.pending.len(), 1);
+        assert!(
+            !serde_json::to_string(&cursor)
+                .unwrap()
+                .contains("private reply")
+        );
+        response(&mut cursor, answer("call_a", 0));
+        assert!(cursor.pending.is_empty());
+        response(&mut cursor, ask("call_b"));
+        response(
+            &mut cursor,
+            json!({"type":"function_call_output","call_id":"call_b","output":json!({"accepted":false}).to_string()}),
+        );
+        assert!(cursor.pending.is_empty());
+        response(&mut cursor, ask("call_c"));
+        record(
+            &mut cursor,
+            json!({"type":"event_msg","payload":{"type":"task_complete"}})
+                .to_string()
+                .as_bytes(),
+            1,
+        );
+        assert!(cursor.pending.is_empty());
+    }
     #[test]
     fn lifecycle_and_incomplete_append() {
         let root = std::env::temp_dir().join(format!("sf-codex-{}", std::process::id()));

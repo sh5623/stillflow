@@ -66,10 +66,15 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     start: row.started ?? prior?.start ?? null,
     updated: row.updated || prior?.updated || null,
     source: "live",
-    stage: stale ? "waiting" : stage(row.state),
+    stage: stale ? (prior?.stage === "reply" ? "reply" : "waiting") : stage(row.state),
     details: prior?.details ?? [],
     links: prior?.links ?? [],
-    live: { sources, project: row.project, stale },
+    live: {
+      sources,
+      project: row.project,
+      stale,
+      questions: stale || row.state !== "reply" ? undefined : row.questions,
+    },
   };
 }
 // The pulse owns live state; the slower history snapshot owns evidence and source links.

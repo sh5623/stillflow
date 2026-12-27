@@ -10,6 +10,7 @@ export function useSnapshot() {
     enabled: desktop,
     refetchInterval: 15000,
     staleTime: 5000,
+    gcTime: 0,
     refetchOnWindowFocus: true,
   });
 }

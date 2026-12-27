@@ -1,9 +1,23 @@
-use super::{Entry, Kind, Snapshot, bot_profile};
+use super::{Entry, Kind, Snapshot, bot_profile, knowledge, valid_worker};
 use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
 use serde_json::Value as V;
-use std::{fs, path::Path, sync::LazyLock, time::Duration};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+    sync::LazyLock,
+    time::Duration,
+};
 use tokio::{process::Command, time::timeout};
+
+// The native host rejects a reply of 16,000,000 bytes or more. Stay clearly below it.
+const OUTPUT_MAX: usize = 15_000_000;
+const BODY_TOTAL: usize = 10_000_000;
+const BODY_MAX: usize = 1_000_000;
+const TRIMMED: &str = "본문 일부 생략";
+const OLDER: &str = "이전 작업 (2,000건 초과)";
 
 pub(super) fn s(value: &V) -> &str {
     value.as_str().unwrap_or_default()
@@ -11,7 +25,7 @@ pub(super) fn s(value: &V) -> &str {
 pub(super) fn array(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
-fn date(v: &str) -> Option<i64> {
+pub(super) fn date(v: &str) -> Option<i64> {
     if let Ok(d) = DateTime::parse_from_rfc3339(v) {
         return Some(d.timestamp_millis());
     }
@@ -32,6 +46,12 @@ pub(super) fn time(v: &V) -> Option<i64> {
 pub(super) fn text(v: &str) -> String {
     v.trim().chars().take(350).collect()
 }
+// The source text as written, for the fields that keep an original.
+fn full(v: &V) -> Option<String> {
+    v.as_str()
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_owned)
+}
 pub(super) fn row(kind: Kind, id: String, title: &str, status: &str, at: Option<i64>) -> Entry {
     Entry {
         kind,
@@ -43,6 +63,15 @@ pub(super) fn row(kind: Kind, id: String, title: &str, status: &str, at: Option<
         links: vec![],
         slack_urls: None,
         next: None,
+        body: None,
+        verified_at: None,
+        applied_to: None,
+        context: None,
+        projects: None,
+        question: None,
+        answer: None,
+        recommended: None,
+        options: None,
     }
 }
 impl Entry {
@@ -62,15 +91,76 @@ impl Entry {
             }
         }
     }
-    fn note(&mut self, v: &str) {
+    pub(super) fn note(&mut self, v: &str) {
         if !v.trim().is_empty() {
             self.info.push(text(v))
         }
     }
-    fn link(&mut self, v: String) {
+    pub(super) fn link(&mut self, v: String) {
         if !self.links.contains(&v) {
             self.links.push(v)
         }
+    }
+}
+/// The jobs and dispatches this snapshot holds. A recorded ID is linked only when it is one of
+/// them, so a link never points at something the board cannot show.
+#[derive(Default)]
+pub(super) struct Known {
+    jobs: HashSet<String>,
+    workers: HashMap<String, Vec<String>>,
+}
+impl Known {
+    pub(super) fn of(d: &Snapshot) -> Self {
+        let mut known = Self::default();
+        for e in &d.entries {
+            match e.kind {
+                Kind::Job => {
+                    known.jobs.insert(e.id.clone());
+                }
+                Kind::Worker => {
+                    let jobs = e.links.iter().filter(|l| l.starts_with("job:"));
+                    known.workers.insert(e.id.clone(), jobs.cloned().collect());
+                }
+                _ => {}
+            }
+        }
+        known
+    }
+    // One record that names a job, a dispatch or both. A dispatch that belongs to another job
+    // contradicts the record, so neither is linked. A dispatch alone never brings in a job: a
+    // shared dispatch has several, and picking one would be a guess.
+    fn pair(&self, job: Option<String>, worker: Option<String>) -> Vec<String> {
+        let held = |j: &String| self.jobs.contains(j);
+        match (job, worker) {
+            (Some(j), Some(w)) => match self.workers.get(&w) {
+                Some(owners) if held(&j) && owners.contains(&j) => vec![j, w],
+                Some(_) => vec![],
+                // The dispatch is not on the board, so it cannot speak against the job.
+                None => Some(j).filter(held).into_iter().collect(),
+            },
+            (Some(j), None) => Some(j).filter(held).into_iter().collect(),
+            (None, Some(w)) if self.workers.contains_key(&w) => vec![w],
+            _ => vec![],
+        }
+    }
+    /// A free-text line that mentions jobs and dispatches. A known dispatch is specific; a job
+    /// number next to it is kept only when that dispatch belongs to the job.
+    pub(super) fn line(&self, jobs: &[String], workers: &[String]) -> Vec<String> {
+        let named: Vec<&String> = workers
+            .iter()
+            .filter(|w| self.workers.contains_key(*w))
+            .collect();
+        let agreed = jobs
+            .iter()
+            .filter(|j| self.jobs.contains(*j))
+            .filter(|j| named.is_empty() || named.iter().any(|w| self.workers[*w].contains(j)));
+        let mut out: Vec<String> = vec![];
+        for id in agreed.chain(named.iter().copied()) {
+            if !out.contains(id) {
+                out.push(id.clone())
+            }
+        }
+        out
     }
 }
 pub(super) async fn orca(args: &[&str]) -> Option<V> {
@@ -112,7 +202,11 @@ async fn items(profile: &str) -> Option<V> {
     }
     Some(data)
 }
-fn add_jobs(d: &mut Snapshot, items: &[V]) {
+// Twenty pages of a hundred were read and the list still goes on.
+fn more(data: &V) -> bool {
+    data["nextCursor"].is_string() || data["cursor"].is_string()
+}
+pub(super) fn add_jobs(d: &mut Snapshot, items: &[V]) {
     for x in items {
         let id = format!("job:{}", x["number"]);
         let mut job = row(
@@ -124,6 +218,7 @@ fn add_jobs(d: &mut Snapshot, items: &[V]) {
         );
         job.note(s(&x["wait"]["text"]));
         job.note(s(&x["question"]["text"]));
+        job.body = full(&x["closeNote"]);
         if job.status == "needs_you" {
             for v in [
                 &x["question"]["text"],
@@ -149,6 +244,7 @@ fn add_jobs(d: &mut Snapshot, items: &[V]) {
                     time(&l["settledAt"]).or_else(|| time(&l["startedAt"])),
                 );
                 w.note(s(&l["report"]["subject"]));
+                w.body = full(&l["report"]["body"]);
                 w.link(id.clone());
                 if let Some(existing) = d.entries.iter_mut().find(|a| a.id == w.id) {
                     existing.link(id.clone());
@@ -169,10 +265,14 @@ fn add_jobs(d: &mut Snapshot, items: &[V]) {
                         existing.at = w.at;
                         existing.title = w.title;
                         info.append(&mut existing.info);
-                        existing.info = info
+                        existing.info = info;
+                        existing.body = w.body.or(existing.body.take())
                     } else {
                         info.retain(|v| !existing.info.contains(v));
-                        existing.info.append(&mut info)
+                        existing.info.append(&mut info);
+                        if existing.body.is_none() {
+                            existing.body = w.body
+                        }
                     }
                 } else {
                     d.entries.push(w)
@@ -181,6 +281,29 @@ fn add_jobs(d: &mut Snapshot, items: &[V]) {
         }
         d.entries.push(job);
     }
+}
+// What was asked and what counts as done, as the job records them.
+fn trace(j: &V) -> Option<V> {
+    let n = j["number"].as_u64()?;
+    let branches: Vec<_> = array(&j["links"])
+        .iter()
+        .filter(|v| v["kind"] == "dispatch")
+        .map(|v| {
+            serde_json::json!({
+                "worker": format!("worker:{}", s(&v["ref"])),
+                "agent": v["agent"].as_str(),
+                "report": v["report"]["subject"].as_str(),
+            })
+        })
+        .collect();
+    let own = |first: &str, second: &str| j[first].as_str().or(j[second].as_str());
+    Some(serde_json::json!({
+        "job": format!("job:{n}"),
+        "created": time(&j["createdAt"]),
+        "request": own("request", "description"),
+        "goal": own("goal", "doneMeans"),
+        "branches": branches,
+    }))
 }
 pub(super) fn read(path: &Path) -> Option<V> {
     let meta = path.symlink_metadata().ok()?;
@@ -198,96 +321,24 @@ fn rows(d: &mut Snapshot, base: &Path, file: &str, key: &str) -> Vec<V> {
     d.unavailable.push(file.into());
     vec![]
 }
-fn knowledge(d: &mut Snapshot, root: &Path) {
-    for area in [
-        "areas", "loops", "judgment", "lessons", "evals", "inbox", "",
-    ] {
-        if !area.is_empty() && !root.join(area).symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        let Ok(dir) = fs::read_dir(root.join(area)) else {
-            d.unavailable.push(format!("work-brain/{area}"));
-            continue;
-        };
-        for file in dir.flatten() {
-            let name = file.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".md")
-                || name == "README.md"
-                || !file.file_type().is_ok_and(|t| t.is_file())
-            {
-                continue;
-            }
-            let path = if area.is_empty() {
-                name.clone()
-            } else {
-                format!("{area}/{name}")
-            };
-            if !file.metadata().is_ok_and(|m| m.len() <= 8_000_000) {
-                d.unavailable.push(path);
-                continue;
-            }
-            let Ok(raw) = fs::read_to_string(file.path()) else {
-                d.unavailable.push(path);
-                continue;
-            };
-            let title = raw
-                .lines()
-                .find_map(|l| l.strip_prefix("# "))
-                .unwrap_or(&name);
-            let at = raw
-                .lines()
-                .take(10)
-                .find_map(|l| l.strip_prefix("updated:").and_then(|s| date(s.trim())))
-                .or_else(|| {
-                    file.metadata()
-                        .ok()?
-                        .modified()
-                        .ok()
-                        .map(|t| DateTime::<Utc>::from(t).timestamp_millis())
-                });
-            let mut e = row(
-                if area == "inbox" {
-                    Kind::Inbox
-                } else {
-                    Kind::Page
-                },
-                format!("page:{path}"),
-                title,
-                if area.is_empty() { "문서" } else { area },
-                at,
-            );
-            e.note(&path);
-            if area == "inbox" {
-                // "- 작업: #1 · ctx_…" in the inbox template names the job a candidate came from.
-                static FROM: LazyLock<Regex> =
-                    LazyLock::new(|| Regex::new(r"#([0-9]+)|\b(ctx_[0-9A-Za-z_-]+)").unwrap());
-                for line in raw
-                    .lines()
-                    .filter(|l| l.trim_start().starts_with("- 작업:"))
-                {
-                    for found in FROM.captures_iter(line) {
-                        if let Some(n) = found.get(1) {
-                            e.link(format!("job:{}", n.as_str()))
-                        } else if let Some(w) = found.get(2) {
-                            e.link(format!("worker:{}", w.as_str()))
-                        }
-                    }
-                }
-            }
-            for part in raw.split("[[").skip(1) {
-                if let Some((name, _)) = part.split_once("]]") {
-                    let stem = name.split(['|', '#']).next().unwrap_or_default();
-                    if !stem.is_empty() {
-                        e.link(format!("wiki:{stem}"))
-                    }
-                }
-            }
-
-            d.entries.push(e)
-        }
-    }
+// The item, the "item:N" reference and the dispatch of one record are read together.
+fn recorded(src: &V, known: &Known) -> Vec<String> {
+    let number = |v: &V| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok());
+    let reference = s(&src["ref"]).split('#').next().unwrap_or_default().trim();
+    let named = reference
+        .strip_prefix("item:")
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    let job = match (number(&src["item"]), named) {
+        (Some(a), Some(b)) if a != b => return vec![],
+        (a, b) => a.or(b),
+    };
+    let dispatch = s(&src["dispatch"]).trim();
+    known.pair(
+        job.map(|n| format!("job:{n}")),
+        valid_worker(dispatch).then(|| format!("worker:{dispatch}")),
+    )
 }
-fn questions(d: &mut Snapshot, queue: &[V]) {
+fn questions(d: &mut Snapshot, queue: &[V], known: &Known, pages: Option<&knowledge::Pages>) {
     for q in queue {
         let mut e = row(
             Kind::Decision,
@@ -319,26 +370,45 @@ fn questions(d: &mut Snapshot, queue: &[V]) {
         if !s(&q["source"]).is_empty() {
             e.note(&format!("출처 · {}", s(&q["source"])))
         }
+        // The notes above stay short for the list. These keep each part whole and apart.
+        e.question = full(&q["question"]);
+        e.answer = full(&q["answer"]);
+        e.recommended = full(&q["recommended"]);
+        let options: Vec<String> = array(&q["options"]).iter().filter_map(full).collect();
+        e.options = Some(options).filter(|v| !v.is_empty());
+        e.context = full(&q["context"]);
+        e.applied_to = match &q["appliedTo"] {
+            V::Array(parts) => Some(parts.iter().map(s).collect::<Vec<_>>().join(", "))
+                .filter(|v| !v.trim().is_empty()),
+            other => full(other),
+        };
+        // The record itself and each origin stand alone: IDs are not mixed across them.
+        for src in std::iter::once(q).chain(array(&q["origins"])) {
+            for id in recorded(src, known) {
+                e.link(id)
+            }
+        }
+        if let (Some(pages), Some(target)) = (pages, e.applied_to.as_deref()) {
+            for id in pages.targets(target) {
+                e.link(id)
+            }
+        }
 
         d.entries.push(e);
     }
 }
 pub async fn snapshot(options: super::Sources) -> Snapshot {
     let mut d = Snapshot::default();
+    let mut queue = None;
     if options.orca || options.ledgers {
         if let Some((dir, bot)) = bot_profile(options.profile.as_deref()) {
             if options.orca {
                 if let Some(data) = items(&bot).await.filter(|v| v["items"].is_array()) {
                     let jobs = array(&data["items"]);
                     add_jobs(&mut d, jobs);
-                    for j in jobs {
-                        let Some(n) = j["number"].as_u64() else {
-                            continue;
-                        };
-                        let branches:Vec<_>=array(&j["links"]).iter().filter(|v|v["kind"]=="dispatch").map(|v|{
-                        serde_json::json!({"worker":format!("worker:{}",s(&v["ref"])),"agent":v["agent"].as_str(),"report":v["report"]["subject"].as_str()})
-                    }).collect();
-                        d.traces.push(serde_json::json!({"job":format!("job:{n}"),"created":time(&j["createdAt"]),"request":j["request"].as_str(),"goal":j["goal"].as_str(),"branches":branches}));
+                    d.traces.extend(jobs.iter().filter_map(trace));
+                    if more(&data) {
+                        d.unavailable.push(OLDER.into())
                     }
                 } else {
                     d.unavailable.push("에이전트 작업·위임".into())
@@ -347,8 +417,7 @@ pub async fn snapshot(options: super::Sources) -> Snapshot {
             if options.ledgers {
                 let state = dir.join("state");
                 if state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-                    let queue = rows(&mut d, &state, "interview-queue.json", "items");
-                    questions(&mut d, &queue);
+                    queue = Some(rows(&mut d, &state, "interview-queue.json", "items"));
                 } else {
                     d.unavailable.push("실행 장부".into())
                 }
@@ -357,23 +426,125 @@ pub async fn snapshot(options: super::Sources) -> Snapshot {
             d.unavailable.push("에이전트 작업·위임".into())
         }
     }
+    // Documents and decisions come after the jobs: their recorded IDs are checked against them.
+    let known = Known::of(&d);
+    let mut pages = None;
     if let Some(root) = options.folder {
         if root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            knowledge(&mut d, &root)
+            pages = Some(knowledge::collect(&mut d, &root, &known))
         } else {
-            d.unavailable.push("work-brain".into())
+            d.unavailable.push(knowledge::LABEL.into())
         }
+    }
+    if let Some(queue) = queue {
+        questions(&mut d, &queue, &known, pages.as_ref())
     }
     d.entries
         .sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
     d.checked = Utc::now().timestamp_millis();
     d
 }
+// Which originals go first when the reply would be too large: the documents in use, then
+// candidates, then closing notes and reports, then templates.
+fn tier(e: &Entry) -> u8 {
+    match e.kind {
+        Kind::Page if e.status == knowledge::KIT => 3,
+        Kind::Page => 0,
+        Kind::Inbox => 1,
+        _ => 2,
+    }
+}
+// Bytes a string takes inside the reply, counting the escapes of quotes and line breaks.
+fn cost(body: &str) -> usize {
+    body.len()
+        + body
+            .bytes()
+            .filter(|b| *b < 0x20 || matches!(b, b'"' | b'\\'))
+            .count()
+}
+fn fit(d: &mut Snapshot, total: usize, each: usize, output: usize) -> serde_json::Result<Vec<u8>> {
+    let mut order: Vec<usize> = (0..d.entries.len())
+        .filter(|&i| d.entries[i].body.is_some())
+        .collect();
+    order.sort_by_key(|&i| (tier(&d.entries[i]), Reverse(d.entries[i].at)));
+    let (mut left, mut trimmed) = (total, false);
+    for i in order {
+        let size = d.entries[i].body.as_deref().map_or(0, cost);
+        if size > each || size > left {
+            d.entries[i].body = None;
+            trimmed = true
+        } else {
+            left -= size
+        }
+    }
+    let warn = |d: &mut Snapshot| {
+        if !d.unavailable.iter().any(|v| v == TRIMMED) {
+            d.unavailable.push(TRIMMED.into())
+        }
+    };
+    if trimmed {
+        warn(d)
+    }
+    let mut out = serde_json::to_vec(d)?;
+    // The estimate does not cover titles, notes and traces. Give up whole tiers until it fits.
+    for last in (0..=3).rev() {
+        if out.len() <= output {
+            break;
+        }
+        let mut cut = false;
+        for e in d.entries.iter_mut() {
+            if e.body.is_some() && tier(e) == last {
+                e.body = None;
+                cut = true
+            }
+        }
+        if cut {
+            warn(d);
+            out = serde_json::to_vec(d)?
+        }
+    }
+    if out.len() > output {
+        // Last resort: a job's request and goal go back to the short form.
+        for t in &mut d.traces {
+            for key in ["request", "goal"] {
+                if let Some(v) = t[key].as_str().map(text) {
+                    t[key] = V::String(v)
+                }
+            }
+        }
+        warn(d);
+        out = serde_json::to_vec(d)?
+    }
+    Ok(out)
+}
+pub fn encode(mut d: Snapshot) -> serde_json::Result<Vec<u8>> {
+    fit(&mut d, BODY_TOTAL, BODY_MAX, OUTPUT_MAX)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn board() -> (Snapshot, Known) {
+        let mut d = Snapshot::default();
+        add_jobs(
+            &mut d,
+            &[
+                json!({"number":1,"title":"First","status":"done","closeNote":"Closed.\nAs agreed.",
+                    "links":[{"kind":"dispatch","ref":"ctx_one","state":"done","report":{"subject":"Report","body":"Line 1\nLine 2"}},
+                             {"kind":"dispatch","ref":"ctx_shared","state":"working"}]}),
+                json!({"number":2,"title":"Second","status":"open","description":"Please look.","doneMeans":"It works.",
+                    "links":[{"kind":"dispatch","ref":"ctx_shared","state":"done","report":{"subject":"Shared","body":"Shared body"}},
+                             {"kind":"url","ref":"https://example.com"}]}),
+            ],
+        );
+        let known = Known::of(&d);
+        (d, known)
+    }
+    fn links(d: &Snapshot, id: &str) -> Vec<String> {
+        d.entries.iter().find(|e| e.id == id).unwrap().links.clone()
+    }
 
     #[test]
     fn questions_only_export_slack_permalinks_without_query_parameters() {
@@ -383,6 +554,8 @@ mod tests {
             &[
                 json!({"id":"one","topic":"Release","status":"open","blocking":true,"ref":"https://example.slack.com/archives/T1/p22?private=unused"}),
             ],
+            &Known::default(),
+            None,
         );
         let entry = &board.entries[0];
         assert_eq!(entry.status, "blocking");
@@ -404,5 +577,221 @@ mod tests {
         assert!(
             board.entries.is_empty() && board.traces.is_empty() && board.unavailable.is_empty()
         );
+    }
+
+    #[test]
+    fn jobs_keep_their_closing_note_and_each_report() {
+        let (d, _) = board();
+        let body = |id: &str| d.entries.iter().find(|e| e.id == id).unwrap().body.clone();
+        assert_eq!(body("job:1").as_deref(), Some("Closed.\nAs agreed."));
+        assert_eq!(body("job:2"), None);
+        assert_eq!(body("worker:ctx_one").as_deref(), Some("Line 1\nLine 2"));
+        // The settled record of a shared dispatch wins and brings its report.
+        assert_eq!(body("worker:ctx_shared").as_deref(), Some("Shared body"));
+        assert_eq!(links(&d, "worker:ctx_shared"), ["job:1", "job:2"]);
+    }
+
+    #[test]
+    fn a_trace_reads_the_request_and_goal_the_job_records() {
+        let made = trace(
+            &json!({"number":2,"description":"Please look.","doneMeans":"It works.",
+            "links":[{"kind":"dispatch","ref":"ctx_a","report":{"subject":"Done"}}]}),
+        )
+        .unwrap();
+        assert_eq!(made["request"], "Please look.");
+        assert_eq!(made["goal"], "It works.");
+        assert_eq!(made["branches"][0]["worker"], "worker:ctx_a");
+        assert_eq!(made["branches"][0]["report"], "Done");
+        let older = trace(&json!({"number":3,"request":"Asked","description":"Other"})).unwrap();
+        assert_eq!(older["request"], "Asked");
+        assert!(older["goal"].is_null() && trace(&json!({"title":"No number"})).is_none());
+    }
+
+    #[test]
+    fn a_decision_links_only_ids_that_exist_and_agree() {
+        let (mut d, known) = board();
+        let queue = [
+            json!({"id":"pair","status":"applied","item":1,"dispatch":"ctx_one"}),
+            json!({"id":"by-ref","status":"applied","ref":"item:2#note"}),
+            json!({"id":"other-job","status":"applied","item":2,"dispatch":"ctx_one"}),
+            json!({"id":"shared","status":"applied","dispatch":"ctx_shared"}),
+            json!({"id":"shared-pair","status":"applied","item":2,"dispatch":"ctx_shared"}),
+            json!({"id":"two-jobs","status":"applied","item":1,"ref":"item:2"}),
+            json!({"id":"gone","status":"applied","item":9,"dispatch":"ctx_gone"}),
+            json!({"id":"missing-job","status":"applied","item":9,"dispatch":"ctx_one"}),
+            json!({"id":"job-only","status":"applied","item":1,"dispatch":"ctx_gone"}),
+            json!({"id":"origins","status":"applied","ref":"https://example.com/x",
+                "origins":[{"dispatch":"ctx_one"},{"item":2},{"item":1,"dispatch":"ctx_shared"},{"item":9}]}),
+            json!({"id":"unsafe","status":"applied","dispatch":"ctx_one/../x"}),
+        ];
+        questions(&mut d, &queue, &known, None);
+        let of = |id: &str| links(&d, &format!("decision:{id}"));
+        assert_eq!(of("pair"), ["job:1", "worker:ctx_one"]);
+        assert_eq!(of("by-ref"), ["job:2"]);
+        assert!(of("other-job").is_empty());
+        // A dispatch two jobs share does not choose one of them.
+        assert_eq!(of("shared"), ["worker:ctx_shared"]);
+        assert_eq!(of("shared-pair"), ["job:2", "worker:ctx_shared"]);
+        assert!(of("two-jobs").is_empty() && of("gone").is_empty() && of("unsafe").is_empty());
+        assert!(of("missing-job").is_empty());
+        assert_eq!(of("job-only"), ["job:1"]);
+        assert_eq!(
+            of("origins"),
+            ["worker:ctx_one", "job:2", "job:1", "worker:ctx_shared"]
+        );
+    }
+
+    #[test]
+    fn a_decision_keeps_its_background_and_destination_as_written() {
+        let mut d = Snapshot::default();
+        let queue = [
+            json!({"id":"a","status":"applied","context":" Why it came up. ","appliedTo":"notes/a.md#Part, other.md"}),
+            json!({"id":"b","status":"applied","context":"","appliedTo":["x.md","y.md"]}),
+            json!({"id":"c","status":"open"}),
+        ];
+        questions(&mut d, &queue, &Known::default(), None);
+        assert_eq!(d.entries[0].context.as_deref(), Some(" Why it came up. "));
+        assert_eq!(
+            d.entries[0].applied_to.as_deref(),
+            Some("notes/a.md#Part, other.md")
+        );
+        assert_eq!(d.entries[1].context, None);
+        for e in &d.entries {
+            let plain = serde_json::to_value(e).unwrap();
+            for key in ["question", "answer", "recommended", "options"] {
+                assert!(plain.get(key).is_none(), "{key}");
+            }
+        }
+        assert_eq!(d.entries[1].applied_to.as_deref(), Some("x.md, y.md"));
+        assert!(d.entries[0].links.is_empty() && d.entries[2].applied_to.is_none());
+    }
+
+    #[test]
+    fn a_question_keeps_each_part_whole_next_to_the_short_notes() {
+        let long = "가".repeat(900);
+        let mut d = Snapshot::default();
+        let queue = [
+            json!({"id":"a","topic":"Topic","status":"answered","source":"review",
+                "question":format!("Q {long}"),"answer":format!("A {long}"),"recommended":" Yes ",
+                "options":["One","",3,"Two"]}),
+            json!({"id":"b","status":"open","question":"","answer":null,"recommended":"  ","options":[]}),
+        ];
+        questions(&mut d, &queue, &Known::default(), None);
+        let e = &d.entries[0];
+        assert_eq!(e.question.as_deref(), Some(format!("Q {long}").as_str()));
+        assert_eq!(e.answer.as_deref(), Some(format!("A {long}").as_str()));
+        assert_eq!(e.recommended.as_deref(), Some(" Yes "));
+        assert_eq!(e.options.as_deref().unwrap(), ["One", "Two"]);
+        // The notes keep their old shape and length.
+        assert_eq!(e.info.len(), 3);
+        assert!(e.info[0].starts_with("Q 가") && e.info[0].chars().count() == 350);
+        assert!(e.info[1].starts_with("답변 · A 가") && e.info[2] == "출처 · review");
+        let empty = &d.entries[1];
+        assert!(empty.question.is_none() && empty.answer.is_none());
+        assert!(empty.recommended.is_none() && empty.options.is_none());
+    }
+
+    #[test]
+    fn a_list_that_goes_on_past_the_last_page_is_reported() {
+        assert!(more(&json!({"items":[],"nextCursor":"next"})));
+        assert!(more(&json!({"items":[],"cursor":"next"})));
+        assert!(!more(&json!({"items":[],"nextCursor":null})) && !more(&json!({"items":[]})));
+    }
+
+    #[test]
+    fn a_line_keeps_a_job_number_only_when_its_dispatch_agrees() {
+        let (_, known) = board();
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            known.line(&ids(&["job:1"]), &ids(&["worker:ctx_one"])),
+            ["job:1", "worker:ctx_one"]
+        );
+        assert_eq!(
+            known.line(&ids(&["job:2"]), &ids(&["worker:ctx_one"])),
+            ["worker:ctx_one"]
+        );
+        assert_eq!(
+            known.line(&ids(&["job:2", "job:7"]), &ids(&["worker:ctx_gone"])),
+            ["job:2"]
+        );
+        assert!(known.line(&ids(&["job:7"]), &[]).is_empty());
+    }
+
+    #[test]
+    fn unset_fields_are_left_out_of_the_reply() {
+        let mut e = row(Kind::Page, "page:a.md".into(), "A", "areas", None);
+        let plain = serde_json::to_value(&e).unwrap();
+        for key in [
+            "body",
+            "verifiedAt",
+            "appliedTo",
+            "context",
+            "projects",
+            "slackUrls",
+            "question",
+            "answer",
+            "recommended",
+            "options",
+        ] {
+            assert!(plain.get(key).is_none(), "{key}");
+        }
+        e.body = Some("# A".into());
+        e.verified_at = Some(1);
+        e.applied_to = Some("a.md".into());
+        e.context = Some("c".into());
+        e.projects = Some(vec!["repo".into()]);
+        let set = serde_json::to_value(&e).unwrap();
+        assert_eq!(set["body"], "# A");
+        assert_eq!(set["verifiedAt"], 1);
+        assert_eq!(set["appliedTo"], "a.md");
+        assert_eq!(set["context"], "c");
+        assert_eq!(set["projects"][0], "repo");
+    }
+
+    #[test]
+    fn originals_are_dropped_in_order_when_the_reply_would_be_too_large() {
+        let page = |id: &str, kind: Kind, status: &str, at: i64, size: usize| {
+            let mut e = row(kind, id.into(), id, status, Some(at));
+            e.body = Some("가\n".repeat(size));
+            e
+        };
+        let build = || Snapshot {
+            entries: vec![
+                page("page:kit/a.md", Kind::Page, knowledge::KIT, 9, 10),
+                page("worker:ctx_a", Kind::Worker, "done", 8, 10),
+                page("page:inbox/a.md", Kind::Inbox, "inbox", 7, 10),
+                page("page:areas/old.md", Kind::Page, "areas", 1, 10),
+                page("page:areas/new.md", Kind::Page, "areas", 2, 10),
+                page("page:areas/huge.md", Kind::Page, "areas", 3, 100),
+            ],
+            ..Snapshot::default()
+        };
+        let kept = |d: &Snapshot| {
+            let with = d.entries.iter().filter(|e| e.body.is_some());
+            with.map(|e| e.id.clone()).collect::<Vec<_>>()
+        };
+        // Each body costs 50 bytes here. One is over the per-document cap, three fit the total.
+        let mut d = build();
+        let out = fit(&mut d, 150, 60, 1_000_000).unwrap();
+        assert_eq!(
+            kept(&d),
+            ["page:inbox/a.md", "page:areas/old.md", "page:areas/new.md"]
+        );
+        assert_eq!(d.entries.len(), 6);
+        assert_eq!(d.unavailable, [TRIMMED]);
+        assert!(serde_json::from_slice::<V>(&out).is_ok());
+
+        // Nothing is trimmed and nothing is reported when everything fits.
+        let mut d = build();
+        fit(&mut d, 10_000, 10_000, 1_000_000).unwrap();
+        assert!(kept(&d).len() == 6 && d.unavailable.is_empty());
+
+        // The reply itself is the last word: whole tiers go, templates first.
+        let mut d = build();
+        let all = serde_json::to_vec(&d).unwrap().len();
+        let out = fit(&mut d, 10_000, 10_000, all - 1).unwrap();
+        assert!(out.len() < all && !kept(&d).contains(&"page:kit/a.md".to_string()));
+        assert!(kept(&d).contains(&"worker:ctx_a".to_string()));
+        assert_eq!(d.unavailable, [TRIMMED]);
     }
 }

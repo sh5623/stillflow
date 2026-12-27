@@ -1,5 +1,12 @@
 # Releases
 
+## [0.3.0](https://github.com/sh5623/stillflow/releases/tag/v0.3.0)
+
+- Browse task requests, completion criteria, assignments and linked decisions in Memory.
+- Read local Markdown, follow wiki links and search across records. Draft notes, current guidelines, evaluations and templates stay separate.
+- See pending Codex questions separately from agent interviews. Reply in the original app.
+- Open source settings from Live without displaying local folder or profile names.
+
 ## [0.2.2](https://github.com/sh5623/stillflow/releases/tag/v0.2.2)
 
 The board and examples now use `agent` in both languages. The profile picker uses numbered labels and keeps existing connections.

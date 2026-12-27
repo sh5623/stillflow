@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  SlidersHorizontal,
   Sun,
   X,
 } from "lucide-react";
@@ -44,9 +45,18 @@ import {
 } from "./model";
 import { readBook, readSources, writeBook, type SourceSettings } from "./store";
 import { Thread } from "./Thread";
+import { groupReplies, indexKnowledge } from "./knowledge";
+import {
+  Connections,
+  Interview,
+  KnowledgeView,
+  recordLabel,
+  type ReaderStart,
+} from "./KnowledgeView";
 import { assignTones, singleFlow, type Tones } from "./tones";
 
 import "./stillflow.css";
+import "./knowledge.css";
 
 const areas = ["work", "personal"] as const;
 type Pane =
@@ -83,6 +93,7 @@ function dateLabel(t: number | null, en: boolean) {
   });
 }
 const englishSources: Record<string, string> = {
+  "본문 일부 생략": "Some content was omitted",
   "에이전트 대화": "Agent conversations",
   자동화: "Automations",
   "자동화 실행": "Automation runs",
@@ -210,6 +221,8 @@ function Board({
   const [remove, confirm] = useState(false);
   const [answer, reply] = useState("");
   const [msg, message] = useState("");
+  const [reader, setReader] = useState<ReaderStart | null>(null);
+  const index = useMemo(() => indexKnowledge(query.data), [query.data]);
   const records = useMemo(() => collect(query.data), [query.data]);
   const { rows, unavailable } = live.data ?? {};
   const all = useMemo(
@@ -226,37 +239,73 @@ function Board({
     (t) => (book.personal || t.space !== "personal") && (space === "all" || t.space === space),
   );
   const filtered = filter ? visible.filter((t) => t.live?.sources.includes(filter)) : visible;
-  const active = filtered
-    .filter(
-      (t) =>
-        t.source !== "memory" &&
-        t.stage !== "done" &&
-        (t.source !== "question" || t.stage === "reply"),
-    )
-    .sort(priority);
-  const focus = visible.find((t) => t.id === selected);
+  const active = groupReplies(
+    filtered
+      .filter(
+        (t) =>
+          t.source !== "memory" &&
+          t.stage !== "done" &&
+          (t.source !== "question" || t.stage === "reply"),
+      )
+      .sort(priority),
+    index,
+  );
+  const focus = visible.find(
+    (t) =>
+      t.id === selected && (pane !== "decisions" || t.stage === "reply" || t.source === "question"),
+  );
   const mine = active.filter((t) => t.stage === "reply"),
     done = filtered.filter((t) => t.source !== "memory" && t.stage === "done").sort(newest);
-  const memory = visible.filter((t) => t.source === "memory").sort(newest);
-  const decisions = visible.filter((t) => t.source === "question").sort(newest);
+
+  const decisions = visible.filter((t) => t.source === "question").sort(priority);
+  const sessionQuestions = visible
+    .filter(
+      (t) =>
+        t.stage === "reply" &&
+        !t.task &&
+        t.source !== "question" &&
+        !index
+          .related(t.id)
+          .some(
+            (e) =>
+              e.kind === "decision" &&
+              e.status === "blocking" &&
+              index.related(e.id).filter((x) => x.kind === "job").length === 1 &&
+              index.byId.get(t.id)?.status === "needs_you",
+          ),
+    )
+    .sort(newest);
+  const questions = [...sessionQuestions, ...decisions];
+  const questionCount = questions.reduce(
+    (n, t) => n + (t.stage === "reply" ? Math.max(1, t.live?.questions?.length ?? 0) : 0),
+    0,
+  );
+  const interviews = index.groups.get("decisions") ?? [];
+  const hasInterviews = space !== "personal" && interviews.length > 0;
   const byTime = [...filtered].sort(newest);
   const list =
     pane === "mine"
       ? mine
       : pane === "done"
         ? done
-        : pane === "memory"
-          ? memory
-          : pane === "decisions"
-            ? decisions
-            : pane === "find"
-              ? byTime.filter((t) =>
-                  [t.title, t.live?.project ?? "", ...t.agents, ...t.details]
+        : pane === "decisions"
+          ? questions
+          : pane === "find"
+            ? byTime.filter(
+                (t) =>
+                  index.matches(t.id, term) ||
+                  [
+                    t.title,
+                    t.live?.project ?? "",
+                    ...t.agents,
+                    ...t.details,
+                    ...(t.live?.questions ?? []).map((q) => q.title),
+                  ]
                     .join(" ")
                     .toLowerCase()
                     .includes(term.toLowerCase().trim()),
-                )
-              : byTime.slice(0, 8);
+              )
+            : byTime.filter((t) => t.source !== "memory").slice(0, 8);
   const primary = active.filter(
     (t) => !enabled || t.stage !== "waiting" || t.task || t.live?.stale,
   );
@@ -292,7 +341,7 @@ function Board({
         : t.source === "orca"
           ? "Orca"
           : t.source === "question"
-            ? l("확인할 질문", "Question")
+            ? l("인터뷰", "Interview")
             : t.source === "memory"
               ? l("기억", "Memory")
               : l("내 할 일", "My tasks");
@@ -306,7 +355,7 @@ function Board({
     settings: l("설정", "Settings"),
     new: l("새로운 일", "New task"),
     edit: l("수정", "Edit task"),
-    sources: l("업무 가져오기", "Work sources"),
+    sources: l("출처 설정", "Source settings"),
   };
   const hide = () => {
     select("");
@@ -316,6 +365,16 @@ function Board({
     light("");
   };
   const open = (id: string) => {
+    const entry = index.byId.get(id);
+    if (
+      entry &&
+      (entry.kind === "page" ||
+        entry.kind === "inbox" ||
+        (entry.kind === "decision" && entry.status === "applied"))
+    ) {
+      setReader({ id });
+      return;
+    }
     if (["settings", "edit", "sources", "new"].includes(pane)) setPane("activity");
     hide();
     select(id);
@@ -323,7 +382,12 @@ function Board({
       before.current = document.activeElement;
   };
   const show = (p: Pane) => {
-    if (["settings", "new", "memory", "decisions", "sources"].includes(p)) filterBy("");
+    if (p === "memory") {
+      setReader(reader ? null : {});
+      return;
+    }
+    setReader(null);
+    if (["settings", "new", "decisions", "sources"].includes(p)) filterBy("");
     hide();
     setPane(p);
     search("");
@@ -364,7 +428,7 @@ function Board({
   }, [msg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (reader || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -439,10 +503,14 @@ function Board({
   }
   function detail(t: Item) {
     const m = t.task;
+    const entry = index.byId.get(t.id);
+    const area = t.live?.project ? index.areas.get(t.live.project) : undefined;
+    const trace = index.traces.get(t.id);
     return (
       <div className="sf-detail" key={t.id}>
         <div className="sf-kicker">
           {spaceName(t.space)}　/　{origin(t)}
+          {entry?.kind === "job" && " · #" + entry.id.slice(4)}
         </div>
         <h2>{t.title}</h2>
         {t.live?.project && <small className="sf-project">{t.live.project}</small>}
@@ -460,9 +528,36 @@ function Board({
           ))}
           <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
         </div>
-        {t.details.map((line, i) => (
-          <p key={i}>{line}</p>
+        {t.live?.questions?.map((q, i) => (
+          <section key={i} className="kb-prompt">
+            <strong>
+              {l("세션 질문", "Session question")} {t.live!.questions!.length > 1 && i + 1}
+            </strong>
+            <p>{q.title}</p>
+            {!!q.options.length && (
+              <ol>
+                {q.options.map((choice, j) => (
+                  <li key={j}>{choice}</li>
+                ))}
+              </ol>
+            )}
+          </section>
         ))}
+        {entry?.kind === "decision" ? (
+          <Interview entry={entry} l={l} />
+        ) : (
+          t.details.map((line, i) => (
+            <p key={i}>
+              {trace && line === trace.request && (
+                <strong className="kb-caption">{l("요청", "Request")}</strong>
+              )}
+              {trace && line === trace.goal && (
+                <strong className="kb-caption">{l("완료 기준", "Completion criteria")}</strong>
+              )}
+              {line}
+            </p>
+          ))
+        )}
         <div className="sf-time">
           {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
         </div>
@@ -537,13 +632,39 @@ function Board({
             </div>
           </>
         )}
-        {!m && t.stage === "reply" && (
+        {!m && entry?.kind !== "decision" && t.stage === "reply" && (
           <p className="sf-call">
             {l(
               "답변과 승인은 원래 대화에서 진행하세요. 처리되면 새로 고칠 때 반영됩니다.",
               "Reply or approve in the original conversation. Changes appear on refresh.",
             )}
           </p>
+        )}
+        {entry && (
+          <button className="sf-soft kb-inspect" onClick={() => setReader({ id: entry.id })}>
+            <BookOpen size={16} />
+            {entry.kind === "decision"
+              ? l("인터뷰 기록 열기", "Open interview")
+              : l("업무 기록 열기", "Open record")}
+            <ArrowRight size={16} />
+          </button>
+        )}
+        {entry ? (
+          <Connections
+            entry={entry}
+            index={index}
+            open={(e) => setReader({ id: e.id })}
+            en={en}
+            l={l}
+            project={t.live?.project}
+          />
+        ) : (
+          area && (
+            <button className="sf-soft" onClick={() => setReader({ id: area.id })}>
+              <BookOpen />
+              {l("업무 지도", "Area guide")} · {area.title}
+            </button>
+          )
         )}
         {t.links.map((url, i) => (
           <a className="sf-solid" key={url} href={url} target="_blank" rel="noopener noreferrer">
@@ -624,7 +745,9 @@ function Board({
     t.live?.stale
       ? l("연결 확인 중", "Reconnecting")
       : t.source === "memory"
-        ? l("문서", "Document")
+        ? index.byId.has(t.id)
+          ? recordLabel(index.byId.get(t.id)!, l)
+          : l("문서", "Document")
         : t.stage === "reply"
           ? l("내 답변 대기", "Awaiting reply")
           : status[t.stage];
@@ -647,16 +770,25 @@ function Board({
           )}
         </div>
         <div className="sf-tools">
+          {space !== "personal" && (hasInterviews || enabled || questions.length > 0) && (
+            <button
+              aria-pressed={pane === "decisions" && !reader}
+              onClick={() => show("decisions")}
+              title={header.decisions}
+              aria-label={header.decisions}
+            >
+              <Layers2 />
+              <span>{header.decisions}</span>
+              {questionCount > 0 && <b>{questionCount}</b>}
+            </button>
+          )}
           <button
-            onClick={() => show("decisions")}
-            title={header.decisions}
-            aria-label={header.decisions}
+            disabled={space === "personal"}
+            aria-pressed={!!reader}
+            onClick={() => show("memory")}
+            title={header.memory}
+            aria-label={header.memory}
           >
-            <Layers2 />
-            <span>{header.decisions}</span>
-            {decisions.length > 0 && <b>{decisions.length}</b>}
-          </button>
-          <button onClick={() => show("memory")} title={header.memory} aria-label={header.memory}>
             <BookOpen />
             <span>{header.memory}</span>
           </button>
@@ -700,7 +832,13 @@ function Board({
               : l("일부 기록을 읽지 못했어요.", "Some records are unavailable.") +
                 " " +
                 query.data?.unavailable
-                  .map((name) => (en ? (englishSources[name] ?? name) : name))
+                  .map((name) =>
+                    name === "knowledge" || name.startsWith("knowledge/")
+                      ? l("지식 폴더", "Knowledge folder") + name.slice(9)
+                      : en
+                        ? (englishSources[name] ?? name)
+                        : name,
+                  )
                   .join(", ")}{" "}
           <button
             onClick={() => {
@@ -716,9 +854,12 @@ function Board({
         <div className="sf-pulse" data-status={broken ? "offline" : "on"}>
           <button
             className="sf-sync"
+            title={header.sources}
+            aria-label={l("실시간 출처 설정", "Live source settings")}
+            aria-pressed={pane === "sources" && !reader}
             onClick={() => {
               filterBy("");
-              show("sources");
+              show(pane === "sources" && !reader ? "activity" : "sources");
             }}
           >
             <i />{" "}
@@ -727,6 +868,7 @@ function Board({
               : !pulse
                 ? l("연결 중", "Connecting")
                 : l("실시간", "Live")}
+            <SlidersHorizontal />
           </button>
           {space !== "personal" &&
             feeds.map((k) => {
@@ -777,193 +919,246 @@ function Board({
               )}
         </output>
       )}
-      <div className="sf-layout">
-        <section className="sf-board" aria-label={l("업무 흐름", "Task flow")}>
-          <div className="sf-axis">
-            <span>
-              {new Date(now).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
-              　·　{l("지금", "Now")}
-            </span>
-            <small>{l("최근 변경", "Updated")}</small>
-          </div>
-          {filter && rolling.length === 0 ? (
-            <div className="sf-empty">
-              <h2>{l("진행 중인 일이 없어요", "No active tasks")}</h2>
-              <button className="sf-soft" onClick={() => filterBy("")}>
-                {l("필터 해제", "Clear filter")}
-              </button>
+      {reader ? (
+        <KnowledgeView
+          index={index}
+          start={reader}
+          en={en}
+          l={l}
+          exit={() => setReader(null)}
+          loading={desktop && query.isPending}
+          connect={sources ? () => show("sources") : undefined}
+          projectFor={(id) => visible.find((t) => t.id === id)?.live?.project}
+        />
+      ) : (
+        <div className="sf-layout">
+          <section className="sf-board" aria-label={l("업무 흐름", "Task flow")}>
+            <div className="sf-axis">
+              <span>
+                {new Date(now).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}
+                　·　{l("지금", "Now")}
+              </span>
+              <small>{l("최근 변경", "Updated")}</small>
             </div>
-          ) : rolling.length === 0 ? (
-            <div className="sf-empty">
-              <h2>
-                {(desktop && query.isPending) || (enabled && live.isPending)
-                  ? l("기록을 불러오고 있어요", "Loading tasks")
-                  : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
-              </h2>
-              <p>
-                {l(
-                  "AI에게 맡긴 일과 직접 하는 일을 한곳에서 관리하세요.",
-                  "Track tasks you handle and work you delegate.",
-                )}
-              </p>
-              <button className="sf-solid" onClick={() => show("new")}>
-                <Plus size={17} />
-                {header.new}
-              </button>
-            </div>
-          ) : (
-            <div className="sf-tracks">
-              {areas.map((area) => {
-                const rows = rolling.filter((t) => t.space === area);
-                if (!rows.length) return null;
-                return (
-                  <div className={"sf-group " + area} key={area}>
-                    <h2>
-                      {spaceName(area)}
-                      <small>{rows.length}</small>
-                    </h2>
-                    {rows.map((t) => (
-                      <button
-                        key={t.id}
-                        data-task={t.id}
-                        data-tone={vary ? tones.get(t.id) : undefined}
-                        className={`sf-entry ${t.stage} ${release === t.id ? "untie" : ""}`}
-                        aria-pressed={selected === t.id}
-                        data-linked={t.id === highlight}
-                        onClick={() => open(t.id)}
-                      >
-                        <Thread
-                          stage={release === t.id ? "reply" : t.stage}
-                          minutes={t.start === null ? null : (now - t.start) / 60000}
-                        />
-                        <span className="sf-text">
-                          {t.live && t.live.project && t.live.project !== t.title && (
-                            <span className="sf-project">{t.live.project}</span>
-                          )}
-                          <strong title={t.title}>{t.title}</strong>
-                          <span className="sf-meta">
-                            {t.agents.length
-                              ? t.agents.slice(0, 2).map((a) => <Agent key={a} name={a} />)
-                              : origin(t)}
-                            <i>·</i>
-                            <span className={"sf-state " + t.stage}>{label(t)}</span>
+            {filter && rolling.length === 0 ? (
+              <div className="sf-empty">
+                <h2>{l("진행 중인 일이 없어요", "No active tasks")}</h2>
+                <button className="sf-soft" onClick={() => filterBy("")}>
+                  {l("필터 해제", "Clear filter")}
+                </button>
+              </div>
+            ) : rolling.length === 0 ? (
+              <div className="sf-empty">
+                <h2>
+                  {(desktop && query.isPending) || (enabled && live.isPending)
+                    ? l("기록을 불러오고 있어요", "Loading tasks")
+                    : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
+                </h2>
+                <p>
+                  {l(
+                    "AI에게 맡긴 일과 직접 하는 일을 한곳에서 관리하세요.",
+                    "Track tasks you handle and work you delegate.",
+                  )}
+                </p>
+                <button className="sf-solid" onClick={() => show("new")}>
+                  <Plus size={17} />
+                  {header.new}
+                </button>
+              </div>
+            ) : (
+              <div className="sf-tracks">
+                {areas.map((area) => {
+                  const rows = rolling.filter((t) => t.space === area);
+                  if (!rows.length) return null;
+                  return (
+                    <div className={"sf-group " + area} key={area}>
+                      <h2>
+                        {spaceName(area)}
+                        <small>{rows.length}</small>
+                      </h2>
+                      {rows.map((t) => (
+                        <button
+                          key={t.id}
+                          data-task={t.id}
+                          data-tone={vary ? tones.get(t.id) : undefined}
+                          className={`sf-entry ${t.stage} ${release === t.id ? "untie" : ""}`}
+                          aria-pressed={selected === t.id}
+                          data-linked={t.id === highlight}
+                          onClick={() => open(t.id)}
+                        >
+                          <Thread
+                            stage={release === t.id ? "reply" : t.stage}
+                            minutes={t.start === null ? null : (now - t.start) / 60000}
+                          />
+                          <span className="sf-text">
+                            {t.live && t.live.project && t.live.project !== t.title && (
+                              <span className="sf-project">{t.live.project}</span>
+                            )}
+                            <strong title={t.title}>{t.title}</strong>
+                            <span className="sf-meta">
+                              {t.agents.length
+                                ? t.agents.slice(0, 2).map((a) => <Agent key={a} name={a} />)
+                                : origin(t)}
+                              <i>·</i>
+                              <span className={"sf-state " + t.stage}>{label(t)}</span>
+                            </span>
                           </span>
-                        </span>
-                        <span className="sf-age">{relative(t.updated, now, en)}</span>
-                      </button>
-                    ))}
-                  </div>
-                );
-              })}
+                          <span className="sf-age">{relative(t.updated, now, en)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+          <section
+            className="sf-panel"
+            aria-label={l("상세 정보", "Details")}
+            key={pane + (focus?.id ?? "")}
+          >
+            <div className="sf-panelhead">
+              <h2>{focus && pane !== "edit" ? l("상세 정보", "Details") : header[pane]}</h2>
+              {focus && pane !== "edit" && (
+                <>
+                  <button
+                    disabled={pos <= 0}
+                    onClick={() => open(history[pos - 1]!.id)}
+                    aria-label={l("이전", "Previous")}
+                  >
+                    <ChevronUp />
+                  </button>
+                  <button
+                    disabled={pos < 0 || pos + 1 >= history.length}
+                    onClick={() => open(history[pos + 1]!.id)}
+                    aria-label={l("다음", "Next")}
+                  >
+                    <ChevronDown />
+                  </button>
+                </>
+              )}
+              {focus || pane !== "activity" ? (
+                <button onClick={close} aria-label={l("닫기", "Close")}>
+                  {focus && pane !== "activity" ? <ArrowLeft /> : <X />}
+                </button>
+              ) : (
+                <button className="sf-all" onClick={() => show("find")}>
+                  {l("모두 보기", "See all")}
+                  <ArrowRight size={15} />
+                </button>
+              )}
             </div>
-          )}
-        </section>
-        <section
-          className="sf-panel"
-          aria-label={l("상세 정보", "Details")}
-          key={pane + (focus?.id ?? "")}
-        >
-          <div className="sf-panelhead">
-            <h2>{focus && pane !== "edit" ? l("상세 정보", "Details") : header[pane]}</h2>
-            {focus && pane !== "edit" && (
+            {inForm ? (
+              <TaskForm
+                initial={pane === "edit" ? focus?.task : undefined}
+                space={space === "personal" ? "personal" : "work"}
+                personal={book.personal}
+                save={save}
+                l={l}
+                busy={busy}
+              />
+            ) : focus ? (
+              detail(focus)
+            ) : pane === "settings" ? (
+              settings
+            ) : pane === "sources" && sources ? (
+              <SourceForm
+                initial={sources}
+                first={false}
+                l={l}
+                onApply={async (values) => {
+                  await configure(values);
+                  filterBy("");
+                  show("activity");
+                  refresh();
+                }}
+              />
+            ) : (
               <>
-                <button
-                  disabled={pos <= 0}
-                  onClick={() => open(history[pos - 1]!.id)}
-                  aria-label={l("이전", "Previous")}
-                >
-                  <ChevronUp />
-                </button>
-                <button
-                  disabled={pos < 0 || pos + 1 >= history.length}
-                  onClick={() => open(history[pos + 1]!.id)}
-                  aria-label={l("다음", "Next")}
-                >
-                  <ChevronDown />
-                </button>
+                {pane === "find" && (
+                  <input
+                    aria-label={header.find}
+                    className="sf-search"
+                    placeholder={l("제목, 내용, AI 이름 검색", "Search titles, notes and AI names")}
+                    value={term}
+                    onChange={(e) => search(e.target.value)}
+                  />
+                )}
+                {pane === "find" && term.trim() && space !== "personal" && index.byId.size > 0 && (
+                  <button className="sf-soft kb-inspect" onClick={() => setReader({ term })}>
+                    <BookOpen />
+                    {l("모든 기록에서 검색", "Search all records")}
+                  </button>
+                )}
+                {pane === "decisions" && hasInterviews && (
+                  <div className="kb-question-info">
+                    <button
+                      className="sf-soft kb-inspect"
+                      onClick={() => setReader({ shelf: "decisions" })}
+                    >
+                      <BookOpen />
+                      {l("인터뷰·결정 전체", "All decisions")} · {interviews.length}
+                      <ArrowRight />
+                    </button>
+                  </div>
+                )}
+                {!list.length && (
+                  <p className="sf-note">
+                    {pane === "mine"
+                      ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
+                      : pane === "decisions"
+                        ? l("확인할 질문이 없습니다.", "No open questions.")
+                        : l("표시할 기록이 없어요.", "No records to show.")}
+                  </p>
+                )}
+                {(pane === "decisions"
+                  ? [
+                      {
+                        title: l("세션 질문과 승인", "Session questions and approvals"),
+                        items: sessionQuestions,
+                      },
+                      { title: l("판단 인터뷰", "Interviews"), items: decisions },
+                    ]
+                  : [{ title: "", items: list }]
+                ).map(
+                  ({ title, items }) =>
+                    items.length > 0 && (
+                      <div key={title}>
+                        {title && (
+                          <h3 className="kb-section-title">
+                            {title} <small>{items.length}</small>
+                          </h3>
+                        )}
+                        <div className="sf-events">
+                          {items.map((t) => (
+                            <button
+                              key={t.id}
+                              onClick={() => open(t.id)}
+                              onPointerEnter={() => light(t.id)}
+                              onPointerLeave={() => light("")}
+                              onFocus={() => light(t.id)}
+                              onBlur={() => light("")}
+                            >
+                              <time>{relative(t.updated, now, en)}</time>
+                              <i className={t.stage} />
+                              <span>
+                                <b>{t.live?.questions?.[0]?.title ?? t.title}</b>
+                                <small>
+                                  {spaceName(t.space)} · {t.agents[0] ?? origin(t)} · {label(t)}
+                                </small>
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ),
+                )}
               </>
             )}
-            {focus || pane !== "activity" ? (
-              <button onClick={close} aria-label={l("닫기", "Close")}>
-                {focus && pane !== "activity" ? <ArrowLeft /> : <X />}
-              </button>
-            ) : (
-              <button className="sf-all" onClick={() => show("find")}>
-                {l("모두 보기", "See all")}
-                <ArrowRight size={15} />
-              </button>
-            )}
-          </div>
-          {inForm ? (
-            <TaskForm
-              initial={pane === "edit" ? focus?.task : undefined}
-              space={space === "personal" ? "personal" : "work"}
-              personal={book.personal}
-              save={save}
-              l={l}
-              busy={busy}
-            />
-          ) : focus ? (
-            detail(focus)
-          ) : pane === "settings" ? (
-            settings
-          ) : pane === "sources" && sources ? (
-            <SourceForm
-              initial={sources}
-              first={false}
-              l={l}
-              onApply={async (values) => {
-                await configure(values);
-                filterBy("");
-                show("activity");
-                refresh();
-              }}
-            />
-          ) : (
-            <>
-              {pane === "find" && (
-                <input
-                  aria-label={header.find}
-                  className="sf-search"
-
-                  placeholder={l("제목, 내용, AI 이름 검색", "Search titles, notes and AI names")}
-                  value={term}
-                  onChange={(e) => search(e.target.value)}
-                />
-              )}
-              {!list.length && (
-                <p className="sf-note">
-                  {pane === "mine"
-                    ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
-                    : l("표시할 기록이 없어요.", "No records to show.")}
-                </p>
-              )}
-              <div className="sf-events">
-                {list.map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => open(t.id)}
-                    onPointerEnter={() => light(t.id)}
-                    onPointerLeave={() => light("")}
-                    onFocus={() => light(t.id)}
-                    onBlur={() => light("")}
-                  >
-                    <time>{relative(t.updated, now, en)}</time>
-                    <i className={t.stage} />
-                    <span>
-                      <b>{t.title}</b>
-                      <small>
-                        {spaceName(t.space)} · {t.agents[0] ?? origin(t)} · {label(t)}
-                      </small>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {msg && <output className="sf-call">{msg}</output>}
-        </section>
-      </div>
+            {msg && <output className="sf-call">{msg}</output>}
+          </section>
+        </div>
+      )}
       <div className="sf-foot">
         <button onClick={() => show("new")} className="sf-add">
           <Plus />

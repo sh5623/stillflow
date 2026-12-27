@@ -38,6 +38,14 @@ The beta is locally signed and has no Apple notarization. macOS may block a down
 | agent | Tasks, assignments and questions from the selected Orca profile |
 | Local folder | Markdown notes from a folder you choose |
 
+## Trace a decision
+
+Choose **Live → Choose a knowledge folder** and select a local folder. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
+
+A task can link to several assignments, interviews and draft notes. The links use recorded IDs and explicit file paths. Two tasks with similar titles stay separate. A link to a project guide means the guide is available. It does not prove that a session used it.
+
+**Questions** shows pending session prompts and approvals. When a connected profile maintains an interview queue, you can also see suggested choices, recorded answers and where decisions were applied. Respond in the original conversation. Stillflow does not run interviews, merge private agent memories, or write back to your documents.
+
 ## Data and limits
 
 The app reads local sources and runs the installed Orca CLI. It does not ask for AI account passwords or send replies, approve actions, or run your agents. Manual tasks and saved replies are stored in a local JSON file without additional encryption. Hiding personal tasks only changes what is displayed. See [data and permissions](PRIVACY.md).

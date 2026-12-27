@@ -1,3 +1,4 @@
+mod knowledge;
 mod live;
 mod sources;
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,25 @@ struct Entry {
     #[serde(rename = "slackUrls", skip_serializing_if = "Option::is_none")]
     slack_urls: Option<Vec<String>>,
     next: Option<i64>,
+    // Optional detail. A field that is not set is left out of the output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[serde(rename = "verifiedAt", skip_serializing_if = "Option::is_none")]
+    verified_at: Option<i64>,
+    #[serde(rename = "appliedTo", skip_serializing_if = "Option::is_none")]
+    applied_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projects: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    question: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recommended: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    options: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Default)]
@@ -80,7 +100,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_writer(std::io::stdout().lock(), &live::collect(o).await?)?
         }
         Request::Snapshot(o) => {
-            serde_json::to_writer(std::io::stdout().lock(), &sources::snapshot(o).await)?
+            use std::io::Write;
+            let out = sources::encode(sources::snapshot(o).await)?;
+            std::io::stdout().lock().write_all(&out)?
         }
     }
     Ok(())

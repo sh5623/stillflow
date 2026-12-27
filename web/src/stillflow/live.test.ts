@@ -65,3 +65,16 @@ it("uses one neutral agent label regardless of the selected profile", () => {
   });
   expect(feeds.map(feedTitle)).toEqual(["Orca", "agent"]);
 });
+
+it("keeps open session prompts out of memory and clears them with the live reply state", () => {
+  const q = { title: "Select a color", options: ["blue", "gray"] };
+  const row = { ...pulse.rows[0]!, questions: [q], state: "reply" };
+  const view = overlay([], { rows: [row], unavailable: [] });
+  expect(view[0]?.live?.questions).toEqual([q]);
+  expect(view[0]?.stage).toBe("reply");
+  expect(view[0]?.details).toEqual([]);
+  expect(overlay(view, pulse)[0]?.live?.questions).toBeUndefined();
+  expect(
+    overlay(view, { rows: [row], unavailable: ["codex"] })[0]?.live?.questions,
+  ).toBeUndefined();
+});

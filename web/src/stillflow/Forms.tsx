@@ -111,7 +111,7 @@ export function SourceForm({
               checked={value.ledgers}
               onChange={(e) => set({ ...value, ledgers: e.target.checked })}
             />
-            {l("에이전트가 남긴 질문과 답변", "Agent questions and answers")}
+            {l("인터뷰 질문과 답변", "Interview questions and answers")}
           </label>
           {(value.orca || value.ledgers) && (
             <label>
@@ -143,11 +143,17 @@ export function SourceForm({
         }
       >
         <FolderOpen size={17} />
-        {l("기억을 읽을 폴더 선택", "Choose a memory folder")}
+        {value.folder
+          ? l("지식 폴더 변경", "Change knowledge folder")
+          : l("지식 폴더 선택", "Choose a knowledge folder")}
       </button>
       {value.folder && (
         <div className="sf-folder">
-          <span>{value.folder}</span>
+          <span>
+            {value.folder === initial.folder
+              ? l("지식 폴더 연결됨", "Knowledge folder connected")
+              : l("저장하면 연결됩니다", "Ready to connect")}
+          </span>
           <button type="button" onClick={() => set({ ...value, folder: "" })}>
             {l("연결 해제", "Disconnect")}
           </button>
@@ -155,8 +161,8 @@ export function SourceForm({
       )}
       <small>
         {l(
-          "원본은 수정하지 않아요. 선택한 폴더에서 work-brain 문서를 읽습니다.",
-          "Reads work-brain documents in the selected folder without editing them.",
+          "선택한 폴더의 문서 본문과 연결을 읽습니다. 원본은 수정하지 않아요.",
+          "Read documents and their links from this folder. Source files stay unchanged.",
         )}
       </small>
       {error && (

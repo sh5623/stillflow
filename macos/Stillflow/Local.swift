@@ -93,6 +93,26 @@ enum Local {
 actor Monitor {
     let sources: Sources
     private var pending: Task<Data, Error>?
+    private var pages = Set<String>()
+
+    // The web view can request an ID already returned by this monitor. Never
+    // accept an absolute path or follow a symlink supplied after the scan.
+    func location(of id: String) -> URL? {
+        guard pages.contains(id), id.hasPrefix("page:"), let root = sources.folder else { return nil }
+        let relative = String(id.dropFirst(5))
+        let parts = relative.components(separatedBy: "/")
+        guard relative.hasSuffix(".md"), !relative.contains("\0"),
+              parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }) else { return nil }
+        var url = URL(fileURLWithPath:root, isDirectory:true)
+        for part in parts {
+            guard (try? url.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink) == false else { return nil }
+            url.appendPathComponent(part)
+        }
+        guard let meta = try? url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey]),
+              meta.isRegularFile == true, meta.isSymbolicLink == false else { return nil }
+        return url
+    }
+
 
     init(sources: Sources) { self.sources = sources }
 
@@ -104,7 +124,14 @@ actor Monitor {
         }
         pending = task
         defer { pending = nil }
-        return try await task.value
+        let result = try await task.value
+        struct Index: Decodable {
+            struct Row: Decodable { let id: String; let kind: String }
+            let entries: [Row]
+        }
+        let index = try JSONDecoder().decode(Index.self, from: result)
+        pages = Set(index.entries.filter { $0.kind == "page" || $0.kind == "inbox" }.map(\.id))
+        return result
     }
 }
 
@@ -150,7 +177,7 @@ struct BotLabels: Sendable {
                 return Dictionary(uniqueKeysWithValues: object.map { ($0.key, mask($0.value, field: $0.key)) })
             }
             guard let string = value as? String,
-                  ["title", "project", "info", "request", "goal", "report", "agent", "agents", "unavailable"].contains(field)
+                  ["title", "project", "info", "request", "goal", "report", "agent", "agents", "unavailable", "body", "context", "appliedTo", "projects", "question", "answer", "recommended", "options"].contains(field)
             else { return value }
             return pattern.stringByReplacingMatches(
                 in: string, range: NSRange(string.startIndex..., in: string), withTemplate: "agent")

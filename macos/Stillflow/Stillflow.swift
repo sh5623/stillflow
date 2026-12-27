@@ -16,7 +16,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     let resources=Bundle.main.resourceURL!.appendingPathComponent("Dashboard")
     let directory=URL.applicationSupportDirectory.appendingPathComponent("Stillflow",isDirectory:true)
     let defaults=UserDefaults.standard
-    private var chosen:String?
+    private var chosen:(token:String, path:String)?
     private var monitor:Monitor?
     private var sessions:SessionFeed?
     private var profileKeys = [String: String]()
@@ -132,7 +132,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         let selected = saved?.profile.flatMap { folders.contains($0) ? profileKeys[$0] : nil }
         let live=LiveSources.load(defaults)
         return ["claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
-                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":saved?.folder ?? ""]
+                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":saved?.folder == nil ? "" : "connected"]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
         let file=directory.appendingPathComponent("Library.json")
@@ -162,14 +162,20 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         case "choose":
             let panel=NSOpenPanel()
             panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false
-            panel.message=text("Stillflow에서 문서를 읽을 work-brain 폴더를 선택하세요.","Choose the work-brain folder to read in Stillflow.")
+            panel.message=text("Stillflow에서 문서를 읽을 지식 폴더를 선택하세요.","Choose a knowledge folder to read in Stillflow.")
             guard await panel.beginSheetModal(for:window) == .OK,let url=panel.url else{return ""}
-            chosen=url.path;return url.path
+            let token=UUID().uuidString
+            chosen=(token,url.path)
+            return token
         case "configure":
-            guard let input=body["values"] as? [String:Any],let folder=input["folder"] as? String,
-                  folder.isEmpty || folder==chosen || folder==Preferences.load(defaults)?.sources.folder,
+            guard let input=body["values"] as? [String:Any],let key=input["folder"] as? String,
                   let orca=input["orca"] as? Bool,let ledgers=input["ledgers"] as? Bool,
                   let name=input["profile"] as? String else {throw URLError(.badURL)}
+            let folder:String?
+            if key.isEmpty { folder=nil }
+            else if key=="connected",let saved=Preferences.load(defaults)?.sources.folder { folder=saved }
+            else if let choice=chosen,key==choice.token { folder=choice.path }
+            else { throw URLError(.badURL) }
             var profile: String?
             if (orca || ledgers) && !name.isEmpty {
                 guard let folder = Sources.profiles.first(where: { profileKeys[$0] == name }) else {
@@ -178,13 +184,19 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                 profile = folder
             }
             if profile==nil && (ledgers || (orca && !Sources.profiles.isEmpty)){throw URLError(.badURL)}
-            let sources=Sources(orca:orca,ledgers:ledgers,folder:folder.isEmpty ? nil:folder,profile:profile)
+            let sources=Sources(orca:orca,ledgers:ledgers,folder:folder,profile:profile)
             let live=LiveSources(claude:input["claude"] as? Bool ?? false, codex:input["codex"] as? Bool ?? false,
                                  orcaAgents:input["orcaAgents"] as? Bool ?? false)
             defaults.set(try JSONEncoder().encode(live),forKey:"liveSources")
             defaults.set(try JSONEncoder().encode(Preferences(sources:sources,landing:"flow")),forKey:"dashboard")
             chosen=nil;updateSources(sources,live:live)
             return sourceInfo()
+        case "reveal":
+            guard let monitor, let id = body["id"] as? String,
+                  let file = await monitor.location(of: id), self.monitor === monitor
+            else { throw URLError(.fileDoesNotExist) }
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+            return true
         case "pulse":
             guard let sessions else { throw URLError(.resourceUnavailable) }
             let json=try await sessions.read()
