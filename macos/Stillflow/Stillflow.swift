@@ -16,6 +16,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     let resources=Bundle.main.resourceURL!.appendingPathComponent("Dashboard")
     let directory=URL.applicationSupportDirectory.appendingPathComponent("Stillflow",isDirectory:true)
     let defaults=UserDefaults.standard
+    private lazy var hub=AgentHub(directory:directory,defaults:defaults,window:window)
     private var chosen:(token:String, path:String)?
     private var monitor:Monitor?
     private var sessions:SessionFeed?
@@ -104,7 +105,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                   "woff2":"font/woff2","woff":"font/woff","jpg":"image/jpeg","svg":"image/svg+xml","png":"image/png"]
         guard let type=mime[file.pathExtension],let data=try? Data(contentsOf:file) else{task.didFailWithError(URLError(.fileDoesNotExist));return}
         let headers=["Content-Type":type,"Access-Control-Allow-Origin":"*",
-                     "Content-Security-Policy":"default-src 'none'; script-src workbrain:; style-src workbrain: 'unsafe-inline'; img-src workbrain:; font-src workbrain:; base-uri 'none'; form-action 'none'"]
+                     "Content-Security-Policy":"default-src 'none'; script-src workbrain:; style-src workbrain: 'unsafe-inline'; img-src workbrain: data:; font-src workbrain:; base-uri 'none'; form-action 'none'"]
         task.didReceive(HTTPURLResponse(url:url,statusCode:200,httpVersion:nil,headerFields:headers)!)
         task.didReceive(data);task.didFinish()
     }
@@ -137,6 +138,10 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
         let file=directory.appendingPathComponent("Library.json")
         switch command {
+        case "agent":
+            do { return try await hub.handle(body,en:language=="en") }
+            catch let error as ContinuityError {return ["ok":false,"error":String(describing:error)] as [String:Any]}
+            catch { return ["ok":false,"error":"unavailable"] as [String:Any] }
         case "sources":return sourceInfo()
         case "library":
             guard FileManager.default.fileExists(atPath:file.path) else{return NSNull()}

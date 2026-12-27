@@ -1,3 +1,4 @@
+mod agent;
 mod knowledge;
 mod live;
 mod sources;
@@ -14,6 +15,8 @@ pub struct Sources {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Request {
+    // Checked by the agent itself, so that a request it cannot take still gets a reply.
+    Agent(serde_json::Value),
     Live(live::Options),
     Snapshot(Sources),
 }
@@ -96,6 +99,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let req: Request = serde_json::from_reader(std::io::stdin().lock())?;
     match req {
+        Request::Agent(o) => serde_json::to_writer(std::io::stdout().lock(), &agent::run(o))?,
         Request::Live(o) => {
             serde_json::to_writer(std::io::stdout().lock(), &live::collect(o).await?)?
         }

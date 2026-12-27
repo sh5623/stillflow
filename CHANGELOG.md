@@ -1,5 +1,12 @@
 # Releases
 
+## [0.4.0](https://github.com/sh5623/stillflow/releases/tag/v0.4.0)
+
+- Set up a named local agent with Claude Code or Codex, connect an existing Orca bot, or keep using the board alone.
+- Review a one-time handoff, choose the recipient and share it with a future session.
+- Approve, edit, skip or revoke project guidelines. Optional session hooks provide approved context without changing a repository.
+- Reuse a connected bot’s home chat and Slack connection. Existing bot settings and documents stay in place.
+
 ## [0.3.0](https://github.com/sh5623/stillflow/releases/tag/v0.3.0)
 
 - Browse task requests, completion criteria, assignments and linked decisions in Memory.

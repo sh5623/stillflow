@@ -24,6 +24,8 @@ iconutil -c icns "$stage/Stillflow.iconset" -o "$resources/Stillflow.icns"
 cp Info.plist "$contents/Info.plist"
 # The private WebKit bridge accepts only the bundled page and locally selected sources.
 swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos14.0 -O Stillflow/*.swift -o "$contents/MacOS/Stillflow"
+swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos14.0 -O Stillflow/Continuity.swift Stillflow/Playbook.swift Context/Main.swift -o "$contents/MacOS/StillflowContext"
+codesign -s - --timestamp=none --options runtime "$contents/MacOS/StillflowContext"
 codesign -s - --timestamp=none --options runtime "$contents/MacOS/collector"
 codesign -s - --timestamp=none --options runtime "$bundle"
 codesign --verify --strict --deep "$bundle"

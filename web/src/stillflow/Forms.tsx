@@ -24,11 +24,17 @@ export function SourceForm({
   l,
   first,
   onLanguage,
+  back,
+  next,
+  existing,
 }: {
   initial: SourceSettings;
   onApply: (v: SourceSettings) => Promise<void>;
   l: Localize;
   first: boolean;
+  back?: () => void;
+  next?: boolean;
+  existing?: boolean;
   onLanguage?: () => Promise<void>;
 }) {
   const [value, set] = useState(initial);
@@ -64,11 +70,26 @@ export function SourceForm({
           )}
         </div>
       )}
-      {first && <h2>{l("어떤 일을 모아 볼까요?", "What would you like to see?")}</h2>}
+      {back && (
+        <button type="button" className="ag-back" onClick={back}>
+          ← {l("방식 다시 선택", "Change setup")}
+        </button>
+      )}
+      {first && (
+        <h2>
+          {existing
+            ? l("기존 봇을 선택하세요", "Select your existing bot")
+            : l("어떤 일을 모아 볼까요?", "What would you like to see?")}
+        </h2>
+      )}
       <p>
         {l(
-          "이 Mac에서 읽을 기록을 선택하세요. 연결 없이 직접 일을 추가해도 돼요.",
-          "Select records on this Mac or start by adding tasks yourself.",
+          existing
+            ? "봇의 기억과 자동화는 유지됩니다. 인터뷰 기록은 해당 기능이 있는 봇만 켜세요."
+            : "읽을 출처를 선택하세요. 선택하지 않고 시작해도 됩니다.",
+          existing
+            ? "Your bot keeps its memory and automations. Enable interview history only if the bot has a queue."
+            : "Select records to read or continue without connecting a source.",
         )}
       </p>
       <div className="sf-feed-options">
@@ -77,7 +98,7 @@ export function SourceForm({
             ["claude", "Claude Code", l("실행 중인 세션", "Active local sessions")],
             ["codex", "Codex", l("작업 시작과 완료", "Task starts and completions")],
             ["orcaAgents", "Orca", l("열린 대화와 터미널", "Chats and terminals")],
-            ["orca", "agent", l("담당 업무와 위임", "Tasks and assignments")],
+            ["orca", "agent", l("Orca 봇의 업무와 위임", "Orca bot tasks and assignments")],
           ] as const
         ).map(([key, name, hint]) => (
           <label className="sf-switch sf-feed-option" key={key} aria-label={name}>
@@ -85,7 +106,10 @@ export function SourceForm({
               type="checkbox"
               checked={!!value[key]}
               disabled={
-                busy || ((key === "orca" || key === "orcaAgents") && !value.cli && !value[key])
+                busy ||
+                (existing && key === "orca") ||
+                (key === "orca" && value.profiles.length === 0 && !value.orca) ||
+                ((key === "orca" || key === "orcaAgents") && !value.cli && !value[key])
               }
               onChange={(e) => set({ ...value, [key]: e.target.checked })}
             />
@@ -175,7 +199,11 @@ export function SourceForm({
       )}
       <div className="sf-submit">
         <button className="sf-solid" disabled={busy || needsProfile}>
-          {first ? l("시작하기", "Get started") : l("저장", "Save")}
+          {next
+            ? l("다음 · 프로필", "Next · Profile")
+            : first
+              ? l("시작하기", "Get started")
+              : l("저장", "Save")}
           <ArrowRight size={16} />
         </button>
       </div>

@@ -1,3 +1,4 @@
+import { rulesOf, type Profile } from "./continuity";
 import type { Entry } from "@/lib/api/generated/Entry";
 import type { Snapshot } from "@/lib/api/generated/Snapshot";
 
@@ -46,11 +47,24 @@ export function entryTitle(e: Entry) {
 }
 
 export function pathOf(e: Entry) {
+  if (e.id.startsWith("rule:")) return "";
   return e.kind === "page" || e.kind === "inbox" ? (e.info[0] ?? "") : "";
 }
 
-export function indexKnowledge(data?: Snapshot) {
-  const entries = data?.entries ?? [];
+export function indexKnowledge(data?: Snapshot, profiles: Profile[] = []) {
+  const local: Entry[] = profiles.flatMap((p) =>
+    rulesOf(p).map((r) => ({
+      id: "rule:" + r.id,
+      kind: "page" as const,
+      title: r.text,
+      status: "judgment",
+      at: r.created * 1000,
+      info: [p.name + " · " + p.project],
+      links: [],
+      next: null,
+    })),
+  );
+  const entries = [...local, ...(data?.entries ?? [])];
   const byId = new Map(entries.map((e) => [e.id, e]));
   const traces = new Map(data?.traces.map((t) => [t.job, t]));
   const groups = new Map(shelves.map((s) => [s, [] as Entry[]]));

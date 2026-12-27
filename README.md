@@ -38,6 +38,29 @@ The beta is locally signed and has no Apple notarization. macOS may block a down
 | agent | Tasks, assignments and questions from the selected Orca profile |
 | Local folder | Markdown notes from a folder you choose |
 
+## Set up an agent
+
+![Choose an existing bot, a new agent or a standalone board](media/setup-en.png)
+
+On first launch, connect an existing bot, create an agent or just use the board. After updating, select **agent** (the robot icon on narrow windows).
+
+- **Existing bot.** Choose the Orca profile in Sources. Pick a local alias and icon. An optional role accompanies only messages you send here. Confirm before sending to the existing home chat. The bot may act with its current permissions. Its memory, model and Slack connection stay in Orca. Check Slack or request a connection card from Chat.
+- **New agent.** Choose a project folder and a signed-in Claude Code or Codex CLI. Set a role, icon, name, model and effort. Keep the CLI defaults or try one test question. Provider usage charges may apply. This manager drafts and suggests. It does not provision a separate Slack bot.
+- **Board only.** Skip agent setup. You can add a manager later.
+
+### Pictures and Slack
+
+Choose a photo or import the selected Orca bot’s name and uploaded photo. Use PNG, JPEG, WebP, GIF or AVIF up to 10 MB, with both sides at least 128 pixels. Stillflow centers the first frame and saves a 512 × 512 PNG. The original file and the Orca profile stay unchanged.
+
+Slack displays the identity configured in Orca. Request a bot creation card from a saved local profile and review it in the connected home chat. If you have no bot yet, create your first one in Orca. Choose **Profile folder → avatar.png** in Orca and approve its Slack connection there. Select the new profile in Sources and switch to **Existing Orca bot**. Local name and picture changes do not automatically update Slack.
+
+### Use the next session
+
+1. Open a task and choose **Continue with another AI**. Select what to share and review the recipient. You can draft a note without invoking an AI.
+2. Review and queue a one-time handoff. Copy it instead if you prefer manual delivery.
+3. Add a suggestion to **Questions**. Edit, skip or approve it. Approved local guidelines appear in **Memory → Guidelines**. An existing bot keeps its original interview process.
+4. Under **agent → Rules & delivery**, enable only the tools you want. Review the settings change and the entry in `/hooks` in the relevant CLI. Where trust is required, the hook will not run until you approve it. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. An offer to the session hook does not prove that the model followed a guideline.
+
 ## Trace a decision
 
 Choose **Live → Choose a knowledge folder** and select a local folder. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
@@ -48,7 +71,7 @@ A task can link to several assignments, interviews and draft notes. The links us
 
 ## Data and limits
 
-The app reads local sources and runs the installed Orca CLI. It does not ask for AI account passwords or send replies, approve actions, or run your agents. Manual tasks and saved replies are stored in a local JSON file without additional encryption. Hiding personal tasks only changes what is displayed. See [data and permissions](PRIVACY.md).
+The app reads local sources and runs the installed Orca CLI. It does not ask for AI passwords. Optional agent requests run through a local CLI or the selected Orca bot. External approvals stay in their original app. Manual tasks and saved replies are stored in a local JSON file without additional encryption. Hiding personal tasks only changes what is displayed. See [data and permissions](PRIVACY.md).
 
 Very brief or unlogged sessions can be missed. Some completed sessions leave the live list. If the link between two sessions cannot be verified, they can appear separately. Pickle, Meta Muse and dots are labels for manually added tasks. The website includes concept previews of future workflows.
 

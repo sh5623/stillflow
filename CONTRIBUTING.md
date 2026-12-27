@@ -21,9 +21,13 @@ The script builds the Rust collector and React interface, renders the applicatio
 
 For a browser-only preview of manual tasks, run `pnpm --dir web dev`. Native sources require the Mac app.
 
+- The profile store and session helper share `macos/Stillflow/Continuity.swift`. The helper is installed only after confirmation. The native test command runs in an isolated directory.
+- Local AI requests use the collector's agent mode with bounded JSON on stdin. Test doubles must never use a real provider account or send messages.
+
 ## Before submitting a change
 
 ```sh
+./macos/test-continuity.command
 cargo fmt --check
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings

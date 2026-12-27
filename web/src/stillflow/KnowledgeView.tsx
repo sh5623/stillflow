@@ -87,6 +87,7 @@ function when(ms: number | null, en: boolean) {
 }
 function summary(e: Entry, l: Localize) {
   const path = pathOf(e);
+  if (e.id.startsWith("rule:")) return e.info[0] ?? "";
   if (path) return path;
   return [e.kind === "job" ? "#" + e.id.slice(4) : "", stateLabel(e, l)]
     .filter(Boolean)
@@ -267,8 +268,8 @@ function StartGuide({ l, connect }: { l: Localize; connect?: (() => void) | unde
       <h3>{l("질문은 언제 오나요?", "When will questions appear?")}</h3>
       <p>
         {l(
-          "인터뷰가 설정된 agent를 연결하면 판단이 필요한 질문과 지난 답변을 볼 수 있습니다. 직접 추가한 일의 메모는 agent에 전송되지 않습니다.",
-          "Connect an agent with an interview queue to see questions and previous answers. Notes you add to manual tasks stay on this device.",
+          "인터뷰가 설정된 agent를 연결하면 판단이 필요한 질문과 지난 답변을 볼 수 있습니다. 새 로컬 agent의 제안도 ‘확인할 질문’에서 검토할 수 있습니다.",
+          "Connect an agent with an interview queue to see questions and previous answers. You can also review proposals from local agents in Questions.",
         )}
       </p>
       {connect && (
@@ -301,7 +302,9 @@ function RecordDetail({ entry: e, index, open, l, en, project }: LinksProps) {
       <div className="kb-meta">
         <span>{recordLabel(e, l)}</span>
         {job && <b>#{e.id.slice(4)}</b>}
-        {!path && <span>{stateLabel(e, l)}</span>}
+        {!path && (
+          <span>{e.id.startsWith("rule:") ? l("승인됨", "Approved") : stateLabel(e, l)}</span>
+        )}
         <time>{when(e.at, en)}</time>
         {e.verifiedAt != null && (
           <span>
@@ -310,6 +313,14 @@ function RecordDetail({ entry: e, index, open, l, en, project }: LinksProps) {
         )}
       </div>
       <h2>{entryTitle(e)}</h2>
+      {e.id.startsWith("rule:") && (
+        <p className="kb-call">
+          {l(
+            "프로젝트에서 승인한 기준입니다. agent의 ‘기준과 전달’에서 수정하거나 철회할 수 있습니다.",
+            "An approved project guideline. Change or revoke it in agent → Rules & delivery.",
+          )}
+        </p>
+      )}
       {path && (
         <div className="kb-path">
           <span>{path}</span>

@@ -1,0 +1,173 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { desktop, request } from "@/desktop/bridge";
+import type { Localize } from "./Forms";
+export type Target = "claude" | "codex";
+export type Provider = Target | "orca";
+export type AgentTab = "chat" | "handoff" | "review" | "setup";
+export type RecordStatus =
+  | "candidate"
+  | "queued"
+  | "rule"
+  | "offered"
+  | "copied"
+  | "revoked"
+  | "cancelled"
+  | "dismissed";
+export type Recall = {
+  id: string;
+  kind: "candidate" | "handoff";
+  status: RecordStatus;
+  created: number;
+  text: string;
+  origins: string[];
+  target?: Target;
+  sessions: string[];
+  usedAt?: number;
+};
+export type Profile = {
+  id: string;
+  project: string;
+  name: string;
+  purpose: string;
+  provider: Provider;
+  model: string;
+  effort: string;
+  icon: string;
+  picture?: string;
+  template: string;
+  enabled: Target[];
+  records: Recall[];
+};
+export type Studio = {
+  profiles: Profile[];
+  unreadable?: number;
+  installed: Target[];
+  hooks: Target[];
+  orca: boolean;
+};
+export type StartAgent = {
+  setupRoute?: "existing" | "local";
+  id?: string;
+  tab?: AgentTab;
+  source?: string;
+  input?: string;
+  project?: string;
+};
+export type Command = { op: string; [key: string]: unknown };
+export type Response = {
+  ok: boolean;
+  error?: string;
+  selected?: string;
+  picture?: string;
+  imageToken?: string;
+  profileName?: string;
+  text?: string;
+  candidate?: string;
+  queued?: boolean;
+  token?: string;
+  project?: string;
+  models?: { id: string; efforts: string[] }[];
+  slack?: boolean;
+  paused?: boolean;
+  bound?: boolean;
+  provider?: string;
+} & Partial<Studio>;
+export const targets: Target[] = ["claude", "codex"];
+export const providerName = (v: Provider) =>
+  v === "claude" ? "Claude Code" : v === "codex" ? "Codex" : "Orca";
+const empty: Studio = { profiles: [], installed: [], hooks: [], orca: false };
+export const rulesOf = (p: Profile) =>
+  p.provider === "orca" ? [] : p.records.filter((r) => r.status === "rule");
+export const pendingOf = (p: Profile) =>
+  p.provider === "orca" ? [] : p.records.filter((r) => r.status === "candidate");
+export function initialProfile(profiles: Profile[], start: StartAgent) {
+  if (start.id) return profiles.find((p) => p.id === start.id);
+  if (start.project) {
+    const matches = profiles.filter((p) => p.project === start.project);
+    if (matches.length === 1) return matches[0];
+    if (start.source) return undefined;
+  }
+  return profiles.length === 1 || !start.source ? profiles[0] : undefined;
+}
+export function agentError(code: string, l: Localize) {
+  const messages: Record<string, [string, string]> = {
+    image: [
+      "지원하는 이미지인지 확인하세요. 최대 10MB, 짧은 변 128px 이상입니다.",
+      "Choose a supported image up to 10 MB, at least 128 px on each side.",
+    ],
+    cancelled: ["취소했습니다.", "Cancelled."],
+    unavailable: [
+      "연결을 확인할 수 없습니다. CLI 설치와 선택한 프로필을 확인하세요.",
+      "Check the CLI installation and your selected profile.",
+    ],
+    timeout: ["응답 시간이 초과되었습니다.", "The request timed out."],
+    invalid: [
+      "입력 길이와 모델, 중복 기준을 확인하세요.",
+      "Check input length, model and duplicate rules.",
+    ],
+    auth: ["선택한 CLI에서 먼저 로그인하세요.", "Sign in to the selected CLI first."],
+    busy: [
+      "같은 프로젝트의 프로필, 대기 중인 인계 또는 진행 중인 요청을 확인하세요.",
+      "Check for a duplicate project, a queued handoff or an active request.",
+    ],
+    stale: [
+      "설정이나 원본이 바뀌었습니다. 연결과 파일 상태를 확인하세요.",
+      "Check for changed files or a different connection.",
+    ],
+    limit: [
+      "저장 한도에 도달했습니다. 내용을 줄이거나 이전 기록을 정리하세요.",
+      "Shorten the text or clear older records to free up space.",
+    ],
+    uncertain: [
+      "전달 여부를 확인할 수 없습니다. 다시 보내기 전에 Orca에서 확인하세요.",
+      "Delivery is unconfirmed. Check Orca before sending again.",
+    ],
+  };
+  return Object.hasOwn(messages, code)
+    ? l(...messages[code]!)
+    : l(
+        "처리하지 못했습니다. 모델과 연결 상태를 확인하세요.",
+        "Could not complete the request. Check your model and connection.",
+      );
+}
+export function useStudio() {
+  const [state, set] = useState<Studio>(empty);
+  const [error, fail] = useState(false);
+  const latest = useRef(0);
+  const mutating = useRef(0);
+  const dispatch = useCallback(async (args: Command): Promise<Response> => {
+    if (args.op === "state" && mutating.current > 0) return { ok: true };
+    const mutation = ["save", "record", "decide", "archive", "hook"].includes(args.op);
+    if (mutation) mutating.current++;
+    const turn = ++latest.current;
+    try {
+      const result = await request<Response>("agent", args);
+      if (result?.profiles && result.ok && (args.op !== "state" || turn === latest.current)) {
+        set(result as Studio);
+        fail(false);
+      }
+      if (args.op === "state" && !result?.ok) fail(true);
+      return result ?? { ok: false, error: "unavailable" };
+    } catch {
+      if (args.op === "state") fail(true);
+      return { ok: false, error: "unavailable" };
+    } finally {
+      if (mutation) mutating.current--;
+    }
+  }, []);
+  useEffect(() => {
+    if (!desktop) return;
+    const refresh = () => {
+      if (!document.hidden) void dispatch({ op: "state" });
+    };
+    refresh();
+    const timer = setInterval(refresh, 12000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [dispatch]);
+  return { state, error, dispatch };
+}
+export type Hub = ReturnType<typeof useStudio>;

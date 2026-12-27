@@ -24,3 +24,23 @@ When you enable these sources the app processes Markdown bodies, file names, wik
 ## 기억과 질문
 
 출처를 연결하면 문서 본문, 파일명, 위키 링크, 위임 보고, 인터뷰 기록과 `tools/config.json`의 프로젝트별 지도 이름을 이 기기에서 처리합니다. 선택한 폴더와 지원 분류의 바로 아래, `kit`의 하위 폴더에서 마크다운을 읽습니다. 숨긴 항목과 심볼릭 링크는 제외합니다. 본문 하나가 1MB를 넘거나 전체 10MB 한도를 초과하면 경고와 함께 본문이 생략될 수 있습니다. 화면에 민감한 정보가 보일 수 있습니다. 답변을 기다리는 Codex 질문과 선택지는 질문이 해소되거나 세션이 끝날 때까지 메모리에서 처리합니다. 문서 안의 HTML, 스크립트와 외부 이미지를 실행하거나 불러오지 않습니다. 이 기록을 수동 업무 보관 파일에 복사하지 않습니다. 실제 업무 화면은 공개하지 마세요.
+
+## Optional agents and delivery
+
+The app stores profile settings, drafts you queue, proposals you save, approved rules and delivery receipts locally under `~/Library/Application Support/Stillflow/Agents/`. These files have no app-level encryption. Archived profiles stay on disk. The journal under `state/` is authoritative. Edit the profile in the app. If a generated document has been edited manually, the app saves a copy before regenerating it. The local manager does not keep a full chat log.
+
+Requests you initiate send the reviewed input, role, built-in instructions and approved project guidelines to your selected CLI. The provider's privacy and billing terms apply. A connected Orca bot receives your confirmed prompt and optional role in its existing home chat. It may have external tools, its own history and permission to act. Slack is managed by Orca. No Slack tokens are requested by Stillflow.
+
+Optional delivery installs a helper in Application Support and a SessionStart entry in Claude Code settings or Codex hooks. The app asks first, shows the path and backs up the previous settings beside the file. The helper runs even when the board is closed. It matches the selected root and provider, supplies approved context and records a receipt. Disconnect each provider before uninstalling. Previously delivered text may remain in the recipient’s session. Keep sensitive information out of handoffs, profiles and screenshots.
+
+## 선택 기능의 데이터 처리
+
+프로필, 대기 중인 인계, 저장한 제안과 기준, 전달 이력은 이 Mac의 위 경로에 추가 암호화 없이 저장합니다. 보관한 프로필도 디스크에 남습니다. 설정과 기준은 앱에서 수정하세요. 생성한 보기 파일을 직접 편집한 경우 갱신 전에 사본을 남깁니다. 로컬 담당자는 대화 전문을 별도로 저장하지 않습니다.
+
+사용자가 요청하면 입력 내용과 역할, 기본 검토 원칙, 승인한 프로젝트 기준을 선택한 CLI로 전달합니다. 해당 서비스의 개인정보 처리 및 사용료 정책이 적용됩니다. 기존 Orca 봇은 확인한 요청과 선택한 추가 역할을 홈 대화에서 받습니다. 봇의 권한에 따라 작업이 실행되거나 기록이 남을 수 있습니다. Slack은 Orca에서 관리하며 Stillflow는 Slack 토큰을 요구하지 않습니다.
+
+자동 전달은 설정 경로를 보여주고 사용자 확인 후 세션 시작 훅을 등록합니다. 설정 파일 옆에 직전 사본을 만듭니다. 앱을 닫아도 훅은 작동하며 선택한 폴더와 도구가 일치하면 승인한 내용만 전달합니다. 앱을 삭제하기 전 각 연결을 해제하세요. 이미 제공한 문구는 상대 세션에 남을 수 있습니다.
+
+The optional photo picker stores a re-encoded image inside the local profile. Importing an Orca identity is opt-in. No picture is sent to an AI or uploaded to Slack. Creating an Orca bot through a connected chat requires a separate confirmation and shares the name, role and requested AI settings only. Orca requests use its local command-line interface and may be visible to other processes on your Mac.
+
+선택한 사진은 변환 후 로컬 프로필에 저장합니다. Orca 프로필은 직접 선택해 가져오며 사진을 AI나 Slack에 보내지 않습니다. 생성 카드를 요청할 때는 확인 후 이름, 역할과 AI 설정만 기존 Orca 대화로 전달합니다. Orca 요청은 로컬 CLI를 거치며 이 기기의 다른 프로세스에 보일 수 있습니다.

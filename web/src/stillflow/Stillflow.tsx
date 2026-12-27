@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Bot,
+  Send,
   Check,
   ChevronDown,
   ChevronUp,
@@ -44,6 +46,9 @@ import {
   type Task,
 } from "./model";
 import { readBook, readSources, writeBook, type SourceSettings } from "./store";
+import AgentDesk from "./AgentDesk";
+import { Onboarding } from "./Welcome";
+import { useStudio, pendingOf, type StartAgent } from "./continuity";
 import { Thread } from "./Thread";
 import { groupReplies, indexKnowledge } from "./knowledge";
 import {
@@ -104,6 +109,7 @@ const englishSources: Record<string, string> = {
 };
 export default function Stillflow() {
   const [library, setBook] = useState<Book>();
+  const [initialDesk, begin] = useState<StartAgent | null>(null);
   const [sources, setSources] = useState<SourceSettings>();
   const [error, report] = useState(false);
   useEffect(() => {
@@ -163,25 +169,34 @@ export default function Stillflow() {
   };
   if (sources && !sources.configured)
     return (
-      <div className="sf sf-welcome">
-        <SourceForm
-          initial={sources}
-          onApply={configure}
-          first
-          l={l}
-          onLanguage={async () => {
-            const next: Book = { ...library, language: en ? "ko" : "en" };
-            await writeBook(next);
-            setBook(next);
-          }}
-        />
-      </div>
+      <Onboarding
+        sources={sources}
+        l={l}
+        language={async () => {
+          const next: Book = { ...library, language: en ? "ko" : "en" };
+          await writeBook(next);
+          setBook(next);
+        }}
+        apply={async (v, agent) => {
+          begin(agent);
+          await configure(v);
+        }}
+      />
     );
   return (
-    <Board book={library} setBook={setBook} sources={sources} configure={configure} l={l} en={en} />
+    <Board
+      book={library}
+      setBook={setBook}
+      sources={sources}
+      configure={configure}
+      l={l}
+      en={en}
+      initialDesk={initialDesk}
+    />
   );
 }
 function Board({
+  initialDesk,
   book,
   setBook,
   sources,
@@ -189,6 +204,7 @@ function Board({
   l,
   en,
 }: {
+  initialDesk: StartAgent | null;
   book: Book;
   setBook: (b: Book) => void;
   sources: SourceSettings | undefined;
@@ -196,6 +212,9 @@ function Board({
   l: Localize;
   en: boolean;
 }) {
+  const hub = useStudio();
+  const [desk, openDesk] = useState<StartAgent | null>(initialDesk);
+  const candidates = hub.state.profiles.flatMap((p) => pendingOf(p).map((r) => ({ p, r })));
   const query = useSnapshot(),
     motion = useMotion(),
     systemNight = useDark();
@@ -222,7 +241,10 @@ function Board({
   const [answer, reply] = useState("");
   const [msg, message] = useState("");
   const [reader, setReader] = useState<ReaderStart | null>(null);
-  const index = useMemo(() => indexKnowledge(query.data), [query.data]);
+  const index = useMemo(
+    () => indexKnowledge(query.data, hub.state.profiles),
+    [query.data, hub.state.profiles],
+  );
   const records = useMemo(() => collect(query.data), [query.data]);
   const { rows, unavailable } = live.data ?? {};
   const all = useMemo(
@@ -382,6 +404,7 @@ function Board({
       before.current = document.activeElement;
   };
   const show = (p: Pane) => {
+    openDesk(null);
     if (p === "memory") {
       setReader(reader ? null : {});
       return;
@@ -428,7 +451,7 @@ function Board({
   }, [msg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (reader || e.isComposing || e.keyCode === 229) return;
+      if (reader || desk || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -640,6 +663,25 @@ function Board({
             )}
           </p>
         )}
+        {desktop && t.space === "work" && (
+          <button
+            className="sf-soft kb-inspect"
+            onClick={() =>
+              openDesk({
+                tab: "handoff",
+                source: t.id,
+                project: t.live?.project ?? "",
+                input: [t.title, ...t.details, entry?.body]
+                  .filter(Boolean)
+                  .join("\n\n")
+                  .slice(0, 5000),
+              })
+            }
+          >
+            <Send />
+            {l("다른 AI로 이어가기", "Continue with another AI")}
+          </button>
+        )}
         {entry && (
           <button className="sf-soft kb-inspect" onClick={() => setReader({ id: entry.id })}>
             <BookOpen size={16} />
@@ -770,18 +812,32 @@ function Board({
           )}
         </div>
         <div className="sf-tools">
-          {space !== "personal" && (hasInterviews || enabled || questions.length > 0) && (
+          {desktop && space !== "personal" && (
             <button
-              aria-pressed={pane === "decisions" && !reader}
-              onClick={() => show("decisions")}
-              title={header.decisions}
-              aria-label={header.decisions}
+              aria-pressed={!!desk}
+              aria-label="agent"
+              title="agent"
+              onClick={() => openDesk(desk ? null : {})}
             >
-              <Layers2 />
-              <span>{header.decisions}</span>
-              {questionCount > 0 && <b>{questionCount}</b>}
+              <Bot />
+              <span>agent</span>
             </button>
           )}
+          {space !== "personal" &&
+            (hasInterviews || enabled || questions.length > 0 || candidates.length > 0) && (
+              <button
+                aria-pressed={pane === "decisions" && !reader}
+                onClick={() => show("decisions")}
+                title={header.decisions}
+                aria-label={header.decisions}
+              >
+                <Layers2 />
+                <span>{header.decisions}</span>
+                {questionCount + candidates.length > 0 && (
+                  <b>{questionCount + candidates.length}</b>
+                )}
+              </button>
+            )}
           <button
             disabled={space === "personal"}
             aria-pressed={!!reader}
@@ -919,7 +975,15 @@ function Board({
               )}
         </output>
       )}
-      {reader ? (
+      {desk ? (
+        <AgentDesk
+          hub={hub}
+          start={desk}
+          l={l}
+          exit={() => openDesk(null)}
+          connect={() => show("sources")}
+        />
+      ) : reader ? (
         <KnowledgeView
           index={index}
           start={reader}
@@ -1090,6 +1154,25 @@ function Board({
                     {l("모든 기록에서 검색", "Search all records")}
                   </button>
                 )}
+                {pane === "decisions" && candidates.length > 0 && (
+                  <section className="kb-links">
+                    <h4>
+                      {l("다음에도 쓸까요?", "Remember for next time?")}
+                      <span>{candidates.length}</span>
+                    </h4>
+                    {candidates.map(({ p, r }) => (
+                      <button key={r.id} onClick={() => openDesk({ id: p.id, tab: "review" })}>
+                        <span>
+                          <b>{r.text}</b>
+                          <small>
+                            {p.name} · {p.project}
+                          </small>
+                        </span>
+                        <ArrowRight />
+                      </button>
+                    ))}
+                  </section>
+                )}
                 {pane === "decisions" && hasInterviews && (
                   <div className="kb-question-info">
                     <button
@@ -1102,7 +1185,7 @@ function Board({
                     </button>
                   </div>
                 )}
-                {!list.length && (
+                {!list.length && !(pane === "decisions" && candidates.length) && (
                   <p className="sf-note">
                     {pane === "mine"
                       ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
