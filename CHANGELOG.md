@@ -1,5 +1,9 @@
 # Releases
 
+## [0.2.2](https://github.com/sh5623/stillflow/releases/tag/v0.2.2)
+
+The board and examples now use `agent` in both languages. The profile picker uses numbered labels and keeps existing connections.
+
 ## [0.2.1](https://github.com/sh5623/stillflow/releases/tag/v0.2.1)
 
 First standalone public beta for Apple silicon Macs running macOS 14 or later.
