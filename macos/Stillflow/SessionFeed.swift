@@ -32,7 +32,7 @@ actor SessionFeed {
         let task = Task { [state, sources, options, tool] () throws -> (String, Data) in
             var selection: [String:Any] = [
                 "claude": options.claude, "codex": options.codex, "orca": options.orcaAgents,
-                "bambi": sources.orca && sources.profile != nil
+                "agent": sources.orca && sources.profile != nil
             ]
             if let prior = try JSONSerialization.jsonObject(with:state) as? [String:Any] {
                 selection["cursors"] = prior["cursors"]

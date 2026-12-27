@@ -18,7 +18,7 @@
 Your build is running in Claude Code, Codex is fixing search, and a task you delegated through Orca is waiting for a decision. Glance at Stillflow to find the pink knot. Open that row for context, then reply in the original session.
 
 - **Follow the work.** Lines show active tasks. A knot means it’s your turn. A check marks completed work.
-- **See a handoff once.** A Bambi assignment and its Orca worker share one row when their identifiers match.
+- **See a handoff once.** An agent assignment and its worker share one row when their identifiers match.
 - **Keep your place.** Details open on the right. Pick one source or one space without moving the time axis.
 - **Use either language.** The interface switches between English and Korean. Your task titles stay in their original language.
 
@@ -35,7 +35,7 @@ The beta is locally signed and has no Apple notarization. macOS may block a down
 | Claude Code | Active local sessions |
 | Codex | Task events from recent local sessions |
 | Orca | Sessions reported by the installed Orca CLI |
-| Bambi | Tasks, assignments and questions from the selected Orca bot profile |
+| agent | Tasks, assignments and questions from the selected Orca profile |
 | Local folder | Markdown notes from a folder you choose |
 
 ## Data and limits

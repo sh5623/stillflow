@@ -17,7 +17,7 @@ pub(crate) struct Options {
     claude: bool,
     codex: bool,
     orca: bool,
-    bambi: bool,
+    agent: bool,
     profile: Option<String>,
     #[serde(default)]
     cursors: Vec<codex::Cursor>,
@@ -207,7 +207,7 @@ fn worker_ids(job: &V) -> impl Iterator<Item = &str> {
         .map(|v| s(&v["ref"]))
         .filter(|id| crate::valid_worker(id))
 }
-fn bambi_row(job: &V, now: i64) -> Option<LiveRow> {
+fn agent_row(job: &V, now: i64) -> Option<LiveRow> {
     let number = job["number"].as_u64()?;
     let updated = time(&job["lastActivityAt"])
         .or_else(|| time(&job["updatedAt"]))
@@ -223,10 +223,10 @@ fn bambi_row(job: &V, now: i64) -> Option<LiveRow> {
     };
     Some(LiveRow {
         id: format!("job:{number}"),
-        title: brief_name(s(&job["title"]), &format!("Bambi #{number}")),
+        title: brief_name(s(&job["title"]), &format!("agent #{number}")),
         project: String::new(),
-        agents: vec!["Bambi".into()],
-        sources: vec!["bambi".into()],
+        agents: vec!["agent".into()],
+        sources: vec!["agent".into()],
         state: state.into(),
         started: time(&job["createdAt"]),
         updated,
@@ -295,7 +295,7 @@ async fn bindings(
 fn merge(pulse: &mut Pulse, agents: &[V], jobs: &[V], links: &HashMap<String, Binding>) {
     let mut accounted = HashSet::new();
     for job in jobs {
-        let Some(mut row) = bambi_row(job, pulse.checked) else {
+        let Some(mut row) = agent_row(job, pulse.checked) else {
             continue;
         };
         for id in worker_ids(job) {
@@ -339,7 +339,7 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
     };
     let mut cursors = vec![];
     let mut cache = o.cache;
-    let bot = if o.bambi {
+    let bot = if o.agent {
         crate::bot_profile(o.profile.as_deref()).map(|(_, id)| id)
     } else {
         None
@@ -372,8 +372,8 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
     if o.orca && agents.is_none() {
         pulse.unavailable.push("orca".into())
     }
-    if o.bambi && jobs.is_none() {
-        pulse.unavailable.push("bambi".into())
+    if o.agent && jobs.is_none() {
+        pulse.unavailable.push("agent".into())
     }
     pulse.limited = agent_json.as_ref().is_some_and(|v| v["truncated"] == true)
         || job_json
@@ -420,7 +420,7 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
                 cache.completed = changes
                     .iter()
                     .take(20)
-                    .filter_map(|v| bambi_row(v, now))
+                    .filter_map(|v| agent_row(v, now))
                     .filter(|r| r.state == "done")
                     .collect();
                 cache.history_at = now;
@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(p.rows.len(), 2);
         assert_eq!(p.rows[0].id, "job:42");
         assert_eq!(p.rows[0].state, "reply");
-        assert_eq!(p.rows[0].agents, ["Bambi", "Claude"]);
+        assert_eq!(p.rows[0].agents, ["agent", "Claude"]);
         assert_eq!(p.rows[1].id, "orca:b");
         assert_eq!(p.rows[0].project, "repo");
         let summary = serde_json::to_string(&p).unwrap();
@@ -568,9 +568,9 @@ mod tests {
     fn no_alias_for_missing_or_wrong_evidence() {
         assert!(Binding::from("ctx_x", json!({"dispatch":{"id":"ctx_y"}})).is_none());
         assert!(!Binding::default().matches(&json!({})));
-        assert!(bambi_row(&json!({"number":7,"status":"planned"}), 72000).is_none());
+        assert!(agent_row(&json!({"number":7,"status":"planned"}), 72000).is_none());
         assert_eq!(
-            bambi_row(&json!({"number":7,"status":"waiting"}), 72000)
+            agent_row(&json!({"number":7,"status":"waiting"}), 72000)
                 .unwrap()
                 .state,
             "waiting"

@@ -4,7 +4,7 @@
 
 First standalone public beta for Apple silicon Macs running macOS 14 or later.
 
-- Follow Claude Code, Codex, Orca and Bambi on one board.
+- Follow Claude Code, Codex, Orca sessions and agent assignments on one board.
 - Use subtle task gradients in one space and distinct colors across two spaces.
 - Open settings with ⌘, and switch between English and Korean or light and dark appearance.
 - Pause periodic reads when the board is hidden and reuse recent assignment metadata.

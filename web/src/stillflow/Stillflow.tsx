@@ -286,7 +286,7 @@ function Board({
   const spaceName = (s: Space) => (s === "work" ? l("업무", "Work") : l("개인", "Personal"));
   const origin = (t: Item) =>
     t.live
-      ? t.live.sources.map((k) => feedTitle(k, en)).join(" · ")
+      ? t.live.sources.map(feedTitle).join(" · ")
       : t.source === "manual"
         ? l("직접 추가", "Manual")
         : t.source === "orca"
@@ -456,7 +456,7 @@ function Board({
         )}
         <div className="sf-people">
           {t.agents.map((a) => (
-            <Agent key={a} name={a === "Bambi" ? feedTitle("bambi", en) : a} />
+            <Agent key={a} name={a} />
           ))}
           <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
         </div>
@@ -745,7 +745,7 @@ function Board({
                   }}
                   className={failed ? "sf-danger" : ""}
                 >
-                  {feedTitle(k, en)}
+                  {feedTitle(k)}
                   <b>{failed ? "!" : count}</b>
                 </button>
               );
@@ -770,7 +770,7 @@ function Board({
               ? l("수집기에 다시 연결하고 있어요.", "Reconnecting to the collector.")
               : l("확인할 수 없는 출처", "Unavailable") +
                 " · " +
-                pulse?.unavailable.map((k) => feedTitle(k, en)).join(", ")
+                pulse?.unavailable.map(feedTitle).join(", ")
             : l(
                 "일부 작업은 다음 갱신에서 확인할 수 있어요.",
                 "Only part of the activity is available.",
@@ -843,14 +843,7 @@ function Board({
                           <strong title={t.title}>{t.title}</strong>
                           <span className="sf-meta">
                             {t.agents.length
-                              ? t.agents
-                                  .slice(0, 2)
-                                  .map((a) => (
-                                    <Agent
-                                      key={a}
-                                      name={a === "Bambi" ? feedTitle("bambi", en) : a}
-                                    />
-                                  ))
+                              ? t.agents.slice(0, 2).map((a) => <Agent key={a} name={a} />)
                               : origin(t)}
                             <i>·</i>
                             <span className={"sf-state " + t.stage}>{label(t)}</span>
@@ -960,11 +953,7 @@ function Board({
                     <span>
                       <b>{t.title}</b>
                       <small>
-                        {spaceName(t.space)} ·{" "}
-                        {t.agents[0] === "Bambi"
-                          ? feedTitle("bambi", en)
-                          : (t.agents[0] ?? origin(t))}{" "}
-                        · {label(t)}
+                        {spaceName(t.space)} · {t.agents[0] ?? origin(t)} · {label(t)}
                       </small>
                     </span>
                   </button>

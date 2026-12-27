@@ -77,11 +77,7 @@ export function SourceForm({
             ["claude", "Claude Code", l("실행 중인 세션", "Active local sessions")],
             ["codex", "Codex", l("작업 시작과 완료", "Task starts and completions")],
             ["orcaAgents", "Orca", l("열린 대화와 터미널", "Chats and terminals")],
-            [
-              "orca",
-              /^bambi(?:-|$)/i.test(value.profile) ? l("밤비", "Bambi") : l("Orca 봇", "Orca bot"),
-              l("담당 업무와 위임", "Tasks and assignments"),
-            ],
+            ["orca", "agent", l("담당 업무와 위임", "Tasks and assignments")],
           ] as const
         ).map(([key, name, hint]) => (
           <label className="sf-switch sf-feed-option" key={key} aria-label={name}>
@@ -119,14 +115,16 @@ export function SourceForm({
           </label>
           {(value.orca || value.ledgers) && (
             <label>
-              {l("Orca 프로필", "Orca profile")}
+              {l("agent 프로필", "agent profile")}
               <Picker
                 value={value.profile}
                 onChange={(e) => set({ ...value, profile: e.target.value })}
               >
                 <option value="">{l("선택하세요", "Choose a profile")}</option>
-                {value.profiles.map((name) => (
-                  <option key={name}>{name}</option>
+                {value.profiles.map((key, index) => (
+                  <option key={key} value={key}>
+                    {l("프로필", "Profile")} {index + 1}
+                  </option>
                 ))}
               </Picker>
             </label>

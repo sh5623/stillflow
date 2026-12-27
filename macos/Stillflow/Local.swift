@@ -107,3 +107,56 @@ actor Monitor {
         return try await task.value
     }
 }
+
+// Only presentation fields are masked. References must still match across refreshes.
+struct BotLabels: Sendable {
+    private let pattern: NSRegularExpression?
+    init(names: [String]) {
+        let aliases = Set(names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+            .filter { !$0.isEmpty }
+            .sorted { $0.count > $1.count }
+            .map(NSRegularExpression.escapedPattern(for:))
+        // Match names with adjacent Korean particles, but leave words like "data" intact for "A".
+        let alternatives = aliases.joined(separator: "|")
+        self.pattern = aliases.isEmpty ? nil : try? NSRegularExpression(
+            pattern: "(?<![a-z0-9])(?:\(alternatives))(?![a-z0-9])", options: .caseInsensitive)
+    }
+
+    static func local(_ defaults: UserDefaults) -> Self {
+        var names = defaults.stringArray(forKey: "privateAgentAliases") ?? []
+        for key in Sources.profiles {
+            names.append(key)
+            let config = Sources.bots.appendingPathComponent(key).appendingPathComponent("bot.json")
+            if let data = try? Data(contentsOf: config),
+               let bot = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let name = bot["name"] as? String {
+                names.append(name)
+            }
+        }
+        return Self(names: names)
+    }
+
+    func display(_ data: Data) throws -> String {
+        let raw = String(decoding: data, as: UTF8.self)
+        guard let pattern,
+              pattern.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) != nil
+        else { return raw }
+
+        func mask(_ value: Any, field: String) -> Any {
+            if let list = value as? [Any] {
+                return list.map { mask($0, field: field) }
+            }
+            if let object = value as? [String: Any] {
+                return Dictionary(uniqueKeysWithValues: object.map { ($0.key, mask($0.value, field: $0.key)) })
+            }
+            guard let string = value as? String,
+                  ["title", "project", "info", "request", "goal", "report", "agent", "agents", "unavailable"].contains(field)
+            else { return value }
+            return pattern.stringByReplacingMatches(
+                in: string, range: NSRange(string.startIndex..., in: string), withTemplate: "agent")
+        }
+        let object = try JSONSerialization.jsonObject(with: data)
+        let result = try JSONSerialization.data(withJSONObject: mask(object, field: ""))
+        return String(decoding: result, as: UTF8.self)
+    }
+}

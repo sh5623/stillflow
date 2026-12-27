@@ -19,7 +19,10 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     private var chosen:String?
     private var monitor:Monitor?
     private var sessions:SessionFeed?
+    private var profileKeys = [String: String]()
+    private var labels = BotLabels(names: [])
     private func updateSources(_ selection:Sources, live:LiveSources) {
+        labels = BotLabels.local(defaults)
         monitor=Monitor(sources:selection)
         sessions=SessionFeed(selection,options:live)
     }
@@ -118,9 +121,17 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     }
     func sourceInfo()->[String:Any] {
         let saved=Preferences.load(defaults)?.sources
-        let profiles=Sources.profiles
+        // Web content sees session-local keys, never the profile directory names.
+        let folders = Sources.profiles
+        let profiles = folders.map { folder -> String in
+            if let key = profileKeys[folder] { return key }
+            let key = UUID().uuidString
+            profileKeys[folder] = key
+            return key
+        }
+        let selected = saved?.profile.flatMap { folders.contains($0) ? profileKeys[$0] : nil }
         let live=LiveSources.load(defaults)
-        return ["claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":saved?.profile ?? (profiles.count==1 ? profiles[0]:""),
+        return ["claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
                 "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":saved?.folder ?? ""]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
@@ -159,8 +170,13 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                   folder.isEmpty || folder==chosen || folder==Preferences.load(defaults)?.sources.folder,
                   let orca=input["orca"] as? Bool,let ledgers=input["ledgers"] as? Bool,
                   let name=input["profile"] as? String else {throw URLError(.badURL)}
-            let profile=(orca || ledgers) && !name.isEmpty ? name:nil
-            if let profile,!Sources.profiles.contains(profile) {throw URLError(.badURL)}
+            var profile: String?
+            if (orca || ledgers) && !name.isEmpty {
+                guard let folder = Sources.profiles.first(where: { profileKeys[$0] == name }) else {
+                    throw URLError(.badURL)
+                }
+                profile = folder
+            }
             if profile==nil && (ledgers || (orca && !Sources.profiles.isEmpty)){throw URLError(.badURL)}
             let sources=Sources(orca:orca,ledgers:ledgers,folder:folder.isEmpty ? nil:folder,profile:profile)
             let live=LiveSources(claude:input["claude"] as? Bool ?? false, codex:input["codex"] as? Bool ?? false,
@@ -173,12 +189,12 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             guard let sessions else { throw URLError(.resourceUnavailable) }
             let json=try await sessions.read()
             guard self.sessions===sessions else{throw URLError(.cancelled)}
-            return json
+            return try labels.display(Data(json.utf8))
         case "snapshot":
             guard let monitor else {throw URLError(.resourceUnavailable)}
             let data=try await monitor.snapshot()
             guard self.monitor===monitor else{throw URLError(.cancelled)}
-            return String(decoding:data,as:UTF8.self)
+            return try labels.display(data)
         default:throw URLError(.unsupportedURL)
         }
     }

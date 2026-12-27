@@ -16,7 +16,7 @@ body:
     id: source
     attributes:
       label: Affected area
-      options: ["Board", "Claude Code", "Codex", "Orca", "Bambi", "Notes", "Other"]
+      options: ["Board", "Claude Code", "Codex", "Orca", "agent", "Notes", "Other"]
   - type: textarea
     id: details
     attributes:

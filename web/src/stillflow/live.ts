@@ -7,7 +7,12 @@ import type { Pulse } from "@/lib/api/generated/Pulse";
 import type { Item, Stage } from "./model";
 import type { SourceSettings } from "./store";
 
-export const sourceNames = { claude: "Claude Code", codex: "Codex", orca: "Orca", bambi: "Bambi" };
+export const sourceNames = {
+  claude: "Claude Code",
+  codex: "Codex",
+  orca: "Orca",
+  agent: "agent",
+};
 export type FeedName = keyof typeof sourceNames;
 export const feedKeys = ["stillflow", "pulse"] as const;
 const period = 3000;
@@ -18,7 +23,7 @@ export function enabledFeeds(s?: SourceSettings) {
   if (s?.claude) keys.push("claude");
   if (s?.codex) keys.push("codex");
   if (s?.orcaAgents) keys.push("orca");
-  if (s?.orca && s.profile) keys.push("bambi");
+  if (s?.orca && s.profile) keys.push("agent");
   return keys;
 }
 export function keepOffline(old: Pulse | undefined, next: Pulse): Pulse {
@@ -85,7 +90,6 @@ export function overlay(
   }
   return [...byID.values()];
 }
-export function feedTitle(key: string, en: boolean) {
-  if (key === "bambi" && !en) return "밤비";
+export function feedTitle(key: string) {
   return Object.hasOwn(sourceNames, key) ? sourceNames[key as FeedName] : key;
 }

@@ -2,7 +2,7 @@ import { it, expect } from "vitest";
 
 import type { Pulse } from "@/lib/api/generated/Pulse";
 
-import { keepOffline, overlay } from "./live";
+import { enabledFeeds, feedTitle, keepOffline, overlay } from "./live";
 const pulse: Pulse = {
   checked: 100,
   limited: false,
@@ -48,4 +48,20 @@ it("merges matching IDs with existing details without replacing a reply with an 
     rows: [{ ...pulse.rows[0]!, state: "reply" }],
   });
   expect(current).toMatchObject([{ stage: "reply", details: ["record"] }]);
+});
+
+it("uses one neutral agent label regardless of the selected profile", () => {
+  const feeds = enabledFeeds({
+    configured: true,
+    profiles: ["sample-1"],
+    profile: "sample-1",
+    ledgers: true,
+    orca: true,
+    orcaAgents: true,
+    claude: false,
+    codex: false,
+    folder: "",
+    cli: true,
+  });
+  expect(feeds.map(feedTitle)).toEqual(["Orca", "agent"]);
 });
