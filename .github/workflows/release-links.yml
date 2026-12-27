@@ -1,0 +1,44 @@
+name: Check public release links
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check the published page, legacy URL and release assets
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          const site = 'https://seungho-apps.vercel.app'
+          const release = 'https://github.com/sh5623/stillflow/releases/latest/download/'
+          const check = async (url, label, method = 'GET', redirect = 'follow') => {
+            const response = await fetch(url, { method, redirect, signal: AbortSignal.timeout(20000) })
+            console.log(label, response.status)
+            if (redirect === 'follow') assert.equal(response.status, 200, label)
+            return response
+          }
+
+          const page = await (await check(site + '/stillflow', 'Landing page')).text()
+          assert.ok(page.includes('Stillflow for Mac') && page.includes('Many agents.'), 'Product heading')
+          assert.ok(page.includes('og:image') && page.includes('/stillflow-assets/og.png'), 'Social card')
+          assert.ok(page.includes(release + 'Stillflow-macOS.zip'), 'Download destination')
+          const legacy = await check(site + '/ello', 'Previous URL', 'GET', 'manual')
+          assert.ok([301, 308].includes(legacy.status), 'Permanent redirect')
+          assert.equal(new URL(legacy.headers.get('location'), site).href, site + '/stillflow')
+
+          for (const asset of ['site.css','site.js','board.html','og.png','board-en.mp4','board-ko.mp4']) {
+            const res = await check(site + '/stillflow-assets/' + asset, asset, 'HEAD')
+            const expected = {css:'text/css', js:'javascript', html:'text/html', png:'image/png', mp4:'video/mp4'}
+            assert.ok(res.headers.get('content-type')?.includes(expected[asset.split('.').pop()]), asset)
+          }
+          for (const asset of ['Stillflow-macOS.zip', 'Stillflow-en.mp4', 'Stillflow-ko.mp4', 'SHA256SUMS']) {
+            const res = await check(release + asset, asset, 'HEAD')
+            assert.ok(Number(res.headers.get('content-length')) > 0, asset)
+          }
+          JS

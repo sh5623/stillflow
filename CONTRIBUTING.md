@@ -31,3 +31,7 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 Use synthetic records in test fixtures and screenshots. Do not include personal task names, chat logs, tokens or local paths. For UI changes, check both themes, both languages and the minimum window size of 860 × 540. Describe the behavior you verified in your pull request.
+
+## Verify the public links
+
+After publishing both the Mac release and the landing page, run [Check public release links](https://github.com/sh5623/stillflow/actions/workflows/release-links.yml) manually. It checks the public landing page, permanent redirect, media types and release assets. It requires no credentials or account data.
