@@ -54,12 +54,22 @@ import Foundation
     return await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
   }
 
+  private var memory: MemoryAccess? {
+    MemoryAccess.selected(Preferences.load(defaults))
+  }
   private func state() throws -> [String: Any] {
     let book = try store.load()
     let items = try book.profiles.map { p -> [String: Any] in
       var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
       json.removeValue(forKey: "externalID")
       json.removeValue(forKey: "root")
+      json["pins"] = (p.pins ?? []).map { ref -> [String: Any] in
+        let note = p.external ? nil : memory?.resolved(ref)
+        return [
+          "id": ref.id, "current": note != nil, "text": note ?? "", "offered": ref.offered != nil,
+          "used": ref.used != nil, "paused": ref.paused == true,
+        ]
+      }
       let avatar = store.home(p.id).appendingPathComponent("avatar.png")
       json["followOrca"] = p.followsOrca(
         hasLocalImage: FileManager.default.fileExists(atPath: avatar.path))
@@ -111,6 +121,33 @@ import Foundation
     let cancel: [String: Any] = ["ok": false, "error": "cancelled"]
     switch op {
     case "state": return try state()
+    case "pin", "unpin", "usedNote", "pauseNote":
+      let key = field("note")
+      try store.change { book in
+        try book.update(id) { p in
+          if op == "unpin" {
+            p.pins?.removeAll { $0.id == key }
+            return
+          }
+          guard let memory else { throw ContinuityError.unavailable }
+          if op == "pin" {
+            try memory.pin(id: key, version: field("version"), agent: &p)
+            if !p.enabled.isEmpty { try hooks.updateInstalledHelper() }
+          } else {
+            guard !p.external, var pins = p.pins, let i = pins.firstIndex(where: { $0.id == key }),
+              memory.resolved(pins[i]) != nil
+            else { throw ContinuityError.stale }
+            if op == "usedNote" {
+              guard pins[i].offered != nil else { throw ContinuityError.invalid }
+              pins[i].used = Date.now.timeIntervalSince1970
+            } else {
+              pins[i].paused = true
+            }
+            p.pins = pins
+          }
+        }
+      }
+      return try state()
     case "image":
       let panel = NSOpenPanel()
       panel.canChooseFiles = true
@@ -216,6 +253,7 @@ import Foundation
             l("변경", "Switch"), en)
         else { return cancel }
         next.enabled = []
+        next.pins = nil
       }
       next.root = root
       next.name = name
@@ -316,7 +354,14 @@ import Foundation
         try book.update(id) { p in
           try p.save(
             kind: k, text: field("text"), target: target.isEmpty ? nil : target,
-            source: source.isEmpty ? nil : source)
+            source: source.isEmpty ? nil : source, copyNow: body["copyNow"] as? Bool == true)
+          if k == "handoff", body["copyNow"] as? Bool == true, let note = p.records.first {
+            let board = NSPasteboard.general
+            board.clearContents()
+            guard board.setString(note.text, forType: .string) else {
+              throw ContinuityError.unavailable
+            }
+          }
           if k == "handoff", !p.external, !field("suggestion").isEmpty {
             try p.save(
               kind: "candidate", text: field("suggestion"), target: nil,
@@ -432,7 +477,8 @@ import Foundation
       }
       let settings: [String: Any] = [
         "provider": p.provider, "mode": mode, "language": en ? "en" : "ko",
-        "model": p.model, "effort": p.effort, "input": input, "guidelines": Playbook.guidance(p),
+        "model": p.model, "effort": p.effort, "input": input,
+        "guidelines": Playbook.guidance(p) + (memory?.guidelines(p) ?? []),
       ]
       return try await ask(settings)
     default: throw ContinuityError.invalid

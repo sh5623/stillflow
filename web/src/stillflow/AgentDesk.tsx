@@ -564,8 +564,8 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
           </label>
           <small>
             {l(
-              "역할, 승인 기준, 스킬 안내, 상태 기록은 이 앱의 전용 폴더에 보관합니다. 역할은 초안 작성에만 적용됩니다. 새 세션에는 검토한 인계와 승인 기준만 전달됩니다.",
-              "The app keeps role, approved guidelines, skill notes and state in a private folder. The role applies to drafts only. Sessions receive only reviewed handoffs and approved guidelines.",
+              "역할, 승인 기준, 스킬 안내, 상태 기록은 이 앱의 전용 폴더에 보관합니다. 역할은 초안 작성에만 적용됩니다. 새 세션에는 검토한 메모, 승인 기준과 직접 연결한 기억만 전달됩니다.",
+              "The app keeps role, approved guidelines, skill notes and state in a private folder. The role applies to drafts only. Sessions receive reviewed notes, approved guidelines and linked knowledge.",
             )}
           </small>
         </>
@@ -842,8 +842,8 @@ export function Review({
         <div className="ag-call">
           <Status p={p} l={l} />
           {l(
-            "기존 봇의 인터뷰는 확인할 질문에서 보세요. 답변은 원래 대화에서 합니다. 업무를 넘기려면 업무 상세에서 ‘다른 AI로 이어가기’를 선택하세요.",
-            "The bot manages interviews and guidelines. Review Questions and reply in the original conversation. To hand off work, open a task and choose Continue with another AI.",
+            "기존 봇의 인터뷰는 확인할 질문에서 보세요. 답변은 원래 대화에서 합니다. 남은 일은 업무 상세의 더보기에서 메모로 남길 수 있습니다.",
+            "The bot manages interviews and guidelines. Review Questions and reply in the original conversation. Open More actions on a task to prepare a note for later.",
           )}
         </div>
       ) : (
@@ -883,6 +883,45 @@ export function Review({
             </button>
           </div>
           {group(l("프로젝트 기준", "Project guidelines"), rulesOf(p))}
+          {!!p.pins?.length && (
+            <section>
+              <h3>{l("이 프로젝트에 연결한 기억", "Knowledge linked to this project")}</h3>
+              {p.pins.map((note) => (
+                <article className="ag-record" key={note.id}>
+                  <strong>
+                    {!note.current
+                      ? l("전달 멈춤 · 기억에서 다시 확인하세요", "Paused · review in Memory")
+                      : note.used
+                        ? l("실제 사용 확인", "Use confirmed")
+                        : note.offered
+                          ? l("세션 시작 훅에 전달", "Sent to a session hook")
+                          : l("초안과 연결된 새 세션에 적용", "For drafts and connected sessions")}
+                  </strong>
+                  {note.text && <p>{note.text}</p>}
+                  <div className="ag-actions">
+                    {note.current && note.offered && !note.used && (
+                      <button
+                        className="sf-soft"
+                        onClick={() => void run({ op: "usedNote", id: p.id, note: note.id })}
+                      >
+                        {l("실제로 사용했어요", "Confirm use")}
+                      </button>
+                    )}
+                    {note.current && (
+                      <button
+                        onClick={() => void run({ op: "pauseNote", id: p.id, note: note.id })}
+                      >
+                        {l("맞지 않음 · 다시 검토", "Needs revision · pause")}
+                      </button>
+                    )}
+                    <button onClick={() => void run({ op: "unpin", id: p.id, note: note.id })}>
+                      {l("연결 해제", "Unlink")}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </section>
+          )}
         </>
       )}
       {group(
@@ -924,202 +963,218 @@ function Handoff({
   jump,
 }: Props & { start: StartAgent; jump: (t: AgentTab) => void }) {
   const external = p.provider === "orca";
-  const [target, setTarget] = useState<Target>(p.provider === "codex" ? "claude" : "codex");
-  const [input, setInput] = useState(start.input ?? "");
-  const [output, setOutput] = useState("");
+  const [target, setTarget] = useState<Target | undefined>(start.recipient);
+  const [input, setInput] = useState("");
   const [candidate, setCandidate] = useState("");
   const [saved, setSaved] = useState(false);
-  const [include, setInclude] = useState(false);
   const [queued, setQueued] = useState(false);
+  const [previous, undo] = useState<string>();
   const connection = forProfile(useOrca().identity, p);
   const canSend = !external || connection.status === "connected";
-  const enabled = !hub.error && p.enabled.includes(target) && hub.state.hooks.includes(target);
-  const rules = rulesOf(p);
-  const [reviewing, setReviewing] = useState(false);
-  const review = useRef<HTMLTextAreaElement>(null);
-  const oversized = new TextEncoder().encode(output.trim()).length > 5400;
-  const preview = (r: Response) => {
-    setReviewing(!!r.text);
-    setOutput(r.text ?? "");
-    setCandidate(external ? "" : (r.candidate ?? ""));
-    setSaved(false);
-    setInclude(false);
-    if (r.queued) setQueued(true);
-    if (r.text)
-      requestAnimationFrame(() => {
-        review.current?.focus({ preventScroll: true });
-        review.current?.closest(".ag-compose")?.scrollIntoView?.({ block: "nearest" });
-      });
-  };
-  const deliver = () =>
+  const enabled =
+    !!target && !hub.error && p.enabled.includes(target) && hub.state.hooks.includes(target);
+  const name = target ? providerName(target) : l("AI", "AI");
+  const oversized = new TextEncoder().encode(input.trim()).length > 5400;
+  const deliver = (copyNow: boolean) =>
     run(
       {
         op: "record",
         id: p.id,
         kind: "handoff",
         target,
-        text: output,
+        text: input,
         source: start.source ?? "",
-        suggestion: include && !saved ? candidate : "",
+        copyNow,
       },
       () => jump("review"),
-      l("인계 대기에 추가했습니다.", "Handoff queued."),
+      copyNow
+        ? l(
+            "복사했습니다. 원하는 대화에 직접 붙여 넣으세요.",
+            "Copied. Paste the note into the conversation you choose.",
+          )
+        : l("다음 세션의 메모로 저장했습니다.", "Saved to the next-session queue."),
     );
+  const draft = () =>
+    run({ op: "ask", id: p.id, mode: "handoff", input }, (r) => {
+      if (r.queued) setQueued(true);
+      if (!r.text) return;
+      undo(input);
+      setInput(r.text);
+      setCandidate(external ? "" : (r.candidate ?? ""));
+      setSaved(false);
+    });
   return (
     <div className="ag-content">
       <div className="ag-heading">
         <Avatar icon={p.icon} picture={p.picture} emoji={p.emoji} />
         <div>
           <small>
-            {p.name} · {p.project && p.project + " · "}
-            {providerName(p.provider)}
+            {p.name} · {p.project || l("폴더 미연결", "No project linked")}
           </small>
-          <h2>{l("다른 AI로 이어가기", "Continue with another AI")}</h2>
+          <h2>{l("다음 세션에 메모 남기기", "Note for the next session")}</h2>
         </div>
       </div>
-      <p>
-        {l(
-          "다음 세션에서 이어갈 메모를 만듭니다. 검토 후 대기에 넣기 전까지 받는 AI에 전달되지 않습니다.",
-          "Prepare a note for a future session. Review it before queuing it for the recipient.",
-        )}
-      </p>
       <div className="ag-choices">
-        <b>{l("이어받을 AI", "Recipient")}</b>
+        <b>{l("다음에 사용할 AI", "Next AI")}</b>
         {targets.map((t) => (
           <button key={t} aria-pressed={target === t} onClick={() => setTarget(t)}>
             {providerName(t)}
           </button>
         ))}
       </div>
-      <label>
-        {l("업무에서 가져온 내용 · 필요한 부분만 남기세요", "From this task · edit what to share")}
-        <textarea
-          rows={5}
-          maxLength={5000}
-          value={input}
-          onChange={(e) => {
-            setInput(e.target.value);
-            setReviewing(false);
-            setOutput("");
-            setCandidate("");
-            setInclude(false);
-          }}
-        />
-      </label>
+      <p>
+        {!target
+          ? l("업무를 이어갈 AI를 선택하세요.", "Choose the AI for your next session.")
+          : enabled
+            ? l(
+                p.project +
+                  " 폴더에서 다음 " +
+                  name +
+                  " 세션을 시작하면 승인한 훅이 한 번 전달합니다. 지금 새 작업을 시작하지 않습니다.",
+                "The approved hook shares this once when you next start " +
+                  name +
+                  " in " +
+                  p.project +
+                  ". No session starts now.",
+              )
+            : l(
+                "자동 전달이 꺼져 있습니다. 메모를 복사해 " + name + "에 직접 붙여 넣으세요.",
+                "Automatic delivery is off. Copy your note and paste it into " + name + ".",
+              )}
+      </p>
+      {start.input && (
+        <section className="ag-reference">
+          <div className="ag-row">
+            <strong>{l("업무에서 가져온 내용", "From this task")}</strong>
+            <small>{l("읽기 전용 · 전송 안 됨", "Read only · never sent automatically")}</small>
+          </div>
+          <p tabIndex={0}>{start.input}</p>
+          <button
+            className="sf-soft"
+            type="button"
+            disabled={input.includes(start.input) || input.length + start.input.length + 2 > 12000}
+            onClick={() => setInput([input, start.input].filter(Boolean).join("\n\n"))}
+          >
+            <Plus />
+            {l("메모에 원문 추가", "Add source to note")}
+          </button>
+        </section>
+      )}
       {start.trimmed && (
         <small>
-          {l(
-            "긴 기록의 앞부분만 가져왔습니다. 원본을 확인하세요.",
-            "Only the beginning of this long record was included. Check the original.",
+          {l("긴 기록의 앞부분만 표시합니다.", "Only the start of this long record is shown.")}
+        </small>
+      )}
+      <label>
+        {l("전달할 메모", "Note to share")}
+        <textarea
+          aria-label={l("인계 메모", "Handoff note")}
+          placeholder={l(
+            "확인한 내용과 다음에 할 일을 적어 주세요. 이 칸의 내용만 전달됩니다.",
+            "Summarize the findings and next steps. Only this field is handed off.",
           )}
+          rows={5}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          maxLength={12000}
+        />
+      </label>
+      {oversized && (
+        <small className="sf-danger">
+          {l("메모를 5,400바이트 이내로 줄이세요.", "Shorten the note to 5,400 bytes or less.")}
         </small>
       )}
       <div className="ag-actions">
         <button
-          className="sf-soft"
-          disabled={!input.trim()}
-          onClick={() => preview({ ok: true, text: input })}
-        >
-          {l("그대로 검토 · AI 호출 없음", "Review as written · no AI")}
-        </button>
-        <button
           className="sf-solid"
-          disabled={!input.trim() || !canSend || queued}
-          onClick={() => void run({ op: "ask", id: p.id, mode: "handoff", input }, preview)}
+          disabled={!target || !input.trim() || oversized}
+          onClick={() => void deliver(!enabled)}
         >
-          {external
-            ? l("Orca에 인계 초안 요청", "Request draft from Orca")
-            : l(
-                providerName(p.provider) + "로 인계 초안 만들기",
-                "Draft with " + providerName(p.provider),
-              )}
+          {enabled
+            ? l("다음 " + name + " 세션에 전달", "Share with the next " + name + " session")
+            : l("메모 복사", "Copy note")}
         </button>
+        {enabled && (
+          <button
+            className="sf-soft"
+            disabled={!input.trim() || oversized}
+            onClick={() => void deliver(true)}
+          >
+            {l("대신 복사", "Copy instead")}
+          </button>
+        )}
       </div>
-      {external ? (
-        <>
-          <Status p={p} l={l} />
+      <small>
+        {l(
+          "복사하거나 전달 대기 중인 메모는 이 업무에 저장됩니다.",
+          "Copied and queued notes appear in this task’s handoff history.",
+        )}
+      </small>
+      <details className="ag-advanced">
+        <summary>
+          {l(
+            "선택 사항 · " + p.name + "에게 메모 정리 요청",
+            "Optional · ask " + p.name + " to refine the note",
+          )}
+        </summary>
+        {external ? (
+          <>
+            <Status p={p} l={l} />
+            <p>
+              {l(
+                "확인 후 기존 봇의 홈 대화에 보냅니다. 봇은 기존 권한으로 동작할 수 있습니다.",
+                "Confirm before sending to the existing home chat. The bot can act with its permissions.",
+              )}
+            </p>
+          </>
+        ) : (
+          <p>
+            {l(
+              "이 내용과 아래 역할, 승인한 기준을 로그인한 CLI에 보냅니다. 사용량이 발생할 수 있습니다.",
+              "Sends this text, role and approved guidance to your signed-in CLI. Usage charges may apply.",
+            )}
+          </p>
+        )}
+        <p>{p.purpose}</p>
+        {rulesOf(p).map((r) => (
+          <p key={r.id}>{r.text}</p>
+        ))}
+        {p.pins
+          ?.filter((pin) => pin.current)
+          .map((pin) => (
+            <p key={pin.id}>{pin.text}</p>
+          ))}
+        <button
+          type="button"
+          className="sf-soft"
+          disabled={!input.trim() || !canSend || queued}
+          onClick={() => void draft()}
+        >
+          {l(
+            providerName(p.provider) + "에 초안 요청",
+            "Request draft from " + providerName(p.provider),
+          )}
+        </button>
+        {previous && (
+          <button
+            onClick={() => {
+              setInput(previous);
+              undo(undefined);
+              setCandidate("");
+            }}
+          >
+            {l("이전 메모로 복원", "Restore previous note")}
+          </button>
+        )}
+        {queued && (
           <small>
             {l(
-              "초안 요청은 확인 후 기존 봇의 홈 대화로 전송됩니다. 기존 권한으로 동작할 수 있습니다.",
-              "Confirm before sending a draft request to the original Orca home chat. The bot can act with its existing permissions.",
+              "요청이 접수되었습니다. Orca에서 확인하세요.",
+              "Request accepted. Check the reply in Orca.",
             )}
           </small>
-        </>
-      ) : (
-        <small>
-          {l(
-            "초안을 요청하면 위 내용과 역할, 승인한 기준을 로그인한 CLI에 보냅니다. 사용량이 발생할 수 있습니다.",
-            "Drafting sends this text, role and approved guidelines to the signed-in CLI. Usage charges may apply.",
-          )}
-        </small>
-      )}
-      {(p.purpose || rules.length > 0) && (
-        <details>
-          <summary>
-            {l("초안에 적용되는 역할과 기준", "Role and guidelines for this draft")}
-          </summary>
-          <p>{p.purpose}</p>
-          {rules.map((r) => (
-            <p key={r.id}>{r.text}</p>
-          ))}
-        </details>
-      )}
-      {queued && (
-        <p className="ag-call">
-          {l(
-            "요청을 접수했습니다. 답은 Orca 홈 대화에서 확인하세요. 같은 요청을 다시 보내지 마세요.",
-            "Request accepted. Check the home chat in Orca before sending anything again.",
-          )}
-        </p>
-      )}
-      {reviewing && (
-        <div className="ag-compose">
-          <h3>
-            {l("전달 전 검토", "Review before sharing")} · {providerName(target)}
-          </h3>
-          {candidate && !external && !saved && (
-            <label className="ag-follow">
-              <input
-                type="checkbox"
-                checked={include}
-                onChange={(e) => setInclude(e.target.checked)}
-              />
-              {l("아래 제안도 확인할 질문에 추가", "Also queue the suggestion below for review")}
-            </label>
-          )}
-          <textarea
-            ref={review}
-            aria-label={l("인계 메모", "Handoff note")}
-            rows={8}
-            value={output}
-            onChange={(e) => setOutput(e.target.value)}
-          />
-          <small>
-            {providerName(target)} ·{" "}
-            {enabled
-              ? l(
-                  "등록한 훅이 다음 새 세션에서 실행되면 한 번 전달합니다.",
-                  "Delivered once if the hook runs in the next new session.",
-                )
-              : l(
-                  "자동 전달이 꺼져 있습니다. 대기에 보관한 후 세션을 연결하거나 복사하세요.",
-                  "Delivery is off. Queue the note, then connect sessions or copy it.",
-                )}
-          </small>
-          {oversized && (
-            <small className="sf-danger">
-              {l("메모를 5,400바이트 이내로 줄이세요.", "Shorten the note to 5,400 bytes or less.")}
-            </small>
-          )}
-          <button
-            className="sf-solid"
-            disabled={!output.trim() || oversized}
-            onClick={() => void deliver()}
-          >
-            {l("검토 완료 · 인계 대기", "Approve and queue")}
-          </button>
-        </div>
-      )}
+        )}
+      </details>
       {candidate && !external && (
         <div className="ag-compose">
           <h3>{l("다음에도 쓸 수 있는 기준", "Suggested guideline")}</h3>
@@ -1200,7 +1255,7 @@ export default function AgentDesk({
     ["setup", l("프로필", "Profile"), Settings2],
   ];
   if (carried.source && carried.tab === "handoff")
-    tabs.unshift(["handoff", l("인계", "Handoff"), Send]);
+    tabs.unshift(["handoff", l("세션 메모", "Session note"), Send]);
   const run: Run = async (cmd, done, note) => {
     if (gate.current) return;
     gate.current = true;

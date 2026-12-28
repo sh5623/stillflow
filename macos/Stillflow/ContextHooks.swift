@@ -51,6 +51,15 @@ struct ContextHooks {
     }
   }
 
+  func updateInstalledHelper() throws {
+    guard ProjectAgent.targets.contains(where: { installed($0) }) else { return }
+    try storeHelper()
+  }
+  private func storeHelper() throws {
+    let bytes = try Data(contentsOf: source)
+    try bytes.write(to: helper, options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+  }
   func register(_ provider: String, add: Bool) throws {
     guard ProjectAgent.targets.contains(provider) else { throw ContinuityError.invalid }
     let file = location(provider)
@@ -81,9 +90,7 @@ struct ContextHooks {
     }
     if add {
       kept.append(["hooks": [["type": "command", "command": command(provider), "timeout": 5]]])
-      let bytes = try Data(contentsOf: source)
-      try bytes.write(to: helper, options: .atomic)
-      try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
+      try storeHelper()
     }
     if kept.isEmpty {
       hooks.removeValue(forKey: "SessionStart")

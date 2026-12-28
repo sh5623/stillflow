@@ -3,7 +3,14 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { it, expect, vi } from "vitest";
 import { indexKnowledge } from "./knowledge";
-import { initialProfile, pendingOf, rulesOf, type Profile, type Studio } from "./continuity";
+import {
+  sourceRecipient,
+  initialProfile,
+  pendingOf,
+  rulesOf,
+  type Profile,
+  type Studio,
+} from "./continuity";
 import { Onboarding, Paths } from "./Welcome";
 import AgentDesk from "./AgentDesk";
 
@@ -153,25 +160,42 @@ it("never submits data just by previewing a handoff", async () => {
         <AgentDesk
           hub={{ state: studio, error: false, dispatch }}
           l={localize}
-          start={{ source: "job:3", tab: "handoff", input: "Test result", project: "Example" }}
+          start={{
+            source: "job:3",
+            tab: "handoff",
+            recipient: "codex",
+            input: "Original source",
+            project: "Example",
+          }}
           exit={() => {}}
           connect={() => {}}
         />,
       ),
     );
-    expect(node.querySelector("textarea")!.value).toBe("Test result");
-    expect(dispatch).not.toHaveBeenCalled();
+    const field = node.querySelector("textarea")!;
+    expect(field.value).toBe("");
+    expect(node.querySelector(".ag-reference p")?.textContent).toBe("Original source");
+    expect(node.querySelector<HTMLButtonElement>(".ag-actions .sf-solid")?.disabled).toBe(true);
     await act(async () => {
-      node.querySelector<HTMLButtonElement>(".ag-actions .sf-soft")!.click();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        field,
+        "Test result",
+      );
+      field.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(dispatch).not.toHaveBeenCalled();
+    expect(node.textContent).toContain("Automatic delivery is off");
+    expect(node.textContent).toContain("Copy note");
+    expect(node.querySelector(".ag-choices [aria-pressed=true]")?.textContent).toBe("Codex");
     await act(async () => {
-      node.querySelector<HTMLButtonElement>(".ag-compose .sf-solid")!.click();
+      node.querySelector<HTMLButtonElement>(".ag-actions .sf-solid")!.click();
     });
+    expect(dispatch).toHaveBeenCalledTimes(1);
     expect(dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
         op: "record",
         kind: "handoff",
+        copyNow: true,
         target: "codex",
         source: "job:3",
         text: "Test result",
@@ -181,4 +205,11 @@ it("never submits data just by previewing a handoff", async () => {
     await act(async () => host.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("prefers the actual tool and leaves ambiguous recipients unset", () => {
+  expect(sourceRecipient(["claude"], ["Claude Code"])).toBe("claude");
+  expect(sourceRecipient(["orca", "agent"], ["Codex"])).toBe("codex");
+  expect(sourceRecipient(["agent"], ["agent"])).toBeUndefined();
+  expect(sourceRecipient(["codex"], ["Claude"])).toBeUndefined();
 });

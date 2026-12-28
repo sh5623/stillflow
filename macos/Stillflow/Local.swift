@@ -23,6 +23,7 @@ struct Sources: Codable, Sendable {
     var orca: Bool
     var ledgers: Bool
     var folder: String?
+    var previousFolders: [String]?
     var profile: String?
 
     static let home = FileManager.default.homeDirectoryForCurrentUser
@@ -49,6 +50,7 @@ struct Sources: Codable, Sendable {
 struct Preferences: Codable {
     var sources: Sources
     var landing: String
+    var writeFolder: String?
 
     static func load(_ store: UserDefaults) -> Preferences? {
         guard let data = store.data(forKey: "dashboard") else { return nil }

@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  BookPlus,
   Send,
   Check,
   ChevronDown,
@@ -28,7 +29,8 @@ import { queryClient } from "@/lib/query-client";
 import { Agent } from "./Agent";
 import { ReplyPath, canHandoff, SlackLinks } from "./ReplyPath";
 import { RecordStatusBadge } from "./DeliveryStatus";
-import { providerName } from "./continuity";
+import { providerName, sourceRecipient } from "./continuity";
+import { LearningDialog, lessonPrompt, reviewQueue, emptySeed, type Seed } from "./Learning";
 import { SourceBar } from "./SourceBar";
 import { AgentMark, OrcaContext, orcaKey, selectedAgent, useOrcaPresence } from "./OrcaStatus";
 import moonLogo from "./assets/Grove-Night.svg?no-inline";
@@ -262,6 +264,29 @@ function Board({
     () => indexKnowledge(query.data, hub.state.profiles),
     [query.data, hub.state.profiles],
   );
+  const managed = desktop && !!sources?.manage;
+  const [seed, learn] = useState<Seed | null>(null);
+  const queue = useMemo(
+    () => (managed ? reviewQueue(index, now) : { pending: [], due: [] }),
+    [managed, index, now],
+  );
+  const hints = managed ? book.tasks.flatMap((t) => lessonPrompt(t) ?? []).slice(0, 3) : [];
+  const needsReview = new Set(
+    hub.state.profiles.flatMap(
+      (p) => p.pins?.filter((pin) => !pin.current).map((pin) => pin.id) ?? [],
+    ),
+  );
+  const revisits = managed
+    ? [...index.byId.values()]
+        .filter((e) => e.kind === "page" && (needsReview.has(e.id) || queue.due.includes(e)))
+        .slice(0, 3)
+    : [];
+  const learningCount = queue.pending.length + revisits.length + hints.length;
+  const skipLesson = async (task: Task) =>
+    persist({
+      ...book,
+      tasks: book.tasks.map((t) => (t.id === task.id ? { ...t, reviewedLesson: true } : t)),
+    });
   const records = useMemo(() => collect(query.data), [query.data]);
   const { rows, unavailable } = live.data ?? {};
   const all = useMemo(
@@ -468,7 +493,7 @@ function Board({
   }, [msg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (reader || desk || e.isComposing || e.keyCode === 229) return;
+      if (seed || reader || desk || e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -527,7 +552,10 @@ function Board({
       document.querySelector<HTMLInputElement>(".sf-panel input")?.focus();
   }, [pane]);
   function save(task: Task) {
-    const updated = task;
+    const updated =
+      focus?.task && (focus.task.note !== task.note || focus.task.answer !== task.answer)
+        ? { ...task, reviewedLesson: false }
+        : task;
     const answerGiven = focus?.stage === "reply" && task.stage === "running";
     void persist(
       { ...book, tasks: [updated, ...book.tasks.filter((t) => t.id !== task.id)] },
@@ -584,6 +612,45 @@ function Board({
     const entry = index.byId.get(t.id);
     const area = t.live?.project ? index.areas.get(t.live.project) : undefined;
     const trace = index.traces.get(t.id);
+    const prominent = t.stage === "done" && !!(m?.note || m?.answer || entry?.body);
+    const learnButton = managed && (
+      <button
+        className="sf-soft kb-inspect"
+        type="button"
+        onClick={() =>
+          learn({
+            title: t.title.slice(0, 120),
+            text: t.task?.answer || t.task?.note || "",
+            source:
+              (t.id.startsWith("job:") ? "#" + t.id.slice(4) + " · " : "") + t.title.slice(0, 160),
+            ...(m ? { task: m } : {}),
+          })
+        }
+      >
+        <BookPlus />
+        {l("배운 점 저장", "Save what you learned")}
+      </button>
+    );
+    const noteButton = (
+      <button
+        className="sf-soft kb-inspect"
+        onClick={() =>
+          openDesk({
+            tab: "handoff",
+            recipient: sourceRecipient(t.live?.sources ?? [], t.agents),
+            source: t.id,
+            project: t.live?.project ?? "",
+            input: context.slice(0, 5000),
+            trimmed: context.length > 5000,
+          })
+        }
+      >
+        <Send />
+        {t.stage === "issue"
+          ? l("남은 일 메모하기", "Note what's left")
+          : l("다음 세션용 메모", "Note for a later session")}
+      </button>
+    );
     return (
       <div className="sf-detail" key={t.id}>
         <div className="sf-kicker">
@@ -715,25 +782,21 @@ function Board({
           </>
         )}
         {desktop && canHandoff(t) && (
-          <button
-            className="sf-soft kb-inspect"
-            onClick={() =>
-              openDesk({
-                tab: "handoff",
-                source: t.id,
-                project: t.live?.project ?? "",
-                input: context.slice(0, 5000),
-                trimmed: context.length > 5000,
-              })
-            }
-          >
-            <Send />
-            {l("다른 AI로 이어가기", "Continue with another AI")}
-          </button>
+          <>
+            {t.stage === "issue" && noteButton}
+            {prominent && learnButton}
+            {(t.stage !== "issue" || !!learnButton) && (
+              <details className="sf-more">
+                <summary>{l("더보기", "More actions")}</summary>
+                {t.stage !== "issue" && noteButton}
+                {!prominent && learnButton}
+              </details>
+            )}
+          </>
         )}
         {receipts.length > 0 && (
           <div className="kb-links">
-            <h4>{l("이 업무의 인계 기록", "Handoffs from this task")}</h4>
+            <h4>{l("저장한 메모", "Notes from this task")}</h4>
             {receipts.map(({ p, r }) => (
               <button
                 key={r.id}
@@ -894,7 +957,11 @@ function Board({
             </button>
           )}
           {space !== "personal" &&
-            (hasInterviews || enabled || questions.length > 0 || candidates.length > 0) && (
+            (managed ||
+              hasInterviews ||
+              enabled ||
+              questions.length > 0 ||
+              candidates.length > 0) && (
               <button
                 aria-pressed={pane === "decisions" && !reader}
                 onClick={() => show("decisions")}
@@ -903,8 +970,8 @@ function Board({
               >
                 <Layers2 />
                 <span>{header.decisions}</span>
-                {questionCount + candidates.length > 0 && (
-                  <b>{questionCount + candidates.length}</b>
+                {questionCount + candidates.length + learningCount > 0 && (
+                  <b>{questionCount + candidates.length + learningCount}</b>
                 )}
               </button>
             )}
@@ -1018,6 +1085,8 @@ function Board({
         />
       ) : reader ? (
         <KnowledgeView
+          key={reader.id ?? reader.shelf ?? "default"}
+          learn={managed ? learn : undefined}
           index={index}
           start={reader}
           en={en}
@@ -1189,6 +1258,44 @@ function Board({
                     {l("모든 기록에서 검색", "Search all records")}
                   </button>
                 )}
+                {pane === "decisions" && learningCount > 0 && (
+                  <section className="kb-links">
+                    <h4>
+                      {l("지식 검토", "Knowledge review")}
+                      <span>{learningCount}</span>
+                    </h4>
+                    {[...queue.pending, ...revisits].map((e) => (
+                      <button key={e.id} onClick={() => learn({ ...emptySeed(), entry: e })}>
+                        <span>
+                          <b>{e.title}</b>
+                          <small>
+                            {e.kind === "inbox"
+                              ? l("다음에도 쓸까요?", "Keep for next time?")
+                              : l("내용을 다시 확인해 주세요", "Review before reusing")}
+                          </small>
+                        </span>
+                        <ArrowRight />
+                      </button>
+                    ))}
+                    {hints.map((h) => (
+                      <div className="sf-lesson-prompt" key={h.task.id}>
+                        <small>{h.title}</small>
+                        <strong>
+                          {l("다음에도 적용할 내용인가요?", "Would this help next time?")}
+                        </strong>
+                        <p>{h.text}</p>
+                        <div className="sf-actions">
+                          <button className="sf-solid" onClick={() => learn(h)}>
+                            {l("정리하기", "Review")}
+                          </button>
+                          <button disabled={busy} onClick={() => void skipLesson(h.task)}>
+                            {l("이번만", "Just once")}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                )}
                 {pane === "decisions" && candidates.length > 0 && (
                   <section className="kb-links">
                     <h4>
@@ -1229,15 +1336,16 @@ function Board({
                     </button>
                   </div>
                 )}
-                {!list.length && !(pane === "decisions" && candidates.length) && (
-                  <p className="sf-note">
-                    {pane === "mine"
-                      ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
-                      : pane === "decisions"
-                        ? l("확인할 질문이 없습니다.", "No open questions.")
-                        : l("표시할 기록이 없어요.", "No records to show.")}
-                  </p>
-                )}
+                {!list.length &&
+                  !(pane === "decisions" && (candidates.length || learningCount)) && (
+                    <p className="sf-note">
+                      {pane === "mine"
+                        ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
+                        : pane === "decisions"
+                          ? l("확인할 질문이 없습니다.", "No open questions.")
+                          : l("표시할 기록이 없어요.", "No records to show.")}
+                    </p>
+                  )}
                 {(pane === "decisions"
                   ? [
                       {
@@ -1327,6 +1435,21 @@ function Board({
           {motion.paused ? <Play /> : <Pause />}
         </button>
       </div>
+      {seed && managed && (
+        <LearningDialog
+          hub={hub}
+          seed={seed}
+          l={l}
+          close={() => learn(null)}
+          done={async (id) => {
+            if (seed.task) await skipLesson(seed.task);
+            await Promise.all([query.refetch(), hub.dispatch({ op: "state" })]);
+            learn(null);
+            if (id) setReader({ id });
+            else if (reader) setReader({ shelf: "inbox" });
+          }}
+        />
+      )}
     </div>
   );
   return <OrcaContext.Provider value={presence}>{view}</OrcaContext.Provider>;

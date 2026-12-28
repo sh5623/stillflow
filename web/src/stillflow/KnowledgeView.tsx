@@ -23,6 +23,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { desktop, request } from "@/desktop/bridge";
 import type { Entry } from "@/lib/api/generated/Entry";
 import type { Localize } from "./Forms";
+import { NewNote, ReviewNote, owned, type Learn } from "./Learning";
 import { Document } from "./Document";
 import { entryTitle, pathOf, shelfOf, shelves, type Knowledge, type Shelf } from "./knowledge";
 
@@ -448,10 +449,21 @@ type Props = {
   exit: () => void;
   connect?: (() => void) | undefined;
   loading: boolean;
+  learn?: Learn | undefined;
   projectFor: (id: string) => string | undefined;
 };
 
-export function KnowledgeView({ index, start, en, l, exit, connect, loading, projectFor }: Props) {
+export function KnowledgeView({
+  index,
+  start,
+  en,
+  l,
+  exit,
+  connect,
+  loading,
+  projectFor,
+  learn,
+}: Props) {
   const first = start.id ? index.byId.get(start.id) : undefined;
   const [page, setPage] = useState<Page>({
     shelf: start.term ? "search" : first ? shelfOf(first) : (start.shelf ?? "guide"),
@@ -489,7 +501,7 @@ export function KnowledgeView({ index, start, en, l, exit, connect, loading, pro
   }
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || document.querySelector(".sf-learn[open]")) return;
       if (event.key === "Escape") {
         event.preventDefault();
         back();
@@ -517,6 +529,7 @@ export function KnowledgeView({ index, start, en, l, exit, connect, loading, pro
           <BookOpen size={20} />
           <b>{l("기억", "Memory")}</b>
         </div>
+        {learn && <NewNote learn={learn} l={l} />}
         <div className="kb-nav-scroll">
           {shelves.map((group) => {
             const heading = headings[group],
@@ -626,13 +639,16 @@ export function KnowledgeView({ index, start, en, l, exit, connect, loading, pro
           )}
           <div className="kb-readonly">
             <Clock3 size={14} />
-            {l("읽기 전용", "Read only")}
+            {selected && learn && owned(selected)
+              ? l("내 기억", "My knowledge")
+              : l("읽기 전용", "Read only")}
           </div>
           <button className="kb-exit" onClick={exit} aria-label={l("기억 닫기", "Close memory")}>
             <X />
           </button>
         </div>
         <div className="kb-reading" key={active}>
+          {learn && selected && <ReviewNote entry={selected} learn={learn} l={l} />}
           {starter ? (
             <StartGuide l={l} connect={connect} />
           ) : selected ? (

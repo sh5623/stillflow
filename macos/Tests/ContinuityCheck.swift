@@ -291,6 +291,100 @@ import UniformTypeIdentifiers
       }
     }
     check(try fm.contentsOfDirectory(atPath: path).isEmpty, "no project source writes")
+    do {
+      let memory = MemoryAccess(root: root.appendingPathComponent("Knowledge"))
+      try memory.prepare(en: true)
+      try memory.prepare(en: false)
+      let paths = try fm.contentsOfDirectory(atPath: memory.root.path)
+      check(
+        ["README.md", "areas", "loops", "lessons", "evals", "judgment", "inbox", "tools", "kit"]
+          .allSatisfy(paths.contains), "ready on first run without a selected folder")
+      var user = ProjectAgent(
+        root: path, name: "Local", icon: "sun", provider: "claude", purpose: "Review")
+      user.enabled = ["claude", "codex"]
+      let create: [String: Any] = [
+        "op": "capture", "title": "Review", "source": "Example task",
+        "text": "Verify the smallest window.",
+      ]
+      let pending = try memory.handle(create, en: true)["id"]!
+      let version = try memory.note(pending)["version"]!
+      do {
+        try memory.pin(id: pending, version: version, agent: &user)
+        fatalError("unreviewed note shared")
+      } catch { check(true, "candidate is never shared") }
+      let accepted = try memory.handle(
+        [
+          "op": "review", "id": pending, "action": "lessons", "version": version, "title": "Review",
+          "text": "Verify the smallest window.",
+        ], en: true)["id"]!
+      let original = try memory.note(accepted)["version"]!
+      try memory.pin(id: accepted, version: original, agent: &user)
+      check(memory.guidelines(user).count == 1, "local manager sees one reviewed note")
+      var book = ContinuityBook(profiles: [user])
+      check(
+        book.context(
+          provider: "codex", cwd: path + "-other", session: "try", source: "startup", memory: memory
+        ) == nil, "linked note isolated from other projects")
+      for target in ProjectAgent.targets {
+        let out = book.context(
+          provider: target, cwd: path, session: "view", source: "startup", memory: memory)
+        check(
+          out?.contains("Verify the smallest window.") == true,
+          "reviewed knowledge reaches " + target)
+      }
+      check(
+        book.profiles[0].pins![0].offered != nil && book.profiles[0].pins![0].used == nil,
+        "offered knowledge still needs user confirmation")
+      book.profiles[0].pins![0].paused = true
+      check(memory.guidelines(book.profiles[0]).isEmpty, "reported mismatch suspends reuse")
+      book.profiles[0] = user
+      _ = try memory.handle(
+        [
+          "op": "review", "id": accepted, "action": "lessons", "version": original,
+          "title": "Review", "text": "Changed rule",
+        ], en: false)
+      check(memory.guidelines(user).isEmpty, "changed content withheld from drafts")
+      check(
+        book.context(
+          provider: "claude", cwd: path, session: "after", source: "startup", memory: memory)
+          == nil, "changed content withheld from sessions")
+      do {
+        _ = try memory.handle(
+          [
+            "op": "review", "id": accepted, "action": "lessons", "version": original,
+            "title": "Review", "text": "Old",
+          ], en: true)
+        fatalError("stale editor")
+      } catch ContinuityError.stale { check(true, "reject stale editor") }
+      try memory.pin(id: accepted, version: memory.note(accepted)["version"]!, agent: &user)
+      check(memory.guidelines(user) == ["Changed rule"], "relink after verifying a change")
+      user.provider = "orca"
+      check(memory.guidelines(user).isEmpty, "existing external manager stays separate")
+      let outside = MemoryAccess(root: root.appendingPathComponent("Reference"))
+      try fm.createDirectory(at: outside.root, withIntermediateDirectories: false)
+      let existing = outside.root.appendingPathComponent("README.md")
+      try Data("untouched".utf8).write(to: existing)
+      var preferences = Preferences(
+        sources: Sources(orca: false, ledgers: false, folder: outside.root.path, profile: nil),
+        landing: "flow")
+      check(MemoryAccess.selected(preferences) == nil, "old source stays read only")
+      try outside.enableInPlace()
+      preferences.writeFolder = outside.root.path
+      check(
+        try MemoryAccess.selected(preferences)?.handle(create, en: true)["id"] != nil,
+        "explicit in-place opt-in")
+      check(
+        try String(contentsOf: existing, encoding: .utf8) == "untouched"
+          && !fm.fileExists(atPath: outside.root.appendingPathComponent("tools").path),
+        "original guide and tools unchanged")
+    }
+    var copies = ProjectAgent(
+      root: path, name: "Example", icon: "cat", provider: "claude", purpose: "Review")
+    try copies.save(kind: "handoff", text: "Saved", target: "codex", source: nil)
+    try copies.save(kind: "handoff", text: "New", target: "codex", source: nil, copyNow: true)
+    check(
+      copies.records.map(\.status) == ["copied", "queued"],
+      "copying another note preserves the queue")
     let state = home.appendingPathComponent("state/profile.json")
     try Data("{broken".utf8).write(to: state)
     let other = ProjectAgent(

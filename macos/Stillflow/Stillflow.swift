@@ -67,7 +67,24 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             NSApp.terminate(nil);return
         }
         syncMenu()
-        if let saved=Preferences.load(defaults) {
+        if var saved=Preferences.load(defaults) {
+            let memory=MemoryAccess.standard
+            if saved.sources.folder == nil {
+                do {
+                    try memory.prepare(en:language=="en")
+                    saved.sources.folder=memory.root.path
+                    defaults.set(try JSONEncoder().encode(saved),forKey:"dashboard")
+                } catch { /* Leave all existing feeds accessible. Sources offers retry. */ }
+            } else if let path=saved.sources.folder, !memory.matches(path),
+               URL(fileURLWithPath:path).resolvingSymlinksInPath().path==memory.root.path,
+               FileManager.default.fileExists(atPath:memory.root.path),
+               (try? memory.enableInPlace()) != nil {
+                // The owner moved this collection and kept an alias for other readers.
+                saved.sources.folder=memory.root.path
+                saved.sources.previousFolders=[path]
+                saved.writeFolder=nil
+                if let encoded=try? JSONEncoder().encode(saved) {defaults.set(encoded,forKey:"dashboard")}
+            }
             updateSources(saved.sources,live:LiveSources.load(defaults))
         }
         let config=WKWebViewConfiguration()
@@ -81,6 +98,16 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         window.center();window.setFrameAutosaveName("Stillflow")
         web.load(URLRequest(url:URL(string:"workbrain://app/#stillflow")!))
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+        // A cold WebKit process can finish loading an empty document. Retry once,
+        // and only if the application has never rendered any controls or content.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for:.seconds(8))
+            guard let self, let view=self.web, self.trusted(view.url),
+                  let empty=try? await view.evaluateJavaScript(
+                    "document.readyState === 'complete' && !document.querySelector('#root > *') && document.body.innerText.trim().length === 0"
+                  ) as? Bool, empty else {return}
+            view.reload()
+        }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{ true }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){webView.reload()}
@@ -121,7 +148,9 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         }
     }
     func sourceInfo()->[String:Any] {
-        let saved=Preferences.load(defaults)?.sources
+        let prefs=Preferences.load(defaults)
+        let saved=prefs?.sources
+        let builtin=MemoryAccess.standard.matches(saved?.folder) || prefs == nil
         // Web content sees session-local keys, never the profile directory names.
         let folders = Sources.profiles
         let profiles = folders.map { folder -> String in
@@ -133,7 +162,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         let selected = saved?.profile.flatMap { folders.contains($0) ? profileKeys[$0] : nil }
         let live=LiveSources.load(defaults)
         return ["claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
-                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":saved?.folder == nil ? "" : "connected"]
+                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "" : "connected"),"manage":MemoryAccess.selected(prefs) != nil || builtin]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
         let file=directory.appendingPathComponent("Library.json")
@@ -153,6 +182,13 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             return try await QuestionRoute.open(body,defaults:defaults,sessions:feed){
                 self.monitor===active && self.sessions===feed
             }
+        case "memory":
+            guard let memory=MemoryAccess.selected(Preferences.load(defaults)) else {throw ContinuityError.unavailable}
+            if body["op"] as? String=="folder" {
+                NSWorkspace.shared.activateFileViewerSelecting([memory.root])
+                return true
+            }
+            return try memory.handle(body,en:language=="en")
         case "sources":return sourceInfo()
         case "library":
             guard FileManager.default.fileExists(atPath:file.path) else{return NSNull()}
@@ -188,7 +224,10 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                   let orca=input["orca"] as? Bool,let ledgers=input["ledgers"] as? Bool,
                   let name=input["profile"] as? String else {throw URLError(.badURL)}
             let folder:String?
-            if key.isEmpty { folder=nil }
+            if key=="builtin" || key.isEmpty {
+                try MemoryAccess.standard.prepare(en:language=="en")
+                folder=MemoryAccess.standard.root.path
+            }
             else if key=="connected",let saved=Preferences.load(defaults)?.sources.folder { folder=saved }
             else if let choice=chosen,key==choice.token { folder=choice.path }
             else { throw URLError(.badURL) }
@@ -200,11 +239,26 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                 profile = folder
             }
             if profile==nil && (ledgers || (orca && !Sources.profiles.isEmpty)){throw URLError(.badURL)}
-            let sources=Sources(orca:orca,ledgers:ledgers,folder:folder,profile:profile)
+            var writable:String?
+            if let folder, !MemoryAccess.standard.matches(folder), input["manage"] as? Bool==true {
+                if Preferences.load(defaults)?.writeFolder != folder {
+                    guard window.attachedSheet==nil else {throw ContinuityError.busy}
+                    let confirm=NSAlert()
+                    confirm.messageText=text("이 폴더에 새 지식을 저장할까요?","Save new knowledge in this folder?")
+                    confirm.informativeText=text("분류 폴더와 편집 이력을 보관하는 숨김 폴더 .stillflow를 추가합니다. 기존 문서는 그대로 둡니다. 동기화나 자동화로 새 메모가 공유될 수 있습니다. 다른 도구가 inbox를 자동 처리하면 취소하세요.","Stillflow adds missing sections and .stillflow for history. Existing files stay in place. Notes may sync with others. Cancel if another tool automatically processes inbox.")+"\n\n"+folder
+                    confirm.addButton(withTitle:text("취소","Cancel"))
+                    confirm.addButton(withTitle:text("이 폴더 사용","Use this folder"))
+                    guard await confirm.beginSheetModal(for:window) == .alertSecondButtonReturn else {throw ContinuityError.unavailable}
+                }
+                try MemoryAccess(root:URL(fileURLWithPath:folder,isDirectory:true)).enableInPlace()
+                writable=folder
+            }
+            let previous=Preferences.load(defaults)?.sources
+            let sources=Sources(orca:orca,ledgers:ledgers,folder:folder,previousFolders:previous?.folder==folder ? previous?.previousFolders:nil,profile:profile)
             let live=LiveSources(claude:input["claude"] as? Bool ?? false, codex:input["codex"] as? Bool ?? false,
                                  orcaAgents:input["orcaAgents"] as? Bool ?? false)
             defaults.set(try JSONEncoder().encode(live),forKey:"liveSources")
-            defaults.set(try JSONEncoder().encode(Preferences(sources:sources,landing:"flow")),forKey:"dashboard")
+            defaults.set(try JSONEncoder().encode(Preferences(sources:sources,landing:"flow",writeFolder:writable)),forKey:"dashboard")
             chosen=nil;updateSources(sources,live:live)
             return sourceInfo()
         case "reveal":

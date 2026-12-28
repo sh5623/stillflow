@@ -239,6 +239,7 @@ pub(super) fn collect(d: &mut Snapshot, root: &Path, known: &Known) -> Pages {
 /// The documents in use that were collected, to tell which file a recorded destination means.
 /// Inbox candidates and templates are collected too, but a destination never resolves to them.
 pub(super) struct Pages {
+    previous: Vec<PathBuf>,
     roots: Vec<PathBuf>,
     paths: HashSet<String>,
     aliases: RefCell<HashMap<String, bool>>,
@@ -253,9 +254,20 @@ impl Pages {
         }
         Self {
             roots,
+            previous: vec![],
             paths,
             aliases: RefCell::default(),
         }
+    }
+    // Resolve historical references without reading from the retired location.
+    pub(super) fn after_move(mut self, previous: Option<Vec<PathBuf>>) -> Self {
+        self.previous = previous
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| path.is_absolute() && path.file_name().is_some())
+            .take(16)
+            .collect();
+        self
     }
     // The chosen folder by its own name, or by a link beside it that leads to it. Only the link
     // of that one name is looked at; the folder it sits in is never listed.
@@ -267,6 +279,13 @@ impl Pages {
             .roots
             .iter()
             .any(|r| r.file_name().is_some_and(|n| n == name))
+        {
+            return true;
+        }
+        if self
+            .previous
+            .iter()
+            .any(|path| path.file_name().is_some_and(|n| n == name))
         {
             return true;
         }
@@ -295,13 +314,17 @@ impl Pages {
             .and_then(|rest| Some(PathBuf::from(std::env::var_os("HOME")?).join(rest)));
         let path = home.as_deref().and_then(Path::to_str).unwrap_or(path);
         if path.starts_with('/') {
-            let inside = self.roots.iter().find_map(|root| {
-                Path::new(path)
-                    .strip_prefix(root)
-                    .ok()?
-                    .to_str()
-                    .and_then(held)
-            });
+            let inside = self
+                .roots
+                .iter()
+                .chain(self.previous.iter())
+                .find_map(|root| {
+                    Path::new(path)
+                        .strip_prefix(root)
+                        .ok()?
+                        .to_str()
+                        .and_then(held)
+                });
             // Otherwise another name for the chosen folder, in the folder that holds it.
             return inside.or_else(|| {
                 self.paths.iter().find_map(|page| {
@@ -655,5 +678,35 @@ mod tests {
         let (d, _) = gather(&t, &Known::default());
         assert!(entry(&d, "page:inbox/a.md").links.is_empty());
         assert!(entry(&d, "page:inbox/a.md").body.is_some());
+    }
+    #[test]
+    fn moves_keep_historical_destinations_without_importing_from_the_old_location() {
+        let prior = std::env::temp_dir().join("former-sample-folder");
+        let pages = Pages::new(
+            &std::env::temp_dir().join("new-folder"),
+            HashSet::from(["areas/sample.md".into()]),
+        )
+        .after_move(Some(vec![
+            prior.clone(),
+            std::env::temp_dir().join("alias-sample-folder"),
+        ]));
+        assert_eq!(
+            pages.resolve(None, prior.join("areas/sample.md").to_str().unwrap()),
+            Some("areas/sample.md".into())
+        );
+        assert_eq!(
+            pages.resolve(None, "former-sample-folder/areas/sample.md"),
+            Some("areas/sample.md".into())
+        );
+        assert!(
+            pages
+                .resolve(None, prior.join("areas/other.md").to_str().unwrap())
+                .is_none()
+        );
+        assert!(
+            pages
+                .resolve(None, "former-sample-folder/../areas/sample.md")
+                .is_none()
+        );
     }
 }

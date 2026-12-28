@@ -39,6 +39,14 @@ export type Profile = {
   template: string;
   enabled: Target[];
   records: Recall[];
+  pins?: {
+    id: string;
+    current: boolean;
+    text: string;
+    offered: boolean;
+    used: boolean;
+    paused: boolean;
+  }[];
 };
 export type Studio = {
   profiles: Profile[];
@@ -54,6 +62,7 @@ export type StartAgent = {
   source?: string;
   record?: string;
   trimmed?: boolean;
+  recipient?: Target | undefined;
   input?: string;
   project?: string;
 };
@@ -144,7 +153,17 @@ export function useStudio() {
   const mutating = useRef(0);
   const dispatch = useCallback(async (args: Command): Promise<Response> => {
     if (args.op === "state" && mutating.current > 0) return { ok: true };
-    const mutation = ["save", "record", "decide", "archive", "hook"].includes(args.op);
+    const mutation = [
+      "save",
+      "record",
+      "decide",
+      "archive",
+      "hook",
+      "pin",
+      "unpin",
+      "usedNote",
+      "pauseNote",
+    ].includes(args.op);
     if (mutation) mutating.current++;
     const turn = ++latest.current;
     try {
@@ -167,7 +186,8 @@ export function useStudio() {
     const refresh = () => {
       if (!document.hidden) void dispatch({ op: "state" });
     };
-    refresh();
+    // Initial launch may be occluded. Load the profile before waiting for a focus event.
+    void dispatch({ op: "state" });
     const timer = setInterval(refresh, 12000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
@@ -178,3 +198,15 @@ export function useStudio() {
   return { state, error, dispatch };
 }
 export type Hub = ReturnType<typeof useStudio>;
+
+// An active tool or an explicit assignee is evidence. A manager chosen to
+// draft the note is not evidence of which tool was doing the work.
+export function sourceRecipient(sources: string[], agents: string[]): Target | undefined {
+  const found = new Set<Target>();
+  for (const raw of [...sources, ...agents]) {
+    const name = raw.toLowerCase().trim();
+    if (name === "claude" || name === "claude code" || name === "claude-code") found.add("claude");
+    if (name === "codex") found.add("codex");
+  }
+  return found.size === 1 ? [...found][0] : undefined;
+}

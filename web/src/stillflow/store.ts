@@ -23,6 +23,7 @@ export type SourceSettings = {
   profile: string;
   ledgers: boolean;
   folder: string;
+  manage?: boolean;
   profiles: string[];
   configured: boolean;
   cli: boolean;

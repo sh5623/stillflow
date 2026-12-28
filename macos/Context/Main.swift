@@ -12,9 +12,14 @@ import Foundation
       let source = event["source"] as? String
     else { return }
     let store = ContinuityStore.standard
+    let selected = UserDefaults(suiteName: "local.workbrain.stillflow").flatMap {
+      MemoryAccess.selected(Preferences.load($0))
+    }
     guard FileManager.default.fileExists(atPath: store.file.path),
       let context = try? store.change({
-        $0.context(provider: CommandLine.arguments[1], cwd: cwd, session: id, source: source)
+        $0.context(
+          provider: CommandLine.arguments[1], cwd: cwd, session: id, source: source,
+          memory: selected)
       }),
       let bytes = try? JSONSerialization.data(withJSONObject: [
         "hookSpecificOutput": ["hookEventName": "SessionStart", "additionalContext": context]

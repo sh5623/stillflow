@@ -5,7 +5,16 @@ import Foundation
 // Neither this file nor a hook can edit the user's selected knowledge folder.
 enum ContinuityError: Error { case invalid, unavailable, busy, stale, limit, image }
 
+struct NoteReference: Codable, Sendable {
+  let id: String
+  let version: String
+  var offered: Double?
+  var used: Double?
+  var paused: Bool?
+}
+
 struct ProjectAgent: Codable, Sendable {
+  var pins: [NoteReference]?
   var id = UUID().uuidString
   var root: String
   var name: String
@@ -38,7 +47,9 @@ struct ProjectAgent: Codable, Sendable {
     external ? [] : records.filter { $0.status == "rule" }.map(\.text)
   }
 
-  mutating func save(kind: String, text: String, target: String?, source: String?) throws {
+  mutating func save(
+    kind: String, text: String, target: String?, source: String?, copyNow: Bool = false
+  ) throws {
     let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !content.isEmpty, records.count < 500 else { throw ContinuityError.limit }
     if kind == "candidate" {
@@ -60,13 +71,14 @@ struct ProjectAgent: Codable, Sendable {
       guard kind == "handoff", let target, Self.targets.contains(target),
         content.utf8.count <= 5400
       else { throw ContinuityError.invalid }
-      if records.contains(where: { $0.status == "queued" && $0.target == target }) {
+      if !copyNow && records.contains(where: { $0.status == "queued" && $0.target == target }) {
         throw ContinuityError.busy
       }
     }
     let record = ContinuityRecord(
       kind: kind, text: content, target: target,
-      origins: source.map { [$0] } ?? [], status: kind == "candidate" ? "candidate" : "queued")
+      origins: source.map { [$0] } ?? [],
+      status: kind == "candidate" ? "candidate" : (copyNow ? "copied" : "queued"))
     records.insert(record, at: 0)
   }
 
@@ -138,7 +150,9 @@ struct ContinuityBook: Codable, Sendable {
   }
 
   // An exact canonical folder, not a repository name or path prefix, defines the scope.
-  mutating func context(provider: String, cwd: String, session: String, source: String) -> String? {
+  mutating func context(
+    provider: String, cwd: String, session: String, source: String, memory: MemoryAccess? = nil
+  ) -> String? {
     guard ProjectAgent.targets.contains(provider), cwd.hasPrefix("/"), !session.isEmpty,
       session.utf8.count <= 160,
       session.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
@@ -161,6 +175,16 @@ struct ContinuityBook: Codable, Sendable {
         agent.records[j].sessions = [sessionKey]
         agent.records[j].status = "offered"
         lines.append("[one-time handoff] \(r.text)")
+      }
+    }
+    if let memory {
+      if !agent.external, var pins = agent.pins {
+        for j in pins.indices.prefix(3) {
+          guard let text = memory.resolved(pins[j]) else { continue }
+          lines.append("[reviewed note] " + text)
+          if pins[j].offered == nil { pins[j].offered = Date.now.timeIntervalSince1970 }
+        }
+        agent.pins = pins
       }
     }
     guard !lines.isEmpty else { return nil }

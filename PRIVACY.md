@@ -17,6 +17,16 @@ For issue reports, replace task names, usernames and folder paths with examples.
 
 직접 입력한 일, 메모, 답변과 화면 설정은 위의 Library.json에 별도 암호화 없이 저장됩니다. 출처 설정은 macOS 사용자 환경설정에 저장합니다. 개인 공간 숨기기는 표시 설정이며, 앱을 삭제해도 저장한 기록은 남습니다. 공개 이슈에는 예시 데이터만 사용해 주세요.
 
+## Knowledge storage
+
+The built-in collection is in `~/.stillflow/knowledge`. Notes are unencrypted Markdown. A linked folder stays read-only until you explicitly allow writing there. That choice creates missing working folders and a hidden `.stillflow` directory for origin fingerprints, backups of prior versions and archived candidates. Keep this directory with your documents. Files in a shared, synced or version-controlled location may be visible to others. Keep read-only access if another tool treats inbox files as instructions. Only documents created by Stillflow can be edited in the app.
+
+Project links store a revision fingerprint. Only the selected revision is supplied to the local project agent or enabled session hooks. Pausing or changing a note stops new delivery. Previously shared text may remain in the recipient’s history. A hook receipt does not prove the note was used.
+
+내장 지식은 `~/.stillflow/knowledge`에 암호화하지 않은 Markdown으로 저장됩니다. 기존 폴더는 읽기 전용으로 연결합니다. 쓰기를 허용하면 필요한 분류 폴더와 출처 지문·이전 버전·보관 후보를 위한 숨김 폴더 `.stillflow`를 만듭니다. 문서와 함께 보관하세요. 공유·동기화·버전 관리 폴더에서는 문서가 다른 사람에게 보일 수 있습니다. 다른 도구가 inbox를 명령으로 처리한다면 읽기 전용으로 두세요. 앱이 만든 문서만 편집할 수 있습니다.
+
+프로젝트에는 연결한 버전의 지문을 저장합니다. 그 버전만 로컬 agent 초안과 허용한 세션 시작 훅에 제공합니다. 문서를 변경하거나 일시 중지하면 새 전달은 멈추지만 이미 받은 대화에 내용이 남을 수 있습니다. 훅에 전달된 기록과 실제 사용 확인은 별개입니다.
+
 ## Memory and Questions
 
 When you enable these sources the app processes Markdown bodies, file names, wiki links, assignment reports, recorded interview fields and the project-to-area names in `tools/config.json` locally. It reads Markdown in the selected folder, directly in supported categories and recursively in `kit`. It skips hidden entries and symbolic links. In the current build a body over 1 MB or beyond the shared 10 MB budget can be omitted with a warning. Session previews can include sensitive text. Pending structured Codex questions and choices are held in memory until cleared or the session ends. The reader does not load embedded HTML, scripts or remote images. Stillflow does not copy these records into the manual task library. Do not share screenshots of real work.

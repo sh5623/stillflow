@@ -54,20 +54,28 @@ The default profile follows the selected bot’s name and uploaded image while c
 
 Slack displays the identity configured in Orca. Request a bot creation card from a saved local profile and review it in the connected home chat. If you have no bot yet, create your first one in Orca. Choose **Profile folder → avatar.png** in Orca and approve its Slack connection there. Select the new profile in Sources and switch to **Existing Orca bot**. Local name and picture changes do not automatically update Slack.
 
-### Use the next session
+## Build knowledge and use it again
 
-1. Open an active or completed work task and choose **Continue with another AI**. Select the recipient. **Review as written** keeps your text local. Requesting a draft sends the edited context to the chosen manager. Its role applies to drafting only.
-2. Review and queue a one-time handoff. Copy it instead if you prefer manual delivery.
+New installations start with a private Markdown collection at `~/.stillflow/knowledge`. Upgrading preserves a previously selected folder. Use **Source settings → Connect existing folder** to read a collection in place. Enable **Save new knowledge here too** only if the folder can accept new files. Switching collections leaves both sets of files where they are.
+
+1. Use **Memory → New note** or **Save what you learned** on a work task. **Questions** can suggest reviewing an answer or a recurring instruction you recorded on a completed task. Personal tasks and external chat transcripts are excluded.
+2. Edit, approve and classify a candidate or archive it. Revisit notes flagged during use and notes last verified at least 30 days ago.
+3. In an approved note select **Review and reuse** to link the reviewed revision to a local agent’s project. Link up to three short notes, excluding evaluations. Local drafts and enabled session hooks can use them. A changed or paused note must be linked again. An external bot keeps its own process.
+
+### Leave a note for a later session
+
+1. Answer pending questions at the source. For interrupted work, choose **Note what's left**. For other tasks, open **More actions → Note for a later session**. The source is read-only. Only text in the separate note field goes to the recipient.
+2. The original AI is preselected when unambiguous. With automatic delivery off, **Copy note** and paste it yourself. With delivery enabled, the next fresh session can receive your note once. Drafting with an AI is optional and shares the note with the selected manager.
 3. Add a suggestion to **Questions**. Edit, skip or approve it. Approved local guidelines appear in **Memory → Guidelines**. An existing bot keeps its original interview process.
 4. Under **agent → Rules & delivery**, enable only the tools you want. Review the settings change and the entry in `/hooks` in the relevant CLI. Where trust is required, the hook will not run until you approve it. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. An offer to the session hook does not prove that the model followed a guideline.
 
 ## Trace a decision
 
-**Live** shows collector status. **All sources** resets the source filter in this space. Use **Source settings → Choose a knowledge folder** and select a local folder. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
+**Live** shows collector status. **All sources** resets the source filter in this space. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
 
 A task can link to several assignments, interviews and draft notes. The links use recorded IDs and explicit file paths. Two tasks with similar titles stay separate. A link to a project guide means the guide is available. It does not prove that a session used it.
 
-**Questions** shows pending session prompts and approvals. When a connected profile maintains an interview queue, you can also see suggested choices, recorded answers and where decisions were applied. Open an available Orca question, Codex thread or Slack reference from the detail panel. If no direct route is available, copy the question and a draft to paste into the original conversation. Copying does not send a reply or change the status. Manual task replies stay on your Mac. Stillflow does not run interviews, merge private agent memories, or write back to your documents.
+**Questions** shows pending session prompts and approvals. When a connected profile maintains an interview queue, you can also see suggested choices, recorded answers and where decisions were applied. Open an available Orca question, Codex thread or Slack reference from the detail panel. If no direct route is available, copy the question and a draft to paste into the original conversation. Copying does not send a reply or change the status. Manual task replies stay on your Mac. Stillflow does not run interviews, merge private agent memories, or overwrite imported documents.
 
 ## Data and limits
 

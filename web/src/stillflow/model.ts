@@ -16,6 +16,7 @@ export type Task = {
   updated: number;
   note: string;
   answer: string;
+  reviewedLesson?: boolean;
 };
 export type Book = {
   version: 1;

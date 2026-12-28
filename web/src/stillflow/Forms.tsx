@@ -155,40 +155,90 @@ export function SourceForm({
           )}
         </>
       )}
-      <button
-        type="button"
-        className="sf-soft"
-        disabled={busy}
-        onClick={() =>
-          void run(async () => {
-            const folder = await request<string>("choose");
-            if (folder) set({ ...value, folder });
-          })
-        }
-      >
-        <FolderOpen size={17} />
-        {value.folder
-          ? l("지식 폴더 변경", "Change knowledge folder")
-          : l("지식 폴더 선택", "Choose a knowledge folder")}
-      </button>
-      {value.folder && (
-        <div className="sf-folder">
-          <span>
-            {value.folder === initial.folder
+      <section className="sf-memory-mode">
+        <strong>
+          {value.folder === "builtin"
+            ? l("이 Mac의 Stillflow 기억", "Built-in memory on this Mac")
+            : value.folder && value.folder === initial.folder
               ? l("지식 폴더 연결됨", "Knowledge folder connected")
-              : l("저장하면 연결됩니다", "Ready to connect")}
-          </span>
-          <button type="button" onClick={() => set({ ...value, folder: "" })}>
-            {l("연결 해제", "Disconnect")}
-          </button>
-        </div>
-      )}
-      <small>
-        {l(
-          "선택한 폴더의 문서 본문과 연결을 읽습니다. 원본은 수정하지 않아요.",
-          "Read documents and their links from this folder. Source files stay unchanged.",
+              : l("기존 지식 폴더", "Existing knowledge folder")}
+        </strong>
+        {value.folder === "builtin" ? (
+          <small>
+            {l(
+              "폴더 준비 없이 시작합니다. 업무에서 남긴 후보를 검토한 뒤 다음 일에 재사용하세요.",
+              "Start without a folder. Review what you learned, then reuse it on your next task.",
+            )}
+          </small>
+        ) : (
+          <>
+            <small>
+              {l(
+                "기존 파일은 이동하지 않습니다. 루트와 지원하는 분류 폴더의 Markdown을 읽습니다.",
+                "Documents stay in place. Reads Markdown at the top level and in supported sections.",
+              )}
+            </small>
+            <details>
+              <summary>{l("인식하는 폴더", "Supported folders")}</summary>
+              <small>areas · loops · lessons · judgment · inbox · evals · kit</small>
+            </details>
+            <label className="sf-switch">
+              <input
+                type="checkbox"
+                checked={!!value.manage}
+                disabled={busy}
+                onChange={(e) => set({ ...value, manage: e.target.checked })}
+              />
+              {l("새 지식도 이 폴더에 저장", "Save new knowledge here too")}
+            </label>
+            <small>
+              {value.manage
+                ? l(
+                    "필요한 분류와 .stillflow 폴더를 추가합니다. 다른 자동화가 inbox 파일을 실행하는 폴더라면 읽기 전용으로 두세요.",
+                    "Adds missing sections and .stillflow. Keep read-only access if another tool acts on files in inbox.",
+                  )
+                : l(
+                    "읽기 전용 · 기존 봇이나 다른 앱이 계속 관리합니다.",
+                    "Read only · your existing bot or editor keeps managing the files.",
+                  )}
+            </small>
+          </>
         )}
-      </small>
+        <div className="sf-actions">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                const folder = await request<string>("choose");
+                if (folder) set({ ...value, folder, manage: false });
+              })
+            }
+          >
+            <FolderOpen />
+            {value.folder === "builtin"
+              ? l("기존 폴더 연결", "Connect existing folder")
+              : l("다른 폴더 선택", "Choose another folder")}
+          </button>
+          {value.folder !== "builtin" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => set({ ...value, folder: "builtin", manage: true })}
+            >
+              {l("내장 기억 사용", "Use built-in memory")}
+            </button>
+          )}
+        </div>
+        {value.folder !== initial.folder && (
+          <small>
+            {l(
+              "저장하면 보이는 폴더가 바뀝니다. 원본 파일은 그대로 남습니다.",
+              "Saving switches the visible collection. Existing files stay where they are.",
+            )}
+          </small>
+        )}
+      </section>
       {error && (
         <p role="alert">
           {l(

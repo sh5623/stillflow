@@ -1,5 +1,12 @@
 # Releases
 
+## [0.5.0](https://github.com/sh5623/stillflow/releases/tag/v0.5.0)
+
+- Start a local Markdown collection automatically or connect an existing folder in place. Existing sources default to read-only.
+- Capture lessons from work, review candidates in Questions, approve a category and revisit older notes.
+- Link approved revisions to selected local projects. Pause knowledge that no longer applies and confirm actual use separately from hook delivery.
+- Keep question replies at the source. Prepare a separate next-session note with a read-only reference and the original AI preselected when identifiable.
+
 ## [0.4.1](https://github.com/sh5623/stillflow/releases/tag/v0.4.1)
 
 - Follow a linked Orca profile on this Mac and check Slack connection status without sending messages.

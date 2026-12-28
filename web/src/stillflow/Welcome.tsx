@@ -184,11 +184,11 @@ export function Ready({
             )}
       </p>
       <div className="ag-call">
-        <h3>{l("첫 업무를 이어가는 방법", "Your first handoff")}</h3>
+        <h3>{l("업무를 마친 뒤", "After your first task")}</h3>
         <p>
           {l(
-            "1. 보드에서 업무를 열고 ‘다른 AI로 이어가기’를 누릅니다.\n2. 전달할 내용과 AI를 확인하고 인계 메모를 검토합니다.\n3. 새 세션에 제공하거나 필요한 메모만 복사합니다.",
-            "1. Select a task and choose Continue with another AI.\n2. Review the recipient and the handoff note.\n3. Queue the note for a fresh session or copy it.",
+            "업무를 열고 더보기에서 다음 세션용 메모를 남기세요. 다음에도 쓸 교훈은 기억에 추가하고 확인할 질문에서 검토하세요.",
+            "Open More actions on a task to leave a note for a later session. Save a lesson in Memory and review it in Questions.",
           )}
         </p>
       </div>

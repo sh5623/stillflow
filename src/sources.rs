@@ -431,7 +431,8 @@ pub async fn snapshot(options: super::Sources) -> Snapshot {
     let mut pages = None;
     if let Some(root) = options.folder {
         if root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            pages = Some(knowledge::collect(&mut d, &root, &known))
+            pages =
+                Some(knowledge::collect(&mut d, &root, &known).after_move(options.previous_folders))
         } else {
             d.unavailable.push(knowledge::LABEL.into())
         }
@@ -571,6 +572,7 @@ mod tests {
             orca: false,
             ledgers: false,
             folder: None,
+            previous_folders: None,
             profile: None,
         })
         .await;

@@ -10,6 +10,8 @@ pub struct Sources {
     orca: bool,
     ledgers: bool,
     folder: Option<PathBuf>,
+    #[serde(rename = "previousFolders")]
+    previous_folders: Option<Vec<PathBuf>>,
     profile: Option<String>,
 }
 #[derive(Deserialize)]

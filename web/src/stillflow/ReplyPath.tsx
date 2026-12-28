@@ -9,7 +9,7 @@ export const canHandoff = (t: Item) =>
   t.space === "work" &&
   !t.live?.stale &&
   !["question", "memory"].includes(t.source) &&
-  (t.stage === "running" || t.stage === "done");
+  t.stage !== "reply";
 type Props = { item: Item; l: Localize; entry?: Entry | undefined };
 export function SlackLinks({ item, l }: Props) {
   return item.links.map((url, i) => (
