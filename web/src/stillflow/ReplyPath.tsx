@@ -62,6 +62,8 @@ export function replyBody(
   });
   return [...choices, text.trim()].filter(Boolean).join("\n");
 }
+type OpenIssue = "background" | "unconfirmed" | "multiple" | "stale";
+type OpenState = "ready" | "working" | "failed" | "opened" | OpenIssue;
 type Preview = { initial: string; token: string; title: string; text: string };
 type Result = {
   ok: boolean;
@@ -108,7 +110,8 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   const finished = ["accepted", "uncertain", "responded"].includes(sent);
   const locked = finished || sent === "sending" || sent === "checking" || !!review;
   const prompts = t.live?.questions ?? [];
-  const [state, set] = useState<"ready" | "working" | "failed">("ready");
+  const [state, set] = useState<OpenState>("ready");
+  const opening = useRef(false);
   const [draft, write] = useState(cached?.body ?? "");
   const answer = replyBody(prompts, picks, draft);
   function updateDraft(body: string, choices: Record<number, number>) {
@@ -270,36 +273,76 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   const hostName = hosts[host];
   const canOpen = !!target && (!terminal || !!hostName);
   const copyOnOpen = copy !== "ok" && canOpen && !direct && !approval && !!answer;
+  const orca = target?.kind === "thread" || target?.kind === "job" || target?.kind === "orca";
   const openTitle = terminal
     ? host === "claude"
       ? l("Claude 앱 열기", "Open Claude app")
       : l((hostName ?? "") + " 창 열기", "Open " + (hostName ?? ""))
     : target?.kind === "thread"
-      ? l("질문이 온 대화 열기", "Open original conversation")
+      ? l("Orca에서 원래 대화 열기", "Open original conversation in Orca")
       : target?.kind === "job"
         ? l("Orca에서 질문 열기", "Open question in Orca")
         : target?.kind === "codex"
           ? l("Codex에서 대화 열기", "Open thread in Codex")
           : l("Orca에서 세션 열기", "Open session in Orca");
   const open = async () => {
+    if (opening.current) return;
+    opening.current = true;
     set("working");
     try {
       if (copyOnOpen && !(await copyDraft())) {
         set("ready");
         return;
       }
-      const ok = await request<boolean>("openQuestion", {
+      const result = await request<boolean | OpenIssue>("openQuestion", {
         id: t.id,
         chat: target?.chat ?? "",
         project: t.live?.project ?? "",
         ...(target?.kind === "thread" ? { questionKey: t.live?.questionKey } : {}),
         ...(terminal || target?.kind === "codex" ? { ...sessionArgs, host } : {}),
       });
-      set(ok ? "ready" : "failed");
+      if (result === true) set(orca ? "opened" : "ready");
+      else if (
+        result === "background" ||
+        result === "multiple" ||
+        result === "unconfirmed" ||
+        result === "stale"
+      )
+        set(result);
+      else set("failed");
     } catch {
       set("failed");
+    } finally {
+      opening.current = false;
     }
   };
+  const navigation = {
+    ready: "",
+    working: "",
+    opened: l("Orca 창을 앞으로 가져왔습니다.", "Orca is now in front."),
+    background: l(
+      "Orca 창을 앞으로 가져오지 못했습니다. Dock에서 Orca 창을 펼쳐 주세요.",
+      "Could not bring Orca forward. Restore its window from the Dock.",
+    ),
+    multiple: l(
+      "Orca 창이 여러 개 열려 있습니다. 창 메뉴에서 질문이 있는 창을 확인하세요.",
+      "Multiple Orca windows are open. Check the Window menu for the one with your question.",
+    ),
+    unconfirmed: l(
+      "Orca에서 원래 대화를 확인하지 못했습니다. 답변하기 전에 대화 제목을 확인하세요.",
+      "Could not verify the original conversation in Orca. Check its title before replying.",
+    ),
+    stale: l(
+      "질문이나 연결 상태가 바뀌었습니다. 새로 고침 후 다시 확인하세요.",
+      "The question or connection changed. Refresh and check again.",
+    ),
+    failed: orca
+      ? l("Orca 연결을 확인한 뒤 다시 열어 주세요.", "Check the Orca connection and try again.")
+      : l(
+          "창을 열 수 없습니다. 세션과 macOS 자동화 권한을 확인하세요.",
+          "Could not open the window. Check the session and macOS Automation access.",
+        ),
+  }[state];
   async function copyDraft() {
     const text = review?.text ?? answer;
     if (!text || approval) return false;
@@ -590,39 +633,33 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             )}
           </small>
         )}
+        {canOpen && navigation && (
+          <small className="sf-navigation" role={state === "opened" ? "status" : "alert"}>
+            {navigation}
+          </small>
+        )}
         {canOpen && (
           <button
             type="button"
             className={direct ? "sf-soft" : "sf-solid"}
             disabled={state === "working"}
+            aria-busy={state === "working"}
             onClick={() => void open()}
           >
-            {copyOnOpen
-              ? l(
-                  "복사 후 " + openTitle,
-                  "Copy and " + openTitle.charAt(0).toLowerCase() + openTitle.slice(1),
-                )
-              : openTitle}
+            {state === "working"
+              ? orca
+                ? l("Orca로 이동 중…", "Opening Orca…")
+                : l("창 여는 중…", "Opening…")
+              : copyOnOpen
+                ? l(
+                    "복사 후 " + openTitle,
+                    "Copy and " + openTitle.charAt(0).toLowerCase() + openTitle.slice(1),
+                  )
+                : openTitle}
             <ArrowUpRight />
           </button>
         )}
         <SlackLinks item={t} l={l} />
-        {target?.kind === "thread" && state === "failed" && (
-          <small role="alert">
-            {l(
-              "대화가 바뀌었거나 더 이상 열 수 없습니다. 최신 메시지를 확인하세요.",
-              "The conversation changed or is unavailable. Check its latest message.",
-            )}
-          </small>
-        )}
-        {target?.kind !== "thread" && state === "failed" && (
-          <small role="alert">
-            {l(
-              "창을 열 수 없습니다. 세션과 macOS 자동화 권한을 확인하세요.",
-              "Could not open the window. Check the session and macOS Automation access.",
-            )}
-          </small>
-        )}
         {!target && !t.links.length && (
           <small>
             {l(

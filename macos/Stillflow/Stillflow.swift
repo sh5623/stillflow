@@ -253,9 +253,12 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         case "openQuestion":
             let feed=sessions
             let active=monitor
-            return try await QuestionRoute.open(body,defaults:defaults,sessions:feed){
-                self.monitor===active && self.sessions===feed
-            }
+            do {
+                return try await QuestionRoute.open(body,defaults:defaults,sessions:feed){
+                    self.monitor===active && self.sessions===feed
+                }
+            } catch let error as QuestionRoute.NavigationError {return error.rawValue}
+            catch ContinuityError.stale {return "stale"}
         case "memory":
             guard let memory=MemoryAccess.selected(Preferences.load(defaults)) else {throw ContinuityError.unavailable}
             if body["op"] as? String=="folder" {

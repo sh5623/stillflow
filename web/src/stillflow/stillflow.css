@@ -368,7 +368,8 @@
 }
 .sf-thread {
   position: relative;
-  height: clamp(38px, 5.7vh, 64px);
+  --thread-height: clamp(38px, 5.7vh, 64px);
+  height: var(--thread-height);
   display: flex;
   align-items: center;
   justify-self: end;
@@ -474,28 +475,28 @@
     display: none;
   }
 }
+/* Both strokes meet at the same flex edge. Cap the SVG by height too,
+   so its viewBox never gains horizontal padding in a short window. */
+.sf .sf-entry.reply .sf-thread {
+  min-width: min(96%, 140px);
+}
 .sf-thread.reply .sf-stream {
-  width: calc(100% - min(46%, 152px));
-  color: var(--stroke);
+  flex: 1;
+  min-width: 0;
 }
 .sf .sf-thread .sf-knot {
-  position: absolute;
-  width: min(47%, 156px);
-  right: 13px;
+  z-index: 1;
+  flex: none;
+  width: min(47%, 156px, calc(var(--thread-height) * 2.6));
+  margin-right: 12px;
   height: auto;
-  max-height: 100%;
   color: var(--berry);
   stroke-width: 11;
   overflow: visible;
 }
 .sf .sf-knot circle {
-  fill: var(--berry);
+  fill: currentColor;
   stroke: none;
-}
-.sf .sf-knot path.sf-gap {
-  stroke-width: 20;
-  stroke: var(--bg);
-  stroke-linecap: butt;
 }
 .sf-tip {
   position: absolute;
@@ -533,11 +534,7 @@
   border-bottom-style: solid;
 }
 .sf-entry.untie .sf-knot {
-  transform-origin: right center;
   animation: sf-release 0.8s both;
-}
-.sf-entry.untie .sf-stream {
-  animation: sf-stretch 0.8s both;
 }
 @keyframes sf-walk {
   56%,
@@ -547,13 +544,9 @@
 }
 @keyframes sf-release {
   to {
-    transform: scale(0);
+    width: 0;
+    margin-right: 0;
     opacity: 0;
-  }
-}
-@keyframes sf-stretch {
-  to {
-    width: 100%;
   }
 }
 .sf.still * {
@@ -1019,13 +1012,6 @@
   .sf .sf-logo {
     margin-right: 8px;
   }
-  .sf .sf-thread .sf-knot {
-    width: 45%;
-    right: 9px;
-  }
-  .sf-thread.reply .sf-stream {
-    width: 54%;
-  }
   .sf-meta {
     gap: 5px;
   }
@@ -1056,13 +1042,6 @@
   }
   .sf-layout {
     gap: 13px;
-  }
-  .sf .sf-thread .sf-knot {
-    width: 50%;
-    right: 10px;
-  }
-  .sf-thread.reply .sf-stream {
-    width: 44%;
   }
   .sf-panel {
     padding-left: 13px;
@@ -1164,9 +1143,6 @@
     flex-wrap: wrap;
     row-gap: 2px;
   }
-  .sf .sf-knot {
-    overflow: visible;
-  }
   .sf-bar .sf-tools button {
     min-width: 37px;
   }
@@ -1195,29 +1171,6 @@
 .sf .sf-tracks {
   scrollbar-gutter: auto;
 }
-.sf .sf-thread.reply .sf-knot {
-  right: 12px;
-}
-.sf .sf-thread.reply .sf-stream {
-  width: calc(100% - min(46%, 152px) - 7px);
-}
-.sf .sf-entry.reply .sf-thread {
-  min-width: min(96%, 140px);
-}
-.sf .sf-thread .sf-knot {
-  max-height: 100%;
-}
-@media (max-width: 1170px) {
-  .sf .sf-thread.reply .sf-stream {
-    width: calc(54% - 9px);
-  }
-}
-@media (max-width: 1000px) {
-  .sf .sf-thread.reply .sf-stream {
-    width: calc(50% - 9px);
-  }
-}
-
 .sf-pulse {
   margin: 0 var(--gutter) 12px;
   display: flex;

@@ -28,13 +28,125 @@ enum QuestionRoute {
     func key(_ number: Int) -> String {
       MemoryAccess.version([bot, id, String(number), event].joined(separator: "|"))
     }
-    var openArguments: [String] { ["bot", "chats", "open", id, "--bot", bot, "--focus"] }
   }
-  @MainActor static func jobDestination(_ defaults: UserDefaults, number: Int, expected: String)
-    async throws -> [String]
-  {
-    try await verifyJob(defaults, number: number, expected: expected).openArguments
+
+  enum NavigationError: String, Error { case unconfirmed, background, multiple }
+  @MainActor static func openChat(
+    _ id: String, bot: String, current: () -> Bool,
+    select: ([String]) async throws -> [String: Any],
+    activate: () async throws -> Void
+  ) async throws -> Bool {
+    guard UUID(uuidString: id) != nil, UUID(uuidString: bot) != nil, current() else {
+      throw ContinuityError.stale
+    }
+    let receipt = try await select(["bot", "chats", "open", id, "--bot", bot, "--focus"])
+    guard current() else { throw ContinuityError.stale }
+    guard receipt["focused"] as? Bool == true, receipt["chatId"] as? String == id,
+      receipt["sessionId"] as? String == id
+    else { throw NavigationError.unconfirmed }
+    try await activate()
+    return true
   }
+
+  // Include minimized windows, but ignore menu strips and overlays. No
+  // titles, image capture or Accessibility permission are required.
+  struct Windows {
+    let all: Set<CGWindowID>
+    let visible: Set<CGWindowID>
+
+    init(_ windows: [[String: Any]], pid: Int32) {
+      var all = Set<CGWindowID>()
+      var visible = Set<CGWindowID>()
+      for info in windows {
+        guard info[kCGWindowOwnerPID as String] as? Int32 == pid,
+          info[kCGWindowLayer as String] as? Int == 0,
+          (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+          let bounds = info[kCGWindowBounds as String] as? [String: Any],
+          (bounds["Height"] as? Double ?? 0) >= 120,
+          (bounds["Width"] as? Double ?? 0) >= 160,
+          let id = info[kCGWindowNumber as String] as? CGWindowID
+        else { continue }
+        all.insert(id)
+        if info[kCGWindowIsOnscreen as String] as? Bool == true { visible.insert(id) }
+      }
+      self.all = all
+      self.visible = visible
+    }
+
+    func status(since original: Windows) -> NavigationError? {
+      // Allow a reopen attempt even if several windows are minimized.
+      guard !visible.isEmpty else { return .background }
+      // A newly created window may have missed the original tab request.
+      guard !visible.isDisjoint(with: original.all) else { return .unconfirmed }
+      guard all.count == 1, original.all.count == 1 else { return .multiple }
+      return nil
+    }
+  }
+
+  // Snapshot the window IDs before asking Orca to select a tab. The CLI's
+  // focus flag alone cannot confirm that macOS showed that window.
+  @MainActor struct OrcaActivation {
+    let target: NSRunningApplication
+    let original: Windows
+    static func snapshot(_ app: NSRunningApplication) throws -> Windows {
+      guard
+        let windows = CGWindowListCopyWindowInfo(
+          [.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+      else { throw NavigationError.unconfirmed }
+      return Windows(windows, pid: app.processIdentifier)
+    }
+    init() throws {
+      let matches = NSRunningApplication.runningApplications(
+        withBundleIdentifier: "com.stablyai.orca"
+      )
+      .filter { !$0.isTerminated && $0.activationPolicy == .regular }
+      guard matches.count == 1, let app = matches.first else { throw NavigationError.background }
+      target = app
+      original = try Self.snapshot(app)
+    }
+
+    func status() throws -> NavigationError? {
+      let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+      // The user may have switched to another app while the CLI was busy.
+      guard
+        front == target.processIdentifier || front == NSRunningApplication.current.processIdentifier
+      else { throw NavigationError.background }
+      guard !target.isHidden, !target.isTerminated, front == target.processIdentifier
+      else { return .background }
+      let result = try Self.snapshot(target).status(since: original)
+      if result == .unconfirmed { throw NavigationError.unconfirmed }
+      return result
+    }
+    func focus() async throws {
+      guard let url = target.bundleURL else { throw NavigationError.background }
+      if try status() == nil { return }
+      if target.isHidden { _ = target.unhide() }
+      if NSApp.isActive { NSApp.yieldActivation(to: target) }
+      _ = target.activate(from: .current, options: [])
+      for _ in 0..<5 {
+        try await Task.sleep(for: .milliseconds(60))
+        if try status() == nil { return }
+      }
+      if try status() == .multiple { throw NavigationError.multiple }
+      guard !target.isTerminated else { throw NavigationError.background }
+      let configuration = NSWorkspace.OpenConfiguration()
+      configuration.activates = true
+      configuration.createsNewApplicationInstance = false
+      configuration.addsToRecentItems = false
+      configuration.promptsUserIfNeeded = false
+      guard
+        let opened = try? await NSWorkspace.shared.openApplication(
+          at: url, configuration: configuration),
+        opened.processIdentifier == target.processIdentifier
+      else { throw NavigationError.background }
+      for _ in 0..<12 {
+        if try status() == nil { return }
+        try await Task.sleep(for: .milliseconds(75))
+      }
+      if let error = try status() { throw error }
+    }
+  }
+
   @MainActor static func verifyJob(_ defaults: UserDefaults, number: Int, expected: String)
     async throws -> VerifiedJob
   {
@@ -217,10 +329,10 @@ enum QuestionRoute {
         defaults, chat: String(id.dropFirst(7)), stamp: stamp, current: current)
     }
     if id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), let expected = body["chat"] as? String {
-      let args = try await jobDestination(defaults, number: n, expected: expected)
-      guard current() else { throw ContinuityError.stale }
-      _ = try await OrcaLink.command(args)
-      return true
+      let job = try await verifyJob(defaults, number: n, expected: expected)
+      return try await openChat(
+        job.id, bot: job.bot, current: current, select: { try await OrcaLink.command($0) },
+        activate: OrcaActivation().focus)
     }
     guard let sessions, let project = body["project"] as? String else {
       throw ContinuityError.stale
@@ -259,7 +371,12 @@ enum QuestionRoute {
       let term = session["terminalHandle"] as? String, term.hasPrefix("term_"),
       UUID(uuidString: String(term.dropFirst(5))) != nil
     else { throw ContinuityError.stale }
+    let activation = try OrcaActivation()
     let response = try await OrcaLink.command(["terminal", "switch", "--terminal", term])
-    return (response["focus"] as? [String: Any])?["navigated"] as? Bool == true
+    guard current(), (response["focus"] as? [String: Any])?["navigated"] as? Bool == true else {
+      return false
+    }
+    try await activation.focus()
+    return true
   }
 }

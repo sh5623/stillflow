@@ -310,7 +310,59 @@ it("requires an explicit reply in the source for inferred conversation questions
       "openQuestion",
       expect.objectContaining({ id: question.id, questionKey: "generation" }),
     );
+    expect(node.querySelector('[role="status"]')?.textContent).toContain("Orca is now in front");
     expect(destination({ ...question, live: { ...question.live, stale: true } })).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("explains navigation failures, guards repeated clicks and supports retry without sending", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset();
+  const question = {
+    ...job,
+    id: "thread:" + "a".repeat(36),
+    live: { ...job.live!, questionKey: "generation" },
+  };
+  try {
+    await act(async () => root.render(<ReplyPath l={l} item={question} />));
+    const button = node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!;
+    expect(button.textContent).toContain("Open original conversation in Orca");
+    let finish!: (result: string) => void;
+    mocked.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await act(async () => {
+      button.click();
+      button.click();
+    });
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(mocked).toHaveBeenCalledTimes(1);
+    await act(async () => finish("background"));
+    expect(node.querySelector('[role="alert"]')?.textContent).toContain("Dock");
+    for (const [value, message] of [
+      ["multiple", "Multiple Orca windows"],
+      ["unconfirmed", "Could not verify"],
+      ["stale", "changed"],
+      [false, "Check the Orca connection"],
+    ] as const) {
+      mocked.mockResolvedValueOnce(value);
+      await act(async () => button.click());
+      expect(node.querySelector('[role="alert"]')?.textContent).toContain(message);
+      expect(button.disabled).toBe(false);
+    }
+    mocked.mockResolvedValueOnce(true);
+    await act(async () => button.click());
+    expect(node.querySelector('[role="alert"]')).toBeNull();
+    expect(node.querySelector('[role="status"]')?.textContent).toContain("Orca is now in front");
+    expect(mocked.mock.calls.every(([cmd]) => cmd === "openQuestion")).toBe(true);
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

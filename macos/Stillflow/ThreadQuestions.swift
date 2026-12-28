@@ -214,7 +214,8 @@ struct ThreadQuestions: Sendable {
       try await read(active, owner: bot.id)?.stamp == stamp,
       current(), eligible(sources, LiveSources.load(defaults))
     else { throw ContinuityError.stale }
-    _ = try await OrcaLink.command(["bot", "chats", "open", chat, "--bot", bot.id, "--focus"])
-    return true
+    return try await QuestionRoute.openChat(
+      chat, bot: bot.id, current: current, select: { try await OrcaLink.command($0) },
+      activate: QuestionRoute.OrcaActivation().focus)
   }
 }

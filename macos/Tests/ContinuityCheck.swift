@@ -42,6 +42,86 @@ import UniformTypeIdentifiers
     let link = OrcaLink(id: UUID().uuidString, slack: true, provider: "claude", paused: false)
     let homeID = UUID().uuidString
     do {
+      let receipt: [String: Any] = ["chatId": homeID, "sessionId": homeID, "focused": true]
+      var selections = 0
+      var activations = 0
+      func open(
+        _ result: [String: Any], valid: Bool = true, changed: Bool = false, hidden: Bool = false
+      ) async throws -> Bool {
+        var current = valid
+        return try await QuestionRoute.openChat(
+          homeID, bot: link.id, current: { current },
+          select: { args in
+            precondition(args == ["bot", "chats", "open", homeID, "--bot", link.id, "--focus"])
+            selections += 1
+            current = !changed
+            return result
+          },
+          activate: {
+            activations += 1
+            if hidden { throw QuestionRoute.NavigationError.background }
+          })
+      }
+      let opened = try await open(receipt)
+      check(opened && activations == 1 && selections == 1, "focus the verified conversation once")
+      for key in ["chatId", "sessionId", "focused"] {
+        var wrong = receipt
+        wrong[key] = key == "focused" ? nil : UUID().uuidString
+        do {
+          _ = try await open(wrong)
+          fatalError("Unexpected success")
+        } catch QuestionRoute.NavigationError.unconfirmed {
+          check(activations == 1, "unconfirmed " + key + " never activates another window")
+        }
+      }
+      for changed in [false, true] {
+        let before = selections
+        do {
+          _ = try await open(receipt, valid: changed, changed: changed)
+          fatalError("Unexpected success")
+        } catch ContinuityError.stale {
+          check(
+            selections == before + (changed ? 1 : 0) && activations == 1,
+            "respect source changes during navigation")
+        }
+      }
+      do {
+        _ = try await open(receipt, hidden: true)
+        fatalError("Unexpected success")
+      } catch QuestionRoute.NavigationError.background {
+        check(activations == 2, "a selected tab alone does not confirm activation")
+      }
+      func window(_ id: CGWindowID, _ visible: Bool, height: Double = 400, pid: Int32 = 11)
+        -> [String: Any]
+      {
+        [
+          kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+          kCGWindowLayer as String: 0,
+          kCGWindowBounds as String: ["Width": 600.0, "Height": height],
+          kCGWindowIsOnscreen as String: visible,
+        ]
+      }
+      func windows(_ entries: [String: Any]...) -> QuestionRoute.Windows {
+        QuestionRoute.Windows(entries, pid: 11)
+      }
+      let single = windows(window(1, true), window(2, false, height: 30), window(3, true, pid: 12))
+      let minimized = windows(window(1, false))
+      let both = windows(window(1, false), window(2, false))
+      check(single.status(since: single) == nil, "ignore menu strips and other applications")
+      check(minimized.status(since: single) == .background, "minimized Orca needs recovery")
+      check(single.status(since: minimized) == nil, "restoring the same window confirms activation")
+      check(both.status(since: both) == .background, "try recovery with all windows minimized")
+      check(
+        windows(window(1, true), window(2, false)).status(since: both) == .multiple,
+        "a different visible Orca window is ambiguous")
+      check(
+        single.status(since: windows()) == .unconfirmed,
+        "a fresh window cannot confirm an earlier tab request")
+      check(
+        single.status(since: windows(window(2, true))) == .unconfirmed, "reject replacement windows"
+      )
+    }
+    do {
       let actor = ["botId": link.id, "chatId": homeID]
       var item: [String: Any] = [
         "number": 4, "status": "needs_you", "owner": ["botId": link.id], "chat": ["id": homeID],

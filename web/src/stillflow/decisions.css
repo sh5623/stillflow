@@ -208,6 +208,17 @@
   border-radius: 0;
   gap: 10px;
 }
+.sf .sf-reply-path .sf-navigation {
+  color: var(--main);
+  line-height: 1.5;
+  font-weight: 600;
+}
+.sf .sf-reply-path .sf-navigation[role="alert"] {
+  color: var(--needs);
+  background: var(--pink);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
 .sf .sf-reply-path .sf-form {
   padding: 0;
 }

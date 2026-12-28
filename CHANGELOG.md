@@ -1,5 +1,10 @@
 # Releases
 
+## [0.6.2](https://github.com/sh5623/stillflow/releases/tag/v0.6.2)
+
+- Bring the original Orca conversation forward from a pending reply. Explain when the window is minimized, ambiguous or unavailable.
+- Keep each reply knot continuous as the window resizes and the task is resolved.
+
 ## [0.6.1](https://github.com/sh5623/stillflow/releases/tag/v0.6.1)
 
 - Opt into detecting explicit reply requests in the selected bot’s recent conversations, including messages longer than the conversation preview.

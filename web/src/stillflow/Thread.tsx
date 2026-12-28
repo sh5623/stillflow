@@ -3,9 +3,18 @@ import { memo, useId } from "react";
 
 import type { Stage } from "./model";
 
-// Coordinates are normalized to the width of the row. The endpoint stays on the time axis.
+// A single continuous stroke keeps the crossings intact at every row size.
 const knot =
   "M0 40 C57 40 76 61 126 61 C174 61 172 2 142 2 C115 2 109 78 82 78 C52 78 50 19 98 19 C148 19 167 40 224 40";
+// Ease each strand into the horizontal tangent at the start of the knot.
+function strand(i: number, reply: boolean) {
+  const wave = `M0 30 C70 ${30 + i * 18} 67 ${54 + i * 14} 143 ${26 + i * 8}`;
+  const end = reply
+    ? `S214 ${30 + i * 14} 250 ${30 + i * 3.5} Q262 30 280 30`
+    : `S210 ${30 + i * 18} 280 30`;
+  return `${wave} ${end}`;
+}
+
 export const Thread = memo(function Thread({
   stage,
   minutes,
@@ -42,19 +51,14 @@ export const Thread = memo(function Thread({
               </defs>
               <g stroke={`url(#${paint})`}>
                 {[-1, 0, 1].map((i) => (
-                  <path
-                    key={i}
-                    d={`M0 30 C70 ${30 + i * 18} 67 ${54 + i * 14} 143 ${26 + i * 8} S210 ${30 + i * 18} 280 30`}
-                  />
+                  <path key={i} d={strand(i, stage === "reply")} />
                 ))}
               </g>
             </svg>
           </span>
           {stage === "reply" && (
-            <svg viewBox="-4 -5 242 90" className="sf-knot">
+            <svg viewBox="0 -5 238 90" className="sf-knot">
               <path d={knot} />
-              <path className="sf-gap" d="M70 41C67 26 80 19 98 19 M151 49C161 43 166 34 165 25" />
-              <path d="M70 41C67 26 80 19 98 19 M151 49C161 43 166 34 165 25" />
               <circle cx="224" cy="40" r="10" />
             </svg>
           )}
