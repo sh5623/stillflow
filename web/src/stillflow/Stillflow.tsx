@@ -1,3 +1,4 @@
+import { InterviewRound, groupInterviews } from "./InterviewRound";
 import { NotificationSettings } from "./NotificationSettings";
 import { DecisionContext } from "./DecisionContext";
 import type { Drafts } from "./ReplyPath";
@@ -293,11 +294,23 @@ function Board({
   const records = useMemo(() => collect(query.data), [query.data]);
   const { rows, unavailable } = live.data ?? {};
   const all = useMemo(
-    () => [
-      ...book.tasks.map(localItem),
-      ...overlay(records, rows && unavailable ? { rows, unavailable } : undefined, live.isError),
-    ],
-    [book.tasks, records, rows, unavailable, live.isError],
+    () =>
+      groupInterviews(
+        groupReplies(
+          [
+            ...book.tasks.map(localItem),
+            ...overlay(
+              records,
+              rows && unavailable ? { rows, unavailable } : undefined,
+              live.isError,
+            ),
+          ],
+          index,
+        ),
+        index.byId,
+        en,
+      ),
+    [book.tasks, records, rows, unavailable, live.isError, index, en],
   );
   const [assigned, remember] = useState<Tones>(() => assignTones(new Map(), all));
   const tones = useMemo(() => assignTones(assigned, all), [assigned, all]);
@@ -361,6 +374,14 @@ function Board({
       : primary;
   const vary = singleFlow(rolling);
   const pulse = live.data;
+  const handled = [
+    ...(pulse?.handled ?? []),
+    ...(query.data?.entries ?? []).flatMap((e) =>
+      e.interview?.handled && e.interview.stamp
+        ? [{ id: e.id, title: e.title, stamp: e.interview.stamp, automatic: false }]
+        : [],
+    ),
+  ];
   const broken = live.isError || !!pulse?.unavailable.length;
   const sync = live.dataUpdatedAt || query.data?.checked;
   const stats = filtered.filter((t) => t.live && t.stage === "running").length;
@@ -408,7 +429,8 @@ function Board({
   const markReply = async (id: string, questionKey: string, handled: boolean) => {
     try {
       if (!(await request<boolean>("markQuestion", { id, questionKey, handled }))) throw Error();
-      await live.refetch();
+      if (id.startsWith("decision:")) await query.refetch();
+      else await live.refetch();
       hide();
       setPane("mine");
       message(
@@ -700,7 +722,16 @@ function Board({
           {assignees(t)}
           <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
         </div>
-        {entry?.kind === "decision" ? (
+        {t.interview ? (
+          <InterviewRound
+            key={JSON.stringify(t.interview.map((e) => [e.id, e.interview?.stamp]))}
+            members={t.interview}
+            l={l}
+            drafts={replies.current}
+            mark={markReply}
+            inspect={(e) => setReader({ id: e.id })}
+          />
+        ) : entry?.kind === "decision" ? (
           <Interview entry={entry} l={l} showGuidance={t.stage !== "reply"} />
         ) : !m && t.stage === "reply" ? (
           <DecisionContext
@@ -723,7 +754,7 @@ function Board({
             </p>
           ))
         )}
-        {!m && t.stage === "reply" && (
+        {!m && !t.interview && t.stage === "reply" && (
           <ReplyPath
             key={JSON.stringify([
               t.id,
@@ -1318,12 +1349,21 @@ function Board({
                         <i className={t.stage} />
                         <span>
                           <b>{t.title}</b>
+                          {t.interview && (
+                            <small>
+                              {t.interview
+                                .map((e) => e.interview?.number + ". " + e.title)
+                                .join(" · ")}
+                            </small>
+                          )}
                           <small>
                             {spaceName(t.space)} · {managerFor(t)?.name ?? t.agents[0] ?? origin(t)}
                             {pane === "mine" && t.live?.questions?.length
                               ? l(
                                   " · 질문 " + t.live.questions.length + "개",
-                                  " · " + t.live.questions.length + " questions",
+                                  " · " +
+                                    t.live.questions.length +
+                                    (t.live.questions.length === 1 ? " question" : " questions"),
                                 )
                               : pane === "mine"
                                 ? ""
@@ -1334,12 +1374,12 @@ function Board({
                     ))}
                   </div>
                 )}
-                {pane === "mine" && space !== "personal" && !!pulse?.handled?.length && (
+                {pane === "mine" && space !== "personal" && handled.length > 0 && (
                   <details className="sf-review-later">
                     <summary>
                       <ChevronRight />
                       <strong>{l("답변 처리한 질문", "Answered questions")}</strong>
-                      <b>{pulse.handled.length}</b>
+                      <b>{handled.length}</b>
                     </summary>
                     <small>
                       {l(
@@ -1348,7 +1388,7 @@ function Board({
                       )}
                     </small>
                     <div className="sf-recent-answers">
-                      {pulse.handled.map((q) => (
+                      {handled.map((q) => (
                         <div key={q.stamp}>
                           <div>
                             {q.title}

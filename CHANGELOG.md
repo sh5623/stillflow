@@ -1,5 +1,11 @@
 # Releases
 
+## [0.6.4](https://github.com/sh5623/stillflow/releases/tag/v0.6.4)
+
+- Detect explicit Korean choices and reply instructions without a question mark.
+- Group recorded interview deliveries, preserve question numbers on partial replies, and keep the original records separate.
+- Review a scoped request to the selected bot to recover an original Slack thread.
+
 ## [0.6.3](https://github.com/sh5623/stillflow/releases/tag/v0.6.3)
 
 - Open the Slack thread when a connected bot reports the exact question location. Review and remove optional tracking in the agent profile.

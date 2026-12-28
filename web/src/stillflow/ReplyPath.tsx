@@ -1,3 +1,4 @@
+import { FindOriginal } from "./OrcaStatus";
 import { ArrowUpRight, Copy, Send, Check } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { request } from "@/desktop/bridge";
@@ -380,6 +381,9 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   }
   return (
     <>
+      {!slack && target?.kind === "thread" && (
+        <FindOriginal id={t.id} stamp={t.live?.questionKey} l={l} />
+      )}
       {slack && (
         <section className="sf-slack-source">
           <button

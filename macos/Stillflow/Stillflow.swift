@@ -60,7 +60,8 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                 if hasHistory && (self.recordSample?.0.timeIntervalSinceNow ?? -99) < -14 {
                     let data=try? await history.snapshot()
                     guard !Task.isCancelled,self.sessions===feed else{return}
-                    self.recordSample=data.flatMap{try? JSONDecoder().decode(PendingWork.Source.self,from:$0)}.map{(Date(),$0)}
+                    let resolved=data.flatMap {try? InterviewBatches.decorate($0,sources:events,defaults:self.defaults,links:[:])}
+                    self.recordSample=resolved.flatMap{try? JSONDecoder().decode(PendingWork.Source.self,from:$0)}.map{(Date(),$0)}
                 }
                 let manual=try? Data(contentsOf:self.directory.appendingPathComponent("Library.json"))
                 let result=PendingWork(pulse:hasLive ? self.liveSample?.1:.empty,snapshot:hasHistory ? self.recordSample?.1:.empty,book:manual)
@@ -243,6 +244,11 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                 "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "" : "connected"),"manage":MemoryAccess.selected(prefs) != nil || builtin]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
+        if (command=="openQuestion" || command=="markQuestion"), (body["id"] as? String)?.hasPrefix("decision:")==true {
+            guard let active=monitor else{throw ContinuityError.stale}
+            do {return try await InterviewBatches.handle(command,body,monitor:active,defaults:defaults){self.monitor===active}}
+            catch ContinuityError.stale {return command=="openQuestion" ? ("stale" as Any) : (false as Any)}
+        }
         let file=directory.appendingPathComponent("Library.json")
         switch command {
         case "attention": return await attention.change(body)
@@ -270,6 +276,9 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             guard let feed=sessions else {throw ContinuityError.stale}
             let host=try await QuestionRoute.terminalWindow(body,sessions:feed){self.sessions===feed}
             return host.name
+        case "findSlackOriginal":
+            guard let source=monitor else{throw ContinuityError.stale}
+            return try await hub.findOriginal(body,monitor:source,en:language=="en"){self.monitor===source}
         case "openQuestion":
             let feed=sessions
             let active=monitor
@@ -378,7 +387,12 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             return try labels.display(Data(json.utf8))
         case "snapshot":
             guard let monitor else {throw URLError(.resourceUnavailable)}
-            let data=try await monitor.snapshot()
+            let raw=try await monitor.snapshot()
+            guard self.monitor===monitor else{throw URLError(.cancelled)}
+            let routes=await InterviewBatches.links(raw,sources:monitor.sources,defaults:defaults)
+            guard self.monitor===monitor else{throw URLError(.cancelled)}
+            await sessions?.registerInterviews(routes)
+            let data=try InterviewBatches.decorate(raw,sources:monitor.sources,defaults:defaults,links:routes)
             guard self.monitor===monitor else{throw URLError(.cancelled)}
             if let sample=try? JSONDecoder().decode(PendingWork.Source.self,from:data){recordSample=(Date(),sample)}
             return try labels.display(data)

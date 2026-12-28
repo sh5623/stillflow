@@ -54,6 +54,7 @@ fn full(v: &V) -> Option<String> {
 }
 pub(super) fn row(kind: Kind, id: String, title: &str, status: &str, at: Option<i64>) -> Entry {
     Entry {
+        interview: None,
         kind,
         id,
         title: text(title),
@@ -437,9 +438,70 @@ fn questions(d: &mut Snapshot, queue: &[V], known: &Known, pages: Option<&knowle
         d.entries.push(e);
     }
 }
+// The bot's explicit number -> decision-id map is the only grouping authority.
+// The timestamp guards against a later re-ask reusing an old delivery map.
+fn attach_interviews(entries: &mut [Entry], history: &[V]) {
+    let mut memberships: HashMap<&str, super::InterviewSlot> = HashMap::new();
+    let mut stamps = HashMap::new();
+    for batch in history {
+        if let Some(at) = time(&batch["postedAt"]) {
+            *stamps.entry(at).or_insert(0usize) += 1;
+        }
+    }
+    for batch in history {
+        let (Some(at), Some(map)) = (time(&batch["postedAt"]), batch["map"].as_object()) else {
+            continue;
+        };
+        if stamps[&at] != 1 || !(1..=50).contains(&map.len()) {
+            continue;
+        }
+        let mut unique = HashSet::new();
+        let mut rows = Vec::new();
+        for n in 1..=map.len() {
+            let Some(id) = map.get(&n.to_string()).and_then(V::as_str) else {
+                break;
+            };
+            if id.trim().is_empty() || id.len() > 160 || !unique.insert(id) {
+                break;
+            }
+            rows.push((id, n));
+        }
+        if rows.len() != map.len() {
+            continue;
+        }
+        for (id, number) in rows {
+            let slot = super::InterviewSlot {
+                batch: at,
+                number,
+                total: map.len(),
+            };
+            if memberships.get(id).is_none_or(|prior| prior.batch < at) {
+                memberships.insert(id, slot);
+            }
+        }
+    }
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry.kind == Kind::Decision)
+    {
+        let Some(id) = entry.id.strip_prefix("decision:") else {
+            continue;
+        };
+        if let Some(slot) = memberships.get(id)
+            && let Some(asked) = entry.at
+            && (matches!(entry.status.as_str(), "answered" | "applied")
+                || (matches!(entry.status.as_str(), "asked" | "blocking")
+                    && asked.abs_diff(slot.batch) <= 30 * 60 * 1000))
+        {
+            entry.interview = Some(slot.clone());
+        }
+    }
+}
+
 pub async fn snapshot(options: super::Sources) -> Snapshot {
     let mut d = Snapshot::default();
     let mut queue = None;
+    let mut deliveries = None;
     if options.orca || options.ledgers {
         if let Some((dir, bot)) = bot_profile(options.profile.as_deref()) {
             if options.orca {
@@ -458,6 +520,7 @@ pub async fn snapshot(options: super::Sources) -> Snapshot {
                 let state = dir.join("state");
                 if state.symlink_metadata().is_ok_and(|m| m.is_dir()) {
                     queue = Some(rows(&mut d, &state, "interview-queue.json", "items"));
+                    deliveries = read(&state.join("interview-dm.json"));
                 } else {
                     d.unavailable.push("실행 장부".into())
                 }
@@ -478,7 +541,10 @@ pub async fn snapshot(options: super::Sources) -> Snapshot {
         }
     }
     if let Some(queue) = queue {
-        questions(&mut d, &queue, &known, pages.as_ref())
+        questions(&mut d, &queue, &known, pages.as_ref());
+        if let Some(doc) = deliveries {
+            attach_interviews(&mut d.entries, array(&doc["history"]));
+        }
     }
     d.entries
         .sort_by(|a, b| b.at.cmp(&a.at).then(a.id.cmp(&b.id)));
@@ -587,6 +653,53 @@ mod tests {
         d.entries.iter().find(|e| e.id == id).unwrap().links.clone()
     }
 
+    #[test]
+    fn interview_delivery_preserves_order_and_partial_answers() {
+        let delivery = json!({"postedAt":1000,"map":{"1":"one","2":"two"}});
+        let rows = || {
+            vec![
+                row(
+                    Kind::Decision,
+                    "decision:two".into(),
+                    "Second",
+                    "asked",
+                    Some(1002),
+                ),
+                row(
+                    Kind::Decision,
+                    "decision:one".into(),
+                    "First",
+                    "answered",
+                    Some(2000),
+                ),
+                row(
+                    Kind::Decision,
+                    "decision:other".into(),
+                    "Unrelated",
+                    "asked",
+                    Some(1002),
+                ),
+            ]
+        };
+        let mut entries = rows();
+        attach_interviews(&mut entries, std::slice::from_ref(&delivery));
+        let slot = entries[0].interview.as_ref().unwrap();
+        assert_eq!((slot.number, slot.total), (2, 2));
+        assert_eq!(entries[1].interview.as_ref().unwrap().number, 1);
+        assert!(entries[2].interview.is_none());
+        for bad in [
+            json!({"postedAt":1000,"map":{"1":"two","2":"two"}}),
+            json!({"postedAt":1000,"map":{"2":"two"}}),
+            json!({"postedAt":9000000,"map":{"1":"two"}}),
+        ] {
+            let mut entries = rows();
+            attach_interviews(&mut entries, &[bad]);
+            assert!(entries[0].interview.is_none());
+        }
+        let mut entries = rows();
+        attach_interviews(&mut entries, &[delivery.clone(), delivery]);
+        assert!(entries.iter().all(|row| row.interview.is_none()));
+    }
     #[test]
     fn questions_only_export_slack_permalinks_without_query_parameters() {
         let mut board = Snapshot::default();

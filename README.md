@@ -68,9 +68,13 @@ Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/dow
 2. To include questions outside tracked work, also enable **Source settings → Detect requests in bot conversations**. This is a separate choice for the selected bot.
 3. Open a linked question in Slack. The bot can report a direct reply from the owner to that specific message. Stillflow then removes the question from **Your turn**. A new question in the same thread can appear again.
 
-A queued post or a scheduled summary may have no confirmed message location. A link in the body might just be a reference. In these cases, use the original Orca conversation. If you already answered, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. These marks last up to 24 hours and do not complete the underlying task.
+A queued post or a scheduled summary may have no confirmed message location. On supported questions, **Find Slack original** lets you review a request to your connected bot to check the original delivery in your private DM. The request uses your bot’s permissions and may use model credits. Your draft stays local. A link in the body might just be a reference. In these cases, use the original Orca conversation. If you already answered, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. These marks last up to 24 hours and do not complete the underlying task.
 
 **Remove question tracking** removes the local helper and the section it added to the bot’s instructions. The bot’s own Slack connection stays in place. A new local agent includes setup guidance and can use tracking once connected to a Slack-enabled Orca bot.
+
+### Numbered interviews
+
+When the selected bot supplies the original question numbers and IDs for a single delivery, **Your turn** counts it once. Open it to see each question, its context and any options. Write only the answers you’re ready to give. Copying preserves the original numbers, even when only question 2 remains. Each item keeps its own history in Memory. The bot’s interview queue determines which questions remain open.
 
 ### While you’re in another app
 

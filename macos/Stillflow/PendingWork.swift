@@ -4,6 +4,11 @@ import Foundation
 struct PendingWork {
   enum Feed: CaseIterable { case manual, claude, codex, orca, agent, interviews, threads }
   struct Item: Decodable, Sendable {
+    struct Interview: Decodable, Sendable {
+      let batch: Int
+      let handled: Bool?
+    }
+    let interview: Interview?
     let id: String
     let state: String?
     let status: String?
@@ -95,7 +100,9 @@ struct PendingWork {
       {
         continue
       }
-      groups[.interviews]?.pending[item.id] = "waiting"
+      if item.interview?.handled == true { continue }
+      let key = item.interview.map { "batch:" + String($0.batch) } ?? item.id
+      groups[.interviews]?.pending[key] = "waiting"
     }
     if let book {
       if let library = try? JSONDecoder().decode(Manual.self, from: book) {

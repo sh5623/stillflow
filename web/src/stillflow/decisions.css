@@ -499,3 +499,70 @@
 .sf .sf-recent-answers button {
   flex-shrink: 0;
 }
+.sf .sf-round,
+.sf .sf-round-question {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+.sf .sf-round small,
+.sf .sf-round details {
+  color: var(--quiet);
+  font-size: 0.93em;
+  line-height: 1.55;
+}
+.sf .sf-round-question {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  gap: 9px;
+}
+.sf .sf-round-question > strong {
+  color: var(--main);
+  line-height: 1.4;
+}
+.sf .sf-round-question p,
+.sf .sf-round-preview {
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sf .sf-round-question summary {
+  cursor: pointer;
+  padding: 5px 0;
+  font-weight: 580;
+}
+.sf .sf-round-question details p {
+  margin: 6px 0 8px;
+}
+.sf .sf-round .sf-options {
+  margin: 0;
+}
+.sf .sf-round textarea {
+  resize: vertical;
+  width: 100%;
+  font: inherit;
+  line-height: 1.5;
+  border-radius: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  background: var(--soft);
+}
+.sf .sf-round-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 7px;
+}
+.sf .sf-round-actions button {
+  padding: 6px 4px;
+  font-size: 0.91em;
+  color: var(--main);
+}
+.sf .sf-round-preview {
+  background: var(--bg);
+  border-radius: 9px;
+  padding: 14px;
+}

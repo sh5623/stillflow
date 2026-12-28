@@ -69,6 +69,48 @@ struct ThreadQuestions: Sendable {
     guard let link = options.threadChecks else { return false }
     return binding(sources) == link
   }
+  // The final call to action may be an imperative or a conditional. Its
+  // quoted text is evidence of a request, never a preselected answer.
+  private static func explicitDecision(_ line: String) -> Bool {
+    func has(_ text: String, _ pattern: String) -> Bool {
+      text.range(of: pattern, options: .regularExpression) != nil
+    }
+    let choice =
+      #"(?:[가-힣]지|여부|어느 쪽|중\s*하나(?:를|로|만)?|둘 중|시점|일정|거나)\s*(?:를|을|중에|먼저|직접|하나만|하나|로)?\s*(?:정해|골라|결정해|선택해)\s*주(?:세요|시면|실래요|시겠어요)"#
+    let quoted =
+      #"[«“‘"'「『][^«»“”‘’"'「」『』\n]{1,96}[»”’"'」』]\s*(?:이?라고|로|으로)\s*(?:답(?:장|변)?|회신|응답)(?:을|만)?\s*(?:해\s*주(?:세요|시면|시겠어요|실래요)|주세요|해줘|(?:하|하시)면\s*[^.!?？]{1,140}?(?:해요|합니다|게요|겠습니다|드려요|됩니다))(?=[\s.!?？(（,]|$)"#
+    let sentences = line.replacingOccurrences(
+      of: #"(?<=[.!?？])\s+"#, with: "\n", options: .regularExpression)
+    for piece in sentences.split(separator: "\n") {
+      let sentence = String(piece)
+      guard
+        !has(
+          sentence,
+          #"(?:예를 들|예시로|사용법|작성 예|답했다|답하셨|라고 합니다|경우의 예|가이드에|라고 적|라는 뜻|라는 예|라고 했|라고 말|라고 안내|라고 설명|문구를|문장을|(?:고객|수신자|담당자|상대방|사용자|팀원|참여자|회원)(?:이|가|께서)\s)"#
+        )
+      else { continue }
+      if let match = sentence.range(of: choice, options: .regularExpression) {
+        let clause = sentence[match]
+        // For a verb followed by 지, require a ㄴ or ㄹ final as in
+        // 인지, 할지, 맞는지. Avoid matching nouns such as 이미지.
+        if clause.dropFirst().first == "지", let scalar = clause.unicodeScalars.first,
+          ![4, 8].contains((Int(scalar.value) - 0xAC00) % 28)
+        {
+          continue
+        }
+        if has(String(sentence[..<match.lowerBound]), #"[«“‘"'「『][^»”’"'」』]*$"#) { continue }
+        return true
+      }
+      guard has(sentence, quoted) else { continue }
+      // A reminder deferred to a future condition is not due yet.
+      if has(sentence, #"(?:정해지면|결정되면|확정되면|준비되면|준비가 되면|필요해지면|나중에|때가 되면)\s*[,.，]?\s*[«“‘"'「『]"#) {
+        continue
+      }
+      return true
+    }
+    return false
+  }
+
   static func actionable(_ raw: String) -> (question: String, context: String)? {
     guard !raw.isEmpty, raw.utf8.count <= 64000 else { return nil }
     var quoted = false
@@ -107,17 +149,22 @@ struct ThreadQuestions: Sendable {
       }
       if has(line, #"^(?:<@[^>]+>|[^,]{1,25}님)[,，]"#) { continue }
       if has(line, #"^(?:예시|예문|예를 들|참고용|example|sample|e\.g\.)[\s:：]"#) { continue }
+      let explicit = explicitDecision(line)
+      if explicit && i > 0 && has(parts[i - 1], #"(?:예시|예문|문구|초안|작성 예)[：:]?\s*$"#) { continue }
       let direct = has(line, requestPattern)
       let question = has(line, decisionPattern)
-      if !direct && !question { continue }
-      if !question
+      if !direct && !question && !explicit { continue }
+      if !question && !explicit
         && !has(
           tail,
           #"[?？]|[«“‘'](?:예|아니|네|아니오)[»”’']|\b(?:yes|no)\b|(?:중|골라|하나를|번으로|또는|선택지)|reply stop to"#)
       {
         continue
       }
-      if i != end && !has(line, requestPattern) && !has(parts[end], requestPattern) { continue }
+      if i != end && !direct && !has(parts[end], requestPattern) {
+        guard explicit, parts[(i + 1)...].allSatisfy({ has($0, #"^(?:[-•*]|[0-9]+[.)])\s+"#) })
+        else { continue }
+      }
       position = i
       if direct && !has(line, #"[?？]"#) && i > 0 && has(parts[i - 1], #"[?？]"#) { position = i - 1 }
       break
@@ -126,7 +173,11 @@ struct ThreadQuestions: Sendable {
     let question = parts[index...].joined(separator: "\n")
     guard question.count <= 2400 else { return nil }
     let context = parts[..<index].joined(separator: "\n")
-    return (question, context.count > 1600 ? "…" + String(context.suffix(1600)) : context)
+    // Keep a long report's opening summary as well as the caveats next to the request.
+    let excerpt =
+      context.count > 1600
+      ? String(context.prefix(800)) + "\n…\n" + String(context.suffix(797)) : context
+    return (question, excerpt)
   }
   static func extract(chat: Chat, response: [String: Any], owner: String) -> Request? {
     guard response["orcaSessionId"] as? String == chat.id,

@@ -32,7 +32,15 @@ enum Kind {
     Inbox,
 }
 #[derive(Debug, Clone, Serialize)]
+struct InterviewSlot {
+    batch: i64,
+    number: usize,
+    total: usize,
+}
+#[derive(Debug, Clone, Serialize)]
 struct Entry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interview: Option<InterviewSlot>,
     id: String,
     kind: Kind,
     title: String,

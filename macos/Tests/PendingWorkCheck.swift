@@ -112,6 +112,17 @@ import Foundation
         ["id": "hint", "kind": "inbox", "status": "inbox"],
       ])
     check(sample(suppressed, 80) == (0, false), "learning never produces a reply alert")
+    let q1: [String: Any] = [
+      "id": "decision:one", "kind": "decision", "status": "asked",
+      "interview": ["batch": 11, "number": 1, "total": 2],
+    ]
+    var q2 = q1
+    q2["id"] = "decision:two"
+    q2["interview"] = ["batch": 11, "number": 2, "total": 2]
+    check(try sample(read([], [q1, q2]), 84) == (1, true), "one alert for a numbered interview")
+    check(try sample(read([], [q2]), 87) == (1, false), "a partial answer keeps the original count")
+    q2["interview"] = ["batch": 11, "number": 2, "total": 2, "handled": true] as [String: Any]
+    check(try sample(read([], [q2]), 90) == (0, false), "only the remaining question is marked")
     let detected = try read([["id": "thread:one", "state": "reply", "questionKey": "first"]])
     check(sample(detected, 100) == (1, true), "conversation request counts in the menu")
     check(sample(detected, 101) == (1, false), "same message does not alert twice")

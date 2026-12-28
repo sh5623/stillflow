@@ -1,3 +1,4 @@
+import type { Entry } from "@/lib/api/generated/Entry";
 import { needsOwner } from "@/features/flow/model";
 import type { LiveRow } from "@/lib/api/generated/LiveRow";
 import type { Snapshot } from "@/lib/api/generated/Snapshot";
@@ -48,6 +49,7 @@ export type Item = {
   details: string[];
   links: string[];
   task?: Task;
+  interview?: Entry[];
 };
 export const blank = (): Book => ({
   version: 1,

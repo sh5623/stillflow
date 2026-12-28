@@ -22,6 +22,11 @@ actor SessionFeed {
   private var state = Data("{}".utf8)
   private var inFlight: Task<(String, Data, ThreadQuestions), Error>?
   private var threads = ThreadQuestions()
+  private var interviews = [String: Int]()
+  func registerInterviews(_ values: [Int: InterviewBatches.Match]) {
+    for value in values.values { interviews[value.chat] = value.at }
+    interviews = interviews.filter { $0.value > SlackLedger.now - SlackLedger.lifetime }
+  }
   func markQuestion(id: String, stamp: String, handled: Bool) async throws {
     let json = try await read()
     let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
@@ -48,7 +53,9 @@ actor SessionFeed {
   func read() async throws -> String {
     if let inFlight { return try await inFlight.value.0 }
     let task = Task {
-      [state, sources, options, tool, threads] () throws -> (String, Data, ThreadQuestions)
+      [state, sources, options, tool, threads, interviews] () throws -> (
+        String, Data, ThreadQuestions
+      )
       in
       var selection: [String: Any] = [
         "claude": options.claude, "codex": options.codex, "orca": options.orcaAgents,
@@ -80,7 +87,9 @@ actor SessionFeed {
       }
       if var rows = pulse["rows"] as? [[String: Any]] {
         if !failed {
-          let requests = nextThreads.questions(excluding: registered, hidden: [])
+          let requests = nextThreads.questions(excluding: registered, hidden: []).filter {
+            interviews[$0.chat] != $0.at
+          }
           for question in requests {
             let id = "orca:" + question.chat
             if let existing = rows.first(where: { $0["id"] as? String == id }),

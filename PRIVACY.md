@@ -39,6 +39,10 @@ Receipts and local answer or undo marks expire after 24 hours. Expired data is p
 
 연결 기록과 수동 처리·되돌리기 표시는 24시간 뒤 만료되며 다음 확인 시 정리합니다. 수동 표시는 macOS 환경설정에 질문 지문과 시각만 저장합니다. 앱을 삭제하기 전에 연결된 프로필에서 질문 연결을 해제하면 로컬 도구와 연결 기록, 추가한 안내가 제거됩니다. 다른 봇 설정과 Slack 기록은 유지됩니다.
 
+When interview access is enabled, the optional <code>state/interview-dm.json</code> delivery map supplies question IDs and their original numbers. Grouping leaves the queue untouched. A link lookup is separate from automatic checks. If you approve **Find Slack original**, Stillflow asks the connected bot in its home chat to compare the specific delivery with its existing post in your private Slack DM. The bot receives a conversation identifier and time or an interview delivery time. It can use its existing permissions and provider quota. The lookup excludes your draft and does not request a Slack post.
+
+인터뷰 접근을 허용하면 선택한 봇의 선택적 발송 기록에서 원래 번호와 질문 식별자를 읽습니다. 인터뷰 원본은 바꾸지 않습니다. **Slack 원문 찾기**를 승인하면 해당 대화 식별자와 시각 또는 인터뷰 발송 시각을 봇의 홈 대화에 전달해 기존 개인 DM의 원문 대조를 요청합니다. 봇이 이미 가진 권한과 모델 사용량을 이용합니다. 답변 초안은 포함하지 않으며 Slack 게시를 요청하지 않습니다.
+
 ## Reply handling
 
 Stillflow displays question summaries, choices and available task details locally. An attached Markdown report is read on demand from the verified Orca item's managed attachment folder. Drafts are held in app memory. Confirming a reply sends the previewed text through the Orca CLI to the original thread. The bot may also mirror it to Slack. Your reply contains no internal tracking label. The bot may act on your reply and the thread may retain it. Stillflow keeps a receipt state under a digest to prevent duplicate sends. Copying a draft uses the system clipboard. Viewing external sessions does not save them into the Markdown collection.

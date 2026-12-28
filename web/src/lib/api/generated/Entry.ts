@@ -11,6 +11,14 @@ export type Entry = {
   context?: string;
   question?: string;
   replyEvent?: string;
+  interview?: {
+    batch: number;
+    number: number;
+    total: number;
+    stamp?: string;
+    handled?: boolean;
+    route?: string;
+  };
   answer?: string;
   recommended?: string;
   options?: string[];

@@ -40,6 +40,27 @@ import UniformTypeIdentifiers
       } catch ContinuityError.image { check(true, "reject invalid avatar") }
     }
     let link = OrcaLink(id: UUID().uuidString, slack: true, provider: "claude", paused: false)
+    do {
+      func member(_ n: Int, _ q: String) -> InterviewBatches.Member {
+        InterviewBatches.Member([
+          "id": "decision:" + String(n), "kind": "decision", "status": "asked",
+          "interview": ["batch": 10, "number": n, "total": 2], "question": q,
+        ])!
+      }
+      let members = [member(2, "Which day?"), member(1, "Which format?")]
+      let correct = "**1 - Print** Which format?\n**2 - Date** Which day?"
+      check(
+        InterviewBatches.matches(members, text: correct),
+        "match explicit ordinals and original questions")
+      check(
+        !InterviewBatches.matches(members, text: "1 - Which day?\n2 - Which format?"),
+        "reject swapped numbers")
+      check(
+        !InterviewBatches.matches(members, text: correct + "\n3 - Who?"),
+        "reject additional questions")
+      check(
+        !InterviewBatches.matches(members, text: "1 - Which format?"), "reject incomplete round")
+    }
     let homeID = UUID().uuidString
     do {
       let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -464,6 +485,49 @@ import UniformTypeIdentifiers
         "If there is no response, this expires. Reply stop to keep it.",
       ] {
         check(ThreadQuestions.actionable(sample) != nil, "direct decision request")
+      }
+      for prompt in [
+        "작업을 먼저 시작할지, 자료를 더 기다릴지 정해 주세요.",
+        "등록 여부를 결정해 주세요.", "둘 중 하나를 골라 주세요.",
+        "가이드에 맞춰 고쳤어요. 어느 쪽으로 할지 정해 주세요.",
+        "어느 쪽으로 할지 정해 주시면 준비할게요.",
+        "«행사 안내»라고 답해 주시면 전달할게요.",
+        "«사진 인쇄»라고 답하면 출력해 드릴게요.",
+        "출력 여부를 선택해 주세요.\n1. 출력\n2. 보류",
+        "확정하려면 «금요일 예약»이라고 답해 주세요.",
+        "👉 «초대장 인쇄»라고 답하면 인쇄를 시작해요(표지만이면 «표지 인쇄»).",
+        "“사진 교체”라고 답장하시면 변경할게요.",
+      ] {
+        let body =
+          "초대장 일정\n" + String(repeating: "초안 검토 중입니다. ", count: 180) + "\n마감 전 확인\n" + prompt
+        let result = ThreadQuestions.actionable(body)
+        check(
+          result?.question == prompt && result?.context.hasPrefix("초대장 일정") == true
+            && result?.context.hasSuffix("마감 전 확인") == true && (result?.context.count ?? 0) <= 1600,
+          "decision without punctuation keeps the report context")
+      }
+      for sample in [
+        "예시로 «예약»이라고 답하면 접수됩니다.",
+        "도움말에 «예약»이라고 답하면 접수됩니다라는 문구를 써요.",
+        "답변은 필요 없어요. «예약»이라고 답하면 접수됩니다.",
+        "이미 «예약»이라고 답했습니다.",
+        "«책자 인쇄»라고 답하면 어떤 일이 일어나나요?",
+        "문장 예시: 진행 여부를 정해 주세요.",
+        "홍보팀 담당자님, 제작 여부를 정해 주세요.",
+        "> 지금 준비할지 정해 주세요.",
+        "제작 여부를 정했습니다.",
+        "고객이 «예약»이라고 답하면 확정됩니다.",
+        "예시 문구\n여부를 결정해 주세요.",
+        "이미지 선택해 주세요.",
+        "화면에 «일정 정해 주세요»를 넣었습니다.",
+        "일정이 정해지면 «초대장 준비»라고 답해 주세요.",
+        "추가 자료가 준비되면 ‘다시 검토’라고 답하시면 됩니다.",
+        "보고서를 정리해 주세요.",
+        "이 항목은 «초안»이라고 표시됩니다.",
+      ] {
+        check(
+          ThreadQuestions.actionable(sample) == nil,
+          "ignore examples and completed or unrelated instructions")
       }
       for sample in [
         "보고서를 보냈습니다.", "어떻게 동작하나요?", "> 지금 적용할까요?", "예시: 지금 적용할까요?",

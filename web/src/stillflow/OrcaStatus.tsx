@@ -265,3 +265,64 @@ export function AgentMark({
     </span>
   );
 }
+
+export function FindOriginal({
+  l,
+  id,
+  stamp,
+}: {
+  l: Localize;
+  id: string;
+  stamp?: string | undefined;
+}) {
+  const { identity } = useOrca();
+  const [state, set] = useState<"idle" | "review" | "requested" | "failed">("idle");
+  if (
+    !stamp ||
+    identity.status !== "connected" ||
+    !identity.slack ||
+    !identity.slackTracking ||
+    !identity.threadChecks
+  )
+    return null;
+  const start = async () => {
+    if (state === "review" || state === "requested") return;
+    set("review");
+    try {
+      const result = await request<string>("findSlackOriginal", { id, questionKey: stamp });
+      set(result === "requested" ? "requested" : result === "cancelled" ? "idle" : "failed");
+    } catch {
+      set("failed");
+    }
+  };
+  return (
+    <div className="sf-slack-source">
+      {state !== "requested" && (
+        <button
+          type="button"
+          className="sf-soft"
+          onClick={() => void start()}
+          disabled={state === "review"}
+        >
+          {l("Slack 원문 찾기", "Find Slack original")}
+        </button>
+      )}
+      {state === "requested" && (
+        <small role="status">
+          {l(
+            "봇에 확인을 요청했습니다. 원문이 확인되면 이곳에서 스레드를 열 수 있어요.",
+            "Lookup requested. A matching thread will appear here once confirmed.",
+          )}
+        </small>
+      )}
+      {state === "failed" && (
+        <small role="alert">
+          {l(
+            "원문을 확인하지 못했습니다. 질문을 받은 대화를 직접 확인하세요.",
+            "Could not confirm the original. Check the conversation directly.",
+          )}
+        </small>
+      )}
+    </div>
+  );
+}
