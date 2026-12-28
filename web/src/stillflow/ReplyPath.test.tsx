@@ -287,3 +287,32 @@ it("sends only the version edited directly in the preview, after rechecking the 
     vi.unstubAllGlobals();
   }
 });
+
+it("requires an explicit reply in the source for inferred conversation questions", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset().mockResolvedValue(true);
+  const question = {
+    ...job,
+    id: "thread:" + "a".repeat(36),
+    live: { ...job.live!, questionKey: "generation" },
+  };
+  try {
+    await act(async () => root.render(<ReplyPath l={l} item={question} />));
+    expect(node.textContent).not.toContain("Send via Orca");
+    expect(mocked).not.toHaveBeenCalled();
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!.click(),
+    );
+    expect(mocked).toHaveBeenCalledTimes(1);
+    expect(mocked).toHaveBeenCalledWith(
+      "openQuestion",
+      expect.objectContaining({ id: question.id, questionKey: "generation" }),
+    );
+    expect(destination({ ...question, live: { ...question.live, stale: true } })).toBeUndefined();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

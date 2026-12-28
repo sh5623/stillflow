@@ -23,6 +23,12 @@ Stillflow checks enabled sources locally while running, including when its main 
 
 실행 중인 Stillflow는 창이 보이지 않을 때도 선택한 출처를 기기에서 확인합니다. 메뉴 막대와 Dock에서 대기 건수를 표시할 수 있습니다. 선택적으로 켜는 로컬 알림에는 질문과 식별자를 넣지 않습니다. 설정에서 창을 닫은 뒤의 확인을 끄거나 ⌘Q로 종료할 수 있습니다. 설치한 세션 시작 훅과 외부 봇의 실행 여부는 별도로 관리됩니다.
 
+## Optional conversation checks
+
+With explicit permission for a selected bot, Stillflow asks the local Orca CLI for the list of open conversations. The list includes titles and short previews. Stillflow examines only the latest assistant reply in recently active conversations, including shared threads. For longer replies the app reads the last entry to find a request beyond the preview. Matches and dismissal keys stay in memory. No transcript or draft is added to the knowledge folder or manual task library. Changing bots requires enabling this option again. Detection never sends a message.
+
+선택한 봇에 대해 직접 허용하면 로컬 Orca CLI에서 열린 대화 목록을 가져옵니다. 목록에는 제목과 짧은 미리보기가 포함됩니다. 공유 대화를 포함해 최근에 활동한 대화의 마지막 봇 답변만 판정하며, 긴 답변은 미리보기 뒤쪽의 질문을 찾기 위해 마지막 항목을 읽습니다. 감지된 요청과 숨김 표시는 메모리에서만 처리합니다. 지식 폴더나 수동 업무 파일에 대화나 초안을 저장하지 않습니다. 봇을 바꾸면 다시 켜야 합니다. 감지만으로 답변을 전송하지 않습니다.
+
 ## Reply handling
 
 Stillflow displays question summaries, choices and available task details locally. An attached Markdown report is read on demand from the verified Orca item's managed attachment folder. Drafts are held in app memory. Confirming a reply sends the previewed text through the Orca CLI to the original thread. The bot may also mirror it to Slack. Your reply contains no internal tracking label. The bot may act on your reply and the thread may retain it. Stillflow keeps a receipt state under a digest to prevent duplicate sends. Copying a draft uses the system clipboard. Viewing external sessions does not save them into the Markdown collection.

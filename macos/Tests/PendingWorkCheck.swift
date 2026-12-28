@@ -6,6 +6,18 @@ import Foundation
     print("OK · " + name)
   }
   static func main() throws {
+    check(
+      !ReminderState.viewed(active: false, key: false, visible: true, minimized: false),
+      "partially visible background window still alerts")
+    check(
+      !ReminderState.viewed(active: true, key: false, visible: true, minimized: false),
+      "non-key window still alerts")
+    check(
+      !ReminderState.viewed(active: true, key: true, visible: true, minimized: true),
+      "minimized window still alerts")
+    check(
+      ReminderState.viewed(active: true, key: true, visible: true, minimized: false),
+      "frontmost task window stays quiet")
     let start = Date()
     func read(
       _ rows: [[String: Any]], _ entries: [[String: Any]] = [], offline: [String] = [],
@@ -100,5 +112,11 @@ import Foundation
         ["id": "hint", "kind": "inbox", "status": "inbox"],
       ])
     check(sample(suppressed, 80) == (0, false), "learning never produces a reply alert")
+    let detected = try read([["id": "thread:one", "state": "reply", "questionKey": "first"]])
+    check(sample(detected, 100) == (1, true), "conversation request counts in the menu")
+    check(sample(detected, 101) == (1, false), "same message does not alert twice")
+    let nextRequest = try read([["id": "thread:one", "state": "reply", "questionKey": "second"]])
+    check(sample(nextRequest, 102) == (1, true), "new request in one conversation")
+    check(sample(empty, 103) == (0, false), "remove resolved conversation request")
   }
 }

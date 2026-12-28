@@ -1,5 +1,11 @@
 # Releases
 
+## [0.6.1](https://github.com/sh5623/stillflow/releases/tag/v0.6.1)
+
+- Opt into detecting explicit reply requests in the selected bot’s recent conversations, including messages longer than the conversation preview.
+- Review these requests in Your turn and answer in the verified original conversation.
+- Allow alerts while another app has focus, even if part of Stillflow remains visible. Check macOS delivery from notification settings.
+
 ## [0.6.0](https://github.com/sh5623/stillflow/releases/tag/v0.6.0)
 
 - See pending tasks from the menu bar and Dock. Opt into private macOS alerts for new requests. Quit with ⌘Q to stop background checks.

@@ -179,7 +179,7 @@ struct BotLabels: Sendable {
                 return Dictionary(uniqueKeysWithValues: object.map { ($0.key, mask($0.value, field: $0.key)) })
             }
             guard let string = value as? String,
-                  ["title", "project", "info", "request", "goal", "report", "agent", "agents", "unavailable", "body", "context", "appliedTo", "projects", "question", "answer", "recommended", "options"].contains(field)
+                  ["title", "threadContext", "project", "info", "request", "goal", "report", "agent", "agents", "unavailable", "body", "context", "appliedTo", "projects", "question", "answer", "recommended", "options"].contains(field)
             else { return value }
             return pattern.stringByReplacingMatches(
                 in: string, range: NSRange(string.startIndex..., in: string), withTemplate: "agent")

@@ -9,6 +9,9 @@ import UserNotifications
   private var count = 0
   private var permission: UNAuthorizationStatus = .notDetermined
   private var previousCount: Int?
+  private var banners = false
+  private var lastResult = ""
+  private let testID = "stillflow.reply-test"
   private let noticeID = "stillflow.your-turn"
   var openTurn: (() -> Void)?
   var openSettings: (() -> Void)?
@@ -26,14 +29,17 @@ import UserNotifications
     Task { await loadPermission() }
   }
   func loadPermission() async {
-    permission = await center.notificationSettings().authorizationStatus
+    let current = await center.notificationSettings()
+    permission = current.authorizationStatus
+    banners = current.alertSetting == .enabled && current.alertStyle != .none
     refreshMenu()
   }
   func settings() -> [String: Any] {
     let status =
       permission == .denied ? "denied" : permission == .notDetermined ? "unknown" : "allowed"
     return [
-      "permission": status, "notices": enabled && status == "allowed", "menu": menuVisible,
+      "banners": banners, "lastResult": lastResult, "permission": status,
+      "notices": enabled && status == "allowed", "menu": menuVisible,
       "dock": dock, "background": keepRunning, "bots": botNotices,
     ]
   }
@@ -46,6 +52,27 @@ import UserNotifications
       }
       defaults.set(value, forKey: "notifyReplies")
       if !value { clear() }
+    case "test":
+      await loadPermission()
+      if enabled && permission == .authorized {
+        let test = UNMutableNotificationContent()
+        test.title = l("Stillflow 알림 테스트", "Stillflow notification test")
+        test.body = l("새 답변 요청이 생기면 이곳에 건수만 표시됩니다.", "New requests show only a count here.")
+        test.sound = .default
+        do {
+          try await center.add(
+            UNNotificationRequest(identifier: testID, content: test, trigger: nil))
+          lastResult = "testSent"
+          try? await Task.sleep(for: .milliseconds(650))
+          if await center.deliveredNotifications().contains(where: {
+            $0.request.identifier == testID
+          }) {
+            lastResult = "testDelivered"
+          }
+        } catch { lastResult = "failed" }
+      } else {
+        lastResult = "disabled"
+      }
     case "permissions":
       if let url = URL(
         string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
@@ -131,7 +158,11 @@ import UserNotifications
       refreshMenu()
       if count == 0 { clear() }
     }
-    guard outcome.alert, !foreground, enabled, permission == .authorized else { return }
+    guard outcome.alert && !foreground else { return }
+    guard enabled && permission == .authorized else {
+      lastResult = "disabled"
+      return
+    }
     let body = UNMutableNotificationContent()
     body.title = l("내 차례", "Your turn")
     body.body = l(
@@ -141,7 +172,18 @@ import UserNotifications
         : String(count) + " tasks need a reply. Open Stillflow to review them.")
     body.sound = .default
     let notification = UNNotificationRequest(identifier: noticeID, content: body, trigger: nil)
-    center.add(notification) { _ in }
+    Task { @MainActor in
+      do {
+        try await center.add(notification)
+        lastResult = "sent"
+      } catch { lastResult = "failed" }
+    }
+  }
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .list, .sound])
   }
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

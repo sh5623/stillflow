@@ -19,6 +19,7 @@ export type SourceSettings = {
   claude: boolean;
   codex: boolean;
   orcaAgents: boolean;
+  threadChecks?: boolean;
   orca: boolean;
   profile: string;
   ledgers: boolean;

@@ -34,6 +34,7 @@ export type Item = {
   start: number | null;
   updated: number | null;
   live?: {
+    threadContext?: string | undefined;
     questionKey?: string | undefined;
     approval?: boolean;
     client?: LiveRow["client"];

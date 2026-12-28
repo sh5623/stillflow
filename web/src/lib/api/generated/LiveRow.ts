@@ -1,6 +1,7 @@
 export type LiveRow = {
   id: string;
   questionKey?: string;
+  threadContext?: string;
   approval?: boolean;
   client?: "terminal" | "codex-app" | "claude-app";
   title: string;

@@ -716,6 +716,23 @@ function Board({
             l={l}
           />
         )}
+        {t.id.startsWith("thread:") && t.live?.questionKey && (
+          <button
+            type="button"
+            className="sf-ignore-thread"
+            onClick={async () => {
+              try {
+                await request("hideQuestion", { questionKey: t.live?.questionKey });
+                await live.refetch();
+                hide();
+              } catch {
+                message(l("새로 고친 뒤 다시 시도하세요.", "Refresh and try again."));
+              }
+            }}
+          >
+            {l("이번 요청 숨기기", "Hide this request")}
+          </button>
+        )}
         <div className="sf-time">
           {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
         </div>
@@ -1231,6 +1248,7 @@ function Board({
                 l={l}
                 onApply={async (values) => {
                   await configure(values);
+                  replies.current.clear();
                   await hub.dispatch({ op: "state" });
                   filterBy("");
                   show("activity");

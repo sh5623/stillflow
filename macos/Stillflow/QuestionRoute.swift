@@ -212,6 +212,10 @@ enum QuestionRoute {
     _ body: [String: Any], defaults: UserDefaults, sessions: SessionFeed?, current: () -> Bool
   ) async throws -> Bool {
     guard let id = body["id"] as? String else { throw ContinuityError.invalid }
+    if id.hasPrefix("thread:"), let stamp = body["questionKey"] as? String {
+      return try await ThreadQuestions.open(
+        defaults, chat: String(id.dropFirst(7)), stamp: stamp, current: current)
+    }
     if id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), let expected = body["chat"] as? String {
       let args = try await jobDestination(defaults, number: n, expected: expected)
       guard current() else { throw ContinuityError.stale }

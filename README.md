@@ -42,7 +42,7 @@ The beta is locally signed and has no Apple notarization. macOS may block a down
 
 Click the menu bar icon to open **Your turn**. The menu bar and Dock count waiting tasks across visible spaces. Closing the window keeps the app running by default. Reopen from the Dock or menu bar. **⌘Q** stops monitoring and local notifications. Connected bots keep running independently. Installed session hooks can still deliver previously approved context.
 
-Turn on **Settings → Reply notifications** and allow notifications in macOS. Alerts show counts only and appear for new waits while the window is hidden or minimized. Startup and previously seen requests are quiet. Short terminal waits get a grace period. Turn off bot alerts separately if another service already notifies you. Menu bar, Dock and background checks can be adjusted here. Control-click the menu bar icon for settings or Quit.
+Turn on **Settings → Reply notifications** and allow notifications in macOS. Alerts show counts only and appear for new waits when Stillflow is in the background or minimized. Use **Test notification** to check Notification Center delivery. Startup and previously seen requests are quiet. Short terminal waits get a grace period. Turn off bot alerts separately if another service already notifies you. Menu bar, Dock and background checks can be adjusted here. Control-click the menu bar icon for settings or Quit.
 
 ## Set up an agent
 
@@ -84,6 +84,12 @@ A task can link to several assignments, interviews and draft notes. The links us
 **Your turn** counts tasks awaiting a reply in the current space across all sources. Opening it clears the source filter. Several questions in one task count once. **Review later** holds knowledge suggestions separately, hidden in Personal. Previous interviews are in **Memory → Decisions**.
 
 Review the summary, criteria, original question and available Markdown report. A pending question stays open until the source updates. Replies to manual tasks stay on this Mac.
+
+### Questions outside tracked work
+
+**Source settings → Detect requests in bot conversations** is off by default. For the selected bot, Stillflow checks the most recent reply in conversations active within 24 hours for explicit requests. A pending task in the same conversation takes precedence. Copy your answer and respond in the original thread. **Hide this request** applies for this app session.
+
+Later messages or ambiguous phrasing can hide a request. For important decisions, ask the bot to register the question as a task waiting for your reply in its original thread.
 
 ### Where replies go
 

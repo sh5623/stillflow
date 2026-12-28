@@ -116,7 +116,13 @@ export function SourceForm({
                   (key === "orca" && value.profiles.length === 0 && !value.orca) ||
                   ((key === "orca" || key === "orcaAgents") && !value.cli && !value[key])
                 }
-                onChange={(e) => set({ ...value, [key]: e.target.checked })}
+                onChange={(e) =>
+                  set({
+                    ...value,
+                    [key]: e.target.checked,
+                    ...(key === "orca" && !e.target.checked ? { threadChecks: false } : {}),
+                  })
+                }
               />
               <span>
                 <b>{name}</b>
@@ -158,12 +164,31 @@ export function SourceForm({
             />
             {l("인터뷰 질문과 답변", "Interview questions and answers")}
           </label>
+          {value.orca && value.profile && (
+            <>
+              <label className="sf-switch">
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={!!value.threadChecks}
+                  onChange={(e) => set({ ...value, threadChecks: e.target.checked })}
+                />
+                {l("일반 대화에서 답변 요청 찾기", "Detect requests in bot conversations")}
+              </label>
+              <small>
+                {l(
+                  "선택한 봇의 최근 24시간 대화에서 마지막 답변만 확인합니다. 명시적인 요청은 내 차례에 표시하고, 지식에는 저장하지 않습니다. 다른 사람이 참여한 대화가 포함될 수 있습니다.",
+                  "Checks only the latest reply in recent conversations of the selected bot (24 hours). Requests appear in Your turn without being saved to Memory. Shared threads may be included.",
+                )}
+              </small>
+            </>
+          )}
           {(value.orca || value.ledgers) && (
             <label>
               {l("agent 프로필", "agent profile")}
               <Picker
                 value={value.profile}
-                onChange={(e) => set({ ...value, profile: e.target.value })}
+                onChange={(e) => set({ ...value, profile: e.target.value, threadChecks: false })}
               >
                 <option value="">{l("선택하세요", "Choose a profile")}</option>
                 {value.profiles.map((key, index) => (

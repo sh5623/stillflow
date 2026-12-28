@@ -28,6 +28,12 @@ export function SlackLinks({ item, l }: Props) {
 }
 export function destination(t: Item, e?: Entry) {
   if (t.task || t.stage !== "reply" || t.live?.stale) return;
+  if (
+    /^thread:[\da-f-]{36}$/i.test(t.id) &&
+    t.live?.sources.includes("agent") &&
+    t.live.questionKey
+  )
+    return { kind: "thread" };
   if (e?.kind === "job" && e.status === "needs_you" && t.id === e.id) {
     const chats = e.links.filter((x) => x.startsWith("chat:"));
     if (chats.length === 1) return { kind: "job", chat: chats[0]!.slice(5) };
@@ -268,11 +274,13 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
     ? host === "claude"
       ? l("Claude 앱 열기", "Open Claude app")
       : l((hostName ?? "") + " 창 열기", "Open " + (hostName ?? ""))
-    : target?.kind === "job"
-      ? l("Orca에서 질문 열기", "Open question in Orca")
-      : target?.kind === "codex"
-        ? l("Codex에서 대화 열기", "Open thread in Codex")
-        : l("Orca에서 세션 열기", "Open session in Orca");
+    : target?.kind === "thread"
+      ? l("질문이 온 대화 열기", "Open original conversation")
+      : target?.kind === "job"
+        ? l("Orca에서 질문 열기", "Open question in Orca")
+        : target?.kind === "codex"
+          ? l("Codex에서 대화 열기", "Open thread in Codex")
+          : l("Orca에서 세션 열기", "Open session in Orca");
   const open = async () => {
     set("working");
     try {
@@ -284,6 +292,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         id: t.id,
         chat: target?.chat ?? "",
         project: t.live?.project ?? "",
+        ...(target?.kind === "thread" ? { questionKey: t.live?.questionKey } : {}),
         ...(terminal || target?.kind === "codex" ? { ...sessionArgs, host } : {}),
       });
       set(ok ? "ready" : "failed");
@@ -462,20 +471,27 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         ) : (
           <>
             <strong>
-              {direct
-                ? l("내 답변", "Your reply")
-                : l("원래 대화에서 답하기", "Reply in the original conversation")}
+              {target?.kind === "thread"
+                ? l("대화에서 직접 답하기", "Reply in the conversation")
+                : direct
+                  ? l("내 답변", "Your reply")
+                  : l("원래 대화에서 답하기", "Reply in the original conversation")}
             </strong>
             <small>
-              {direct
+              {target?.kind === "thread"
                 ? l(
-                    "선택한 문구와 직접 쓴 내용만 보냅니다. 전송 전에 확인할 수 있습니다.",
-                    "Review the selected answers and your text before sending.",
+                    "정식 업무에 등록되지 않은 요청입니다. 원래 대화에서 맥락을 확인하고 직접 답해 주세요.",
+                    "This request was detected in a message. Check the original conversation before replying.",
                   )
-                : l(
-                    "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
-                    "Paste the reply or select an option in the original window. No keys are sent.",
-                  )}
+                : direct
+                  ? l(
+                      "선택한 문구와 직접 쓴 내용만 보냅니다. 전송 전에 확인할 수 있습니다.",
+                      "Review the selected answers and your text before sending.",
+                    )
+                  : l(
+                      "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
+                      "Paste the reply or select an option in the original window. No keys are sent.",
+                    )}
             </small>
             <div className="sf-form">
               <textarea
@@ -591,7 +607,15 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
           </button>
         )}
         <SlackLinks item={t} l={l} />
-        {state === "failed" && (
+        {target?.kind === "thread" && state === "failed" && (
+          <small role="alert">
+            {l(
+              "대화가 바뀌었거나 더 이상 열 수 없습니다. 최신 메시지를 확인하세요.",
+              "The conversation changed or is unavailable. Check its latest message.",
+            )}
+          </small>
+        )}
+        {target?.kind !== "thread" && state === "failed" && (
           <small role="alert">
             {l(
               "창을 열 수 없습니다. 세션과 macOS 자동화 권한을 확인하세요.",

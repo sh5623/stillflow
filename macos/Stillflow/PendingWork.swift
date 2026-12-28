@@ -2,7 +2,7 @@ import Foundation
 
 // Decode only identity and state. No titles, prompts or answers are retained.
 struct PendingWork {
-  enum Feed: CaseIterable { case manual, claude, codex, orca, agent, interviews }
+  enum Feed: CaseIterable { case manual, claude, codex, orca, agent, interviews, threads }
   struct Item: Decodable, Sendable {
     let id: String
     let state: String?
@@ -11,6 +11,7 @@ struct PendingWork {
     let links: [String]?
     let replyEvent: String?
     let promptIDs: [String]?
+    let questionKey: String?
     let space: String?
     let stage: String?
   }
@@ -41,6 +42,9 @@ struct PendingWork {
         pulse != nil && pulse?.unavailable.contains(label) == false
         && (pulse?.limited != true || (feed != .agent && feed != .orca))
     }
+    let threadsReady =
+      groups[.agent]?.reliable == true && pulse?.unavailable.contains("threads") == false
+    groups[.threads]?.reliable = threadsReady
     groups[.interviews]?.reliable =
       snapshot != nil
       && !(snapshot?.unavailable.contains(where: { $0.contains("interview") || $0 == "실행 장부" })
@@ -56,6 +60,10 @@ struct PendingWork {
     }
     for item in pulse?.rows ?? [] {
       let feed: Feed
+      if item.id.hasPrefix("thread:"), item.state == "reply", let stamp = item.questionKey {
+        groups[.threads]?.pending[item.id] = stamp
+        continue
+      }
       if item.id.hasPrefix("codex:") {
         feed = .codex
       } else if item.id.hasPrefix("claude:") {
@@ -103,6 +111,10 @@ struct PendingWork {
 }
 
 struct ReminderState {
+  // A partially visible window or a second monitor does not mean the user is looking at it.
+  static func viewed(active: Bool, key: Bool, visible: Bool, minimized: Bool) -> Bool {
+    active && key && visible && !minimized
+  }
   private var ledgers = [PendingWork.Feed: AttentionLedger]()
   private var counts = [PendingWork.Feed: Int]()
   // A confirmed return to working re-arms even a short-lived, unnumbered
@@ -139,7 +151,9 @@ struct ReminderState {
     for (source, group) in work.groups {
       var ledger =
         ledgers[source] ?? AttentionLedger(grace: (source == .claude || source == .orca) ? 15 : 0)
-      let silent = visible || (!botNotices && (source == .agent || source == .interviews))
+      let silent =
+        visible
+        || (!botNotices && (source == .agent || source == .interviews || source == .threads))
       let changed = ledger.apply(
         generations(group, now: now), now: now, reliable: group.reliable, foreground: silent)
       ledgers[source] = ledger

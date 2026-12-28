@@ -232,6 +232,69 @@ import UniformTypeIdentifiers
       SessionFeed.questionKey(id: "claude:example", updated: 10, cursor: nil)
         != SessionFeed.questionKey(id: "claude:example", updated: 11, cursor: nil),
       "Claude prompts isolated")
+    do {
+      let at = 1_800_000_000_000
+      let lead = String(repeating: "The review has finished. ", count: 22)
+      let tail = "두 가지 안을 적용할까요? «예»나 «아니»로 답해 주세요."
+      let original = lead + "\n\n" + tail
+      var info: [String: Any] = [
+        "id": homeID, "title": "Sample approval", "lastActivityAt": at,
+        "lastTurn": ["at": at, "state": "settled", "outcome": "success"],
+        "lastSaid": String(original.prefix(200)), "closed": false, "self": false,
+      ]
+      let chat = ThreadQuestions.Chat(info, now: at)!
+      func extract(_ speaker: String, _ session: String = homeID, _ msg: String? = nil)
+        -> ThreadQuestions.Request?
+      {
+        ThreadQuestions.extract(
+          chat: chat,
+          response: [
+            "orcaSessionId": session,
+            "entries": [["kind": "message", "role": speaker, "text": msg ?? original]],
+          ], owner: link.id)
+      }
+      check(
+        ThreadQuestions.actionable(String(original.prefix(200))) == nil,
+        "a clipped listing alone cannot prove a question")
+      let row = extract("assistant")!
+      check(
+        row.choices == ["예", "아니"], "preserve only the options explicitly offered in the request")
+      check(
+        row.question == tail && row.context.hasPrefix("The review")
+          && row.row["state"] as? String == "reply",
+        "find the explicit request after 200 characters")
+      check(
+        extract("user") == nil && extract("assistant", UUID().uuidString) == nil,
+        "a user reply and a different conversation never qualify")
+      check(
+        extract("assistant", homeID, "Please reply yes or no.") == nil,
+        "reject incompatible listing and response")
+      check(ThreadQuestions.Chat(info, now: at + 86_400_001) == nil, "ignore older conversations")
+      info["closed"] = true
+      check(ThreadQuestions.Chat(info, now: at) == nil, "ignore closed conversations")
+      info["closed"] = false
+      info["lastActivityAt"] = at + 1
+      check(
+        ThreadQuestions.Chat(info, now: at + 1) == nil,
+        "ignore activity after the last settled turn")
+      for sample in [
+        "지금 적용할까요?", "1번과 2번 중 하나를 골라 답해 주세요.", "Reply yes to publish or no to wait.",
+        "Should I apply the change?",
+        "If there is no response, this expires. Reply stop to keep it.",
+      ] {
+        check(ThreadQuestions.actionable(sample) != nil, "direct decision request")
+      }
+      for sample in [
+        "보고서를 보냈습니다.", "어떻게 동작하나요?", "> 지금 적용할까요?", "예시: 지금 적용할까요?",
+        "\u{60}\u{60}\u{60}\n지금 적용할까요?\n\u{60}\u{60}\u{60}", "답변이 필요 없습니다. 지금 적용할까요?",
+        "안내문에 '예로 답해 주세요'라는 문장을 넣었습니다.", "필요하시면 답변 주세요.", "디자인 담당자님, 어느 쪽으로 진행할까요?",
+        "No reply is needed. Should I apply it?", "Want help with anything else?",
+      ] {
+        check(
+          ThreadQuestions.actionable(sample) == nil, "ignore quoted, optional or informational text"
+        )
+      }
+    }
     let requestID = UUID().uuidString
     for shared in [false, true] {
       var sent = ""

@@ -38,7 +38,7 @@ export function usePulse(s?: SourceSettings) {
   const feeds = enabledFeeds(s);
   const enabled = desktop && feeds.length > 0;
   const live = useQuery<Pulse>({
-    queryKey: [...feedKeys, s?.profile, ...feeds],
+    queryKey: [...feedKeys, s?.profile, !!s?.threadChecks, ...feeds],
     queryFn: async () => JSON.parse(await request<string>("pulse")) as Pulse,
     enabled,
     refetchInterval: period,
@@ -71,6 +71,7 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     links: prior?.links ?? [],
     live: {
       questionKey: row.questionKey,
+      threadContext: row.threadContext,
       client: row.client,
       approval: row.approval === true,
       sources,
@@ -93,11 +94,18 @@ export function overlay(
     if (prior?.task) continue;
     byID.set(
       row.id,
-      compose(row, prior, offline || pulse.unavailable.includes(row.sources[0] ?? "")),
+      compose(
+        row,
+        prior,
+        offline ||
+          pulse.unavailable.includes(row.sources[0] ?? "") ||
+          (row.id.startsWith("thread:") && pulse.unavailable.includes("threads")),
+      ),
     );
   }
   return [...byID.values()];
 }
 export function feedTitle(key: string) {
+  if (key === "threads") return "Orca";
   return Object.hasOwn(sourceNames, key) ? sourceNames[key as FeedName] : key;
 }

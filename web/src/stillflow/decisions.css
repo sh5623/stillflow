@@ -431,3 +431,19 @@
   line-height: 1.5;
   color: var(--quiet);
 }
+.sf .sf-thread-request > strong {
+  color: var(--main);
+  font-weight: 680;
+}
+.sf .sf-thread-request details p {
+  font-size: 0.94em;
+  padding-bottom: 14px;
+}
+.sf .sf-ignore-thread {
+  color: var(--quiet);
+  min-height: 38px;
+  font-size: 0.91em;
+}
+.sf .sf-decision-list .kb-prompt p {
+  white-space: pre-wrap;
+}

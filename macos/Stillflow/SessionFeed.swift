@@ -6,6 +6,7 @@ struct LiveSources: Codable, Sendable {
   var claude = false
   var codex = false
   var orcaAgents = false
+  var threadChecks: String?
 
   static func load(_ store: UserDefaults) -> Self {
     guard let saved = store.data(forKey: "liveSources"),
@@ -19,7 +20,14 @@ actor SessionFeed {
   private let options: LiveSources
   private let sources: Sources
   private var state = Data("{}".utf8)
-  private var inFlight: Task<(String, Data), Error>?
+  private var inFlight: Task<(String, Data, ThreadQuestions), Error>?
+  private var threads = ThreadQuestions()
+  private var hidden = Set<String>()
+  func hideQuestion(_ stamp: String) {
+    if threads.questions(excluding: [], hidden: hidden).contains(where: { $0.stamp == stamp }) {
+      hidden.insert(stamp)
+    }
+  }
   private let tool: URL
 
   init(
@@ -33,7 +41,9 @@ actor SessionFeed {
 
   func read() async throws -> String {
     if let inFlight { return try await inFlight.value.0 }
-    let task = Task { [state, sources, options, tool] () throws -> (String, Data) in
+    let task = Task {
+      [state, sources, options, tool, threads, hidden] () throws -> (String, Data, ThreadQuestions)
+      in
       var selection: [String: Any] = [
         "claude": options.claude, "codex": options.codex, "orca": options.orcaAgents,
         "agent": sources.orca && sources.profile != nil,
@@ -50,7 +60,31 @@ actor SessionFeed {
         let cache = result["cache"] as? [String: Any],
         var pulse = result["pulse"] as? [String: Any]
       else { throw URLError(.cannotParseResponse) }
+      var nextThreads = threads
+      let registered = Set(result["waitingChats"] as? [String] ?? [])
+      let failed = (pulse["unavailable"] as? [String] ?? []).contains("agent")
+      if options.threadChecks != nil && !failed {
+        do {
+          nextThreads = try await ThreadQuestions.refresh(
+            previous: threads, sources: sources, options: options, excluding: registered,
+            now: Int(Date().timeIntervalSince1970 * 1000))
+        } catch {
+          pulse["unavailable"] = (pulse["unavailable"] as? [String] ?? []) + ["threads"]
+        }
+      }
       if var rows = pulse["rows"] as? [[String: Any]] {
+        if !failed {
+          for question in nextThreads.questions(excluding: registered, hidden: hidden) {
+            let id = "orca:" + question.chat
+            if let existing = rows.first(where: { $0["id"] as? String == id }),
+              existing["state"] as? String != "done"
+            {
+              continue
+            }
+            rows.removeAll { $0["id"] as? String == id }
+            rows.append(question.row)
+          }
+        }
         let sessions = cursors.compactMap { $0 as? [String: Any] }
         for i in rows.indices where rows[i]["state"] as? String == "reply" {
           guard let id = rows[i]["id"] as? String, id.hasPrefix("claude:") || id.hasPrefix("codex:")
@@ -73,12 +107,14 @@ actor SessionFeed {
       }
       return (
         String(decoding: try JSONSerialization.data(withJSONObject: pulse), as: UTF8.self),
-        try JSONSerialization.data(withJSONObject: ["cursors": cursors, "cache": cache])
+        try JSONSerialization.data(withJSONObject: ["cursors": cursors, "cache": cache]),
+        nextThreads
       )
     }
     inFlight = task
     defer { inFlight = nil }
-    let (json, next) = try await task.value
+    let (json, next, nextThreads) = try await task.value
+    threads = nextThreads
     state = next
     return json
   }

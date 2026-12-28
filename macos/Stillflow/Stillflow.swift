@@ -64,7 +64,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                 }
                 let manual=try? Data(contentsOf:self.directory.appendingPathComponent("Library.json"))
                 let result=PendingWork(pulse:hasLive ? self.liveSample?.1:.empty,snapshot:hasHistory ? self.recordSample?.1:.empty,book:manual)
-                let visible=self.window.isVisible && !self.window.isMiniaturized && self.window.occlusionState.contains(.visible)
+                let visible=ReminderState.viewed(active:NSApp.isActive, key:self.window.isKeyWindow, visible:self.window.isVisible && self.window.occlusionState.contains(.visible),minimized:self.window.isMiniaturized)
                 self.attention.apply(result,foreground:visible)
                 try? await Task.sleep(for:.seconds(8))
             }
@@ -219,7 +219,8 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         }
         let selected = saved?.profile.flatMap { folders.contains($0) ? profileKeys[$0] : nil }
         let live=LiveSources.load(defaults)
-        return ["claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
+        let threadChecks=saved.map{ThreadQuestions.eligible($0,live)} ?? false
+        return ["threadChecks":threadChecks,"claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
                 "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "" : "connected"),"manage":MemoryAccess.selected(prefs) != nil || builtin]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
@@ -241,6 +242,10 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let text=try await QuestionRoute.readReport(defaults,number:number,expected:expected,event:body["event"] as? String)
             guard monitor===active else {throw ContinuityError.stale}
             return try labels.display(JSONSerialization.data(withJSONObject:["body":text]))
+        case "hideQuestion":
+            guard let feed=sessions,let stamp=body["questionKey"]as? String else{throw ContinuityError.stale}
+            await feed.hideQuestion(stamp)
+            return true
         case "sessionHost":
             guard let feed=sessions else {throw ContinuityError.stale}
             let host=try await QuestionRoute.terminalWindow(body,sessions:feed){self.sessions===feed}
@@ -324,8 +329,12 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             }
             let previous=Preferences.load(defaults)?.sources
             let sources=Sources(orca:orca,ledgers:ledgers,folder:folder,previousFolders:previous?.folder==folder ? previous?.previousFolders:nil,profile:profile)
-            let live=LiveSources(claude:input["claude"] as? Bool ?? false, codex:input["codex"] as? Bool ?? false,
+            var live=LiveSources(claude:input["claude"] as? Bool ?? false, codex:input["codex"] as? Bool ?? false,
                                  orcaAgents:input["orcaAgents"] as? Bool ?? false)
+            if input["threadChecks"]as? Bool==true, orca {
+                guard let binding=ThreadQuestions.binding(sources) else {throw ContinuityError.unavailable}
+                live.threadChecks=binding
+            }
             defaults.set(try JSONEncoder().encode(live),forKey:"liveSources")
             defaults.set(try JSONEncoder().encode(Preferences(sources:sources,landing:"flow",writeFolder:writable)),forKey:"dashboard")
             chosen=nil;updateSources(sources,live:live)

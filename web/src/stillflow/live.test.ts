@@ -78,3 +78,29 @@ it("keeps open session prompts out of memory and clears them with the live reply
     overlay(view, { rows: [row], unavailable: ["codex"] })[0]?.live?.questions,
   ).toBeUndefined();
 });
+
+it("keeps conversation prompts in the live view only and clears them on a later read", () => {
+  const sample = {
+    ...pulse,
+    rows: [
+      {
+        ...pulse.rows[0]!,
+        id: "thread:example",
+        agents: ["agent"],
+        sources: ["agent"],
+        threadContext: "An earlier finding",
+        questions: [{ title: "Do you want to proceed?", options: [] }],
+        state: "reply",
+        questionKey: "first",
+      },
+    ],
+  };
+  const items = overlay([], sample);
+  expect(items[0]).toMatchObject({
+    source: "live",
+    stage: "reply",
+    live: { threadContext: "An earlier finding", questionKey: "first" },
+  });
+  expect(overlay([], { ...sample, unavailable: ["threads"] })[0]?.live?.stale).toBe(true);
+  expect(overlay([], { ...sample, rows: [] })).toEqual([]);
+});

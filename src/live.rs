@@ -26,6 +26,8 @@ pub(crate) struct Options {
 }
 #[derive(Serialize)]
 pub(crate) struct Reading {
+    #[serde(rename = "waitingChats")]
+    waiting_chats: Vec<String>,
     pulse: Pulse,
     cursors: Vec<codex::Cursor>,
     cache: FeedCache,
@@ -547,7 +549,15 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
     pulse.rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
     pulse.rows.retain(|r| seen.insert(r.id.clone()));
     pulse.checked = Utc::now().timestamp_millis();
+    let waiting_chats = jobs
+        .iter()
+        .filter(|j| j["status"] == "needs_you")
+        .filter_map(|j| j["chat"]["id"].as_str())
+        .filter(|v| valid_id(v))
+        .map(str::to_owned)
+        .collect();
     Ok(Reading {
+        waiting_chats,
         pulse,
         cursors,
         cache,
