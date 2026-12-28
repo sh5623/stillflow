@@ -28,6 +28,8 @@ pub(crate) struct Options {
 pub(crate) struct Reading {
     #[serde(rename = "waitingChats")]
     waiting_chats: Vec<String>,
+    #[serde(rename = "waitingEvents")]
+    waiting_events: HashMap<String, String>,
     pulse: Pulse,
     cursors: Vec<codex::Cursor>,
     cache: FeedCache,
@@ -556,8 +558,32 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
         .filter(|v| valid_id(v))
         .map(str::to_owned)
         .collect();
+    // Kept on the native side. A reused job number must never inherit a
+    // destination from a different question or bot.
+    let waiting_events = jobs
+        .iter()
+        .filter_map(|j| {
+            let event = j["question"]["eventId"].as_str()?;
+            let actor = &j["question"]["asked"]["actor"];
+            let chat = j["chat"]["id"].as_str()?;
+            let owner = j["owner"]["botId"].as_str()?;
+            if j["status"] != "needs_you"
+                || actor["botId"] != owner
+                || actor["chatId"] != chat
+                || !valid_id(chat)
+                || event.is_empty()
+            {
+                return None;
+            }
+            Some((
+                format!("job:{}", j["number"].as_u64()?),
+                format!("{owner}|{chat}|{event}"),
+            ))
+        })
+        .collect();
     Ok(Reading {
         waiting_chats,
+        waiting_events,
         pulse,
         cursors,
         cache,

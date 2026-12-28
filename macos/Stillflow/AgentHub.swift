@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import WebKit
 
 @MainActor final class AgentHub {
   let store: ContinuityStore
@@ -27,33 +28,34 @@ import Foundation
     self.window = window
   }
 
-  private func confirm(
-    _ title: String, _ detail: String, _ action: String, _ en: Bool, preview: String? = nil
+  private var reviewing = false
+  func confirm(
+    _ title: String, _ detail: String, _ action: String, _ en: Bool,
+    preview: String? = nil, instructions: Bool = false, destructive: Bool = false
   ) async -> Bool {
-    guard window.attachedSheet == nil else { return false }
-    let alert = NSAlert()
-    alert.messageText = title
-    alert.informativeText = detail
-    if let preview {
-      let frame = NSRect(x: 0, y: 0, width: 390, height: 195)
-      let scroll = NSScrollView(frame: frame)
-      scroll.hasVerticalScroller = true
-      scroll.borderType = .bezelBorder
-      let text = NSTextView(frame: frame)
-      text.string = preview
-      text.textContainerInset = NSSize(width: 7, height: 8)
-      text.font = NSFont.systemFont(ofSize: 13)
-      text.isEditable = false
-      text.isSelectable = true
-      text.isVerticallyResizable = true
-      text.isHorizontallyResizable = false
-      text.textContainer?.widthTracksTextView = true
-      scroll.documentView = text
-      alert.accessoryView = scroll
+    guard !reviewing, window.attachedSheet == nil, window.isVisible,
+      let view = window.contentView as? WKWebView, let url = view.url,
+      url.scheme == "workbrain", url.host == "app", url.path == "/", url.query == nil
+    else { return false }
+    reviewing = true
+    defer { reviewing = false }
+    let options: [String: Any] = [
+      "title": title, "detail": detail, "action": action, "en": en,
+      "preview": preview ?? "", "instructions": instructions, "destructive": destructive,
+    ]
+    // Structured arguments avoid interpolating paths, prompts or bot text into JS.
+    let confirmed: Bool = await withCheckedContinuation { continuation in
+      view.callAsyncJavaScript(
+        "return typeof window.stillflowReview === 'function' && (await window.stillflowReview(options)) === true",
+        arguments: ["options": options], in: nil, in: .page
+      ) { result in
+        switch result {
+        case .success(let accepted): continuation.resume(returning: accepted as? Bool == true)
+        case .failure: continuation.resume(returning: false)
+        }
+      }
     }
-    alert.addButton(withTitle: en ? "Cancel" : "취소")
-    alert.addButton(withTitle: action)
-    return await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
+    return confirmed && window.isVisible && view.url == url
   }
 
   private var memory: MemoryAccess? {
@@ -273,9 +275,54 @@ import Foundation
         return ["ok": true, "bound": false]
       }
       let link = try await OrcaLink.selected(defaults)
-      return try link.presentation(
-        at: OrcaLink.base(defaults), boundTo: saved?.external == true ? saved?.externalID : nil,
+      let home = try OrcaLink.base(defaults)
+      var status = try link.presentation(
+        at: home, boundTo: saved?.external == true ? saved?.externalID : nil,
         profiles: store.load().profiles)
+      if status["bound"] as? Bool == true, let bridge = try? SlackBridge(home: home, id: link.id) {
+        status["slackTracking"] = bridge.installed
+        status["threadChecks"] =
+          Preferences.load(defaults).map {
+            ThreadQuestions.eligible($0.sources, LiveSources.load(defaults))
+          } ?? false
+      }
+      return status
+    case "slackTracking":
+      let p = try profile(id)
+      guard p.external, let install = body["enable"] as? Bool, active.insert(id).inserted else {
+        throw ContinuityError.invalid
+      }
+      defer { active.remove(id) }
+      let link = try await OrcaLink.selected(defaults)
+      guard link.id == p.externalID, !install || (!link.paused && link.slack == true) else {
+        throw ContinuityError.stale
+      }
+      let bridge = try SlackBridge(home: OrcaLink.base(defaults), id: link.id)
+      let revision = try bridge.revision()
+      guard
+        await confirm(
+          install
+            ? l("Slack 질문을 연결할까요?", "Connect Slack questions?")
+            : l("Slack 질문 연결을 해제할까요?", "Remove Slack question tracking?"),
+          install
+            ? l(
+              "기존 봇의 SOUL.md에 아래 안내를 추가합니다. 봇의 대화와 자동화에 적용되며, 기존 역할과 발송 방식은 유지됩니다.\n\n이 Mac에 설치되는 도구는 질문의 Slack 위치와 답변 여부만 24시간 관리합니다.",
+              "Add these instructions to the bot’s SOUL.md for its chats and automations. Its role and delivery settings stay the same.\n\nA local helper tracks message locations and answer status for 24 hours."
+            )
+            : l(
+              "아래 안내와 이 Mac의 연결 도구, 연결 기록을 제거합니다. 원래 봇의 Slack 연결과 기억은 그대로 유지됩니다.",
+              "Remove these instructions, the local helper and its receipts. Your bot keeps its Slack connection and memory."
+            ),
+          install ? l("연결하기", "Connect") : l("연결 해제", "Remove"), en, preview: bridge.instructions,
+          instructions: true, destructive: !install)
+      else { return cancel }
+      let fresh = try await OrcaLink.selected(defaults)
+      guard fresh.id == link.id, try OrcaLink.base(defaults) == bridge.home,
+        try profile(id).externalID == link.id,
+        !install || (fresh.slack == true && !fresh.paused)
+      else { throw ContinuityError.stale }
+      try bridge.configure(enable: install, expected: revision)
+      return ["ok": true, "slackTracking": bridge.installed]
     case "save":
       let follow = provider == "orca" && (body["followOrca"] as? Bool ?? true)
       let imageToken = follow ? "" : field("imageToken")
@@ -438,7 +485,7 @@ import Foundation
             l(
               "이 프로필에서만 삭제하며 복구할 수 없습니다.",
               "This removes it from this profile only. This cannot be undone."), l("삭제", "Delete"),
-            en)
+            en, destructive: true)
         else { return cancel }
       }
       if action == "copied" {

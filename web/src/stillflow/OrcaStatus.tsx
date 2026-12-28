@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Bot, CircleCheck, CircleHelp, Clock, Link2Off, Pause, RefreshCw } from "lucide-react";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useState } from "react";
 import { desktop, request } from "@/desktop/bridge";
 import type { Profile, Response } from "./continuity";
 import type { Localize } from "./Forms";
@@ -13,6 +13,8 @@ export type LiveIdentity = {
   emoji?: string | undefined;
   imageUnavailable?: boolean | undefined;
   slack?: boolean | undefined;
+  slackTracking?: boolean | undefined;
+  threadChecks?: boolean | undefined;
   provider?: string | undefined;
   profiles?: string[];
 };
@@ -39,6 +41,8 @@ export function resolveIdentity(data: Response | undefined): LiveIdentity {
     status: "connected",
     profiles: data.linkedProfiles,
     slack: data.slack,
+    slackTracking: data.slackTracking,
+    threadChecks: data.threadChecks,
     provider: data.provider,
     ...(data.profileName ? { name: data.profileName } : {}),
     picture: data.picture,
@@ -175,6 +179,74 @@ export function Status({
   );
 }
 
+export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
+  const { identity, refresh } = useOrca();
+  const info = forProfile(identity, p);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const installed = info.slackTracking === true;
+  if (
+    p.provider !== "orca" ||
+    info.status !== "connected" ||
+    (!installed && !info.slack) ||
+    info.slackTracking === undefined
+  )
+    return null;
+  async function update() {
+    if (busy) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const response = await request<Response>("agent", {
+        op: "slackTracking",
+        id: p.id,
+        enable: !installed,
+      });
+      if (response.ok) refresh();
+      else if (response.error !== "cancelled") setFailed(true);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="sf-tracking">
+      <strong>
+        {installed
+          ? l("Slack 질문 연결됨", "Slack question tracking enabled")
+          : l("Slack에서 답하는 봇인가요?", "Reply to this bot in Slack?")}
+      </strong>
+      <small>
+        {l(
+          "원문이 확인되면 Slack 스레드를 엽니다. 봇이 그 질문의 답변을 확인하면 내 차례에서 제외합니다.",
+          "Open the original Slack thread when identified. A bot-confirmed answer removes just that question from Your turn.",
+        )}
+      </small>
+      {!info.threadChecks && (
+        <small>
+          {l(
+            "일반 대화의 질문도 보려면 출처 설정에서 ‘일반 대화에서 답변 요청 찾기’를 켜세요.",
+            "For untracked questions, enable Detect requests in bot conversations under Source settings.",
+          )}
+        </small>
+      )}
+      <button type="button" className="sf-soft" disabled={busy} onClick={() => void update()}>
+        {installed
+          ? l("질문 연결 해제", "Remove question tracking")
+          : l("변경 내용 검토", "Review setup")}
+      </button>
+      {failed && (
+        <small role="alert">
+          {l(
+            "설정을 적용하지 못했습니다. 연결된 봇과 안내 파일을 확인하세요.",
+            "Could not apply this change. Check the bot and its instructions.",
+          )}
+        </small>
+      )}
+    </section>
+  );
+}
 export function AgentMark({
   profile,
   small = false,

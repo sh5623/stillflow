@@ -25,9 +25,19 @@ Stillflow checks enabled sources locally while running, including when its main 
 
 ## Optional conversation checks
 
-With explicit permission for a selected bot, Stillflow asks the local Orca CLI for the list of open conversations. The list includes titles and short previews. Stillflow examines only the latest assistant reply in recently active conversations, including shared threads. For longer replies the app reads the last entry to find a request beyond the preview. Matches and dismissal keys stay in memory. No transcript or draft is added to the knowledge folder or manual task library. Changing bots requires enabling this option again. Detection never sends a message.
+With explicit permission for a selected bot, Stillflow asks the local Orca CLI for the list of open conversations. The list includes titles and short previews. Stillflow examines only the latest assistant reply in recently active conversations, including shared threads. For longer replies the app reads the last entry to find a request beyond the preview. The detected question text stays in memory. No transcript or draft is added to the knowledge folder or manual task library. Changing bots requires enabling this option again. Detection never sends a message.
 
-선택한 봇에 대해 직접 허용하면 로컬 Orca CLI에서 열린 대화 목록을 가져옵니다. 목록에는 제목과 짧은 미리보기가 포함됩니다. 공유 대화를 포함해 최근에 활동한 대화의 마지막 봇 답변만 판정하며, 긴 답변은 미리보기 뒤쪽의 질문을 찾기 위해 마지막 항목을 읽습니다. 감지된 요청과 숨김 표시는 메모리에서만 처리합니다. 지식 폴더나 수동 업무 파일에 대화나 초안을 저장하지 않습니다. 봇을 바꾸면 다시 켜야 합니다. 감지만으로 답변을 전송하지 않습니다.
+선택한 봇에 대해 직접 허용하면 로컬 Orca CLI에서 열린 대화 목록을 가져옵니다. 목록에는 제목과 짧은 미리보기가 포함됩니다. 공유 대화를 포함해 최근에 활동한 대화의 마지막 봇 답변만 판정하며, 긴 답변은 미리보기 뒤쪽의 질문을 찾기 위해 마지막 항목을 읽습니다. 감지한 질문 본문은 메모리에서만 처리합니다. 지식 폴더나 수동 업무 파일에 대화나 초안을 저장하지 않습니다. 봇을 바꾸면 다시 켜야 합니다. 감지만으로 답변을 전송하지 않습니다.
+
+## Optional Slack question tracking
+
+After you confirm, Stillflow adds a marked section to the selected Orca bot’s SOUL.md. It applies to that bot’s conversations and automations. A signed helper under <code>~/Library/Application Support/Stillflow/Slack/</code> records a question fingerprint, workspace, conversation, thread and message identifiers, and a reply identifier when reported. It stores no message bodies or Slack tokens. The bot identifies the owner and the answer. Stillflow validates the reported location and order without polling Slack. Opening the Slack app or browser passes the destination to that client. Neither opening nor marking a question sends a message.
+
+Receipts and local answer or undo marks expire after 24 hours. Expired data is pruned on the next active check. Manual marks in macOS preferences contain an opaque question key and a timestamp. Disconnect tracking from the selected profile before removing the app to remove its helper, receipts and managed instructions. Other bot settings and Slack history stay in place.
+
+승인하면 선택한 Orca 봇의 SOUL.md에 구분된 안내를 추가합니다. 해당 봇의 대화와 자동화에 적용됩니다. 로컬 도구는 위 경로에 질문의 지문과 Slack 워크스페이스, 대화, 스레드 및 메시지 식별자와 보고된 답변 식별자를 기록합니다. 본문과 Slack 토큰은 저장하지 않습니다. 누가 어떤 질문에 답했는지는 봇이 판단합니다. Stillflow는 Slack을 주기적으로 읽지 않고 보고받은 위치와 답변 순서를 확인합니다. 열기를 누르면 Slack 앱이나 브라우저에 위치를 전달합니다. 열기와 처리 표시는 메시지를 보내지 않습니다.
+
+연결 기록과 수동 처리·되돌리기 표시는 24시간 뒤 만료되며 다음 확인 시 정리합니다. 수동 표시는 macOS 환경설정에 질문 지문과 시각만 저장합니다. 앱을 삭제하기 전에 연결된 프로필에서 질문 연결을 해제하면 로컬 도구와 연결 기록, 추가한 안내가 제거됩니다. 다른 봇 설정과 Slack 기록은 유지됩니다.
 
 ## Reply handling
 

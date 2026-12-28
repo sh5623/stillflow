@@ -27,6 +27,7 @@ struct ThreadQuestions: Sendable {
     let question: String
     let context: String
     let stamp: String
+    let offer: String
     let at: Int
     let chat: String
     var choices: [String] {
@@ -54,6 +55,7 @@ struct ThreadQuestions: Sendable {
     let request: Request?
   }
   private var cache = [String: Observation]()
+  private var registeredTurns: [String: Int] = [:]
   private var nextRead = 0
   private var identity = ""
   static func binding(_ sources: Sources) -> String? {
@@ -142,6 +144,7 @@ struct ThreadQuestions: Sendable {
       [owner, chat.id, String(chat.at), text].joined(separator: "|"))
     return Request(
       title: chat.title, question: content.question, context: content.context, stamp: stamp,
+      offer: SlackLedger.offer(chat: chat.id, text: text),
       at: chat.at, chat: chat.id)
   }
   @MainActor static func read(_ chat: Chat, owner: String) async throws -> Request? {
@@ -155,11 +158,18 @@ struct ThreadQuestions: Sendable {
     guard eligible(sources, options), let profile = sources.profile,
       let id = try OrcaLink.metadata(Sources.bots.appendingPathComponent(profile))["id"] as? String
     else { return Self() }
-    if previous.identity == id && previous.nextRead > now { return previous }
+    if previous.identity == id && previous.nextRead > now {
+      var remembered = previous
+      for chat in excluding {
+        if let at = remembered.cache.removeValue(forKey: chat)?.at {
+          remembered.registeredTurns[chat] = at
+        }
+      }
+      return remembered
+    }
     let listing = try await OrcaLink.command(["bot", "chats", "--bot", id], timeout: 4)
     guard let rows = listing["chats"] as? [[String: Any]] else { throw ContinuityError.unavailable }
-    let chats = rows.compactMap { Chat($0, now: now) }.filter { !excluding.contains($0.id) }.sorted
-    { $0.at > $1.at }
+    let chats = rows.compactMap { Chat($0, now: now) }.sorted { $0.at > $1.at }
     let counts = Dictionary(grouping: chats, by: \.id).mapValues(\.count)
     var result = Self()
     result.identity = id
@@ -167,6 +177,12 @@ struct ThreadQuestions: Sendable {
     var reads = 0
     for chat in chats {
       guard counts[chat.id] == 1 else { continue }
+      if excluding.contains(chat.id)
+        || (previous.identity == id && previous.registeredTurns[chat.id] == chat.at)
+      {
+        result.registeredTurns[chat.id] = chat.at
+        continue
+      }
       if previous.identity == id, let old = previous.cache[chat.id], old.at == chat.at {
         result.cache[chat.id] = old
         continue
@@ -199,9 +215,9 @@ struct ThreadQuestions: Sendable {
       !excluding.contains($0.chat) && !hidden.contains($0.stamp)
     }.sorted { $0.at > $1.at }
   }
-  @MainActor static func open(
+  @MainActor static func verify(
     _ defaults: UserDefaults, chat: String, stamp: String, current: () -> Bool
-  ) async throws -> Bool {
+  ) async throws -> (String, Request) {
     guard UUID(uuidString: chat) != nil, let sources = Preferences.load(defaults)?.sources,
       eligible(sources, LiveSources.load(defaults))
     else { throw ContinuityError.stale }
@@ -211,11 +227,17 @@ struct ThreadQuestions: Sendable {
     let matches = (list["chats"] as? [[String: Any]] ?? []).compactMap { Chat($0, now: now) }.filter
     { $0.id == chat }
     guard matches.count == 1, let active = matches.first,
-      try await read(active, owner: bot.id)?.stamp == stamp,
+      let question = try await read(active, owner: bot.id), question.stamp == stamp,
       current(), eligible(sources, LiveSources.load(defaults))
     else { throw ContinuityError.stale }
+    return (bot.id, question)
+  }
+  @MainActor static func open(
+    _ defaults: UserDefaults, chat: String, stamp: String, current: () -> Bool
+  ) async throws -> Bool {
+    let (owner, _) = try await verify(defaults, chat: chat, stamp: stamp, current: current)
     return try await QuestionRoute.openChat(
-      chat, bot: bot.id, current: current, select: { try await OrcaLink.command($0) },
+      chat, bot: owner, current: current, select: { try await OrcaLink.command($0) },
       activate: QuestionRoute.OrcaActivation().focus)
   }
 }

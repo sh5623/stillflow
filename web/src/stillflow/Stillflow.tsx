@@ -405,6 +405,29 @@ function Board({
     message("");
     light("");
   };
+  const markReply = async (id: string, questionKey: string, handled: boolean) => {
+    try {
+      if (!(await request<boolean>("markQuestion", { id, questionKey, handled }))) throw Error();
+      await live.refetch();
+      hide();
+      setPane("mine");
+      message(
+        handled
+          ? l(
+              "이번 질문만 제외했습니다. 답변 처리한 질문에서 되돌릴 수 있어요.",
+              "Removed this question. Undo under Answered questions.",
+            )
+          : l("다시 내 차례에 표시합니다.", "Restored to Your turn."),
+      );
+    } catch {
+      message(
+        l(
+          "질문 상태가 바뀌었습니다. 다시 확인하세요.",
+          "The question changed. Please check again.",
+        ),
+      );
+    }
+  };
   const open = (id: string) => {
     const entry = index.byId.get(id);
     if (
@@ -716,23 +739,18 @@ function Board({
             l={l}
           />
         )}
-        {t.id.startsWith("thread:") && t.live?.questionKey && (
-          <button
-            type="button"
-            className="sf-ignore-thread"
-            onClick={async () => {
-              try {
-                await request("hideQuestion", { questionKey: t.live?.questionKey });
-                await live.refetch();
-                hide();
-              } catch {
-                message(l("새로 고친 뒤 다시 시도하세요.", "Refresh and try again."));
-              }
-            }}
-          >
-            {l("이번 요청 숨기기", "Hide this request")}
-          </button>
-        )}
+        {t.stage === "reply" &&
+          !t.live?.stale &&
+          t.live?.questionKey &&
+          (t.id.startsWith("thread:") || t.id.startsWith("job:")) && (
+            <button
+              type="button"
+              className="sf-ignore-thread"
+              onClick={() => void markReply(t.id, t.live!.questionKey!, true)}
+            >
+              {l("다른 곳에서 이미 답했어요", "Already replied elsewhere")}
+            </button>
+          )}
         <div className="sf-time">
           {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
         </div>
@@ -1315,6 +1333,41 @@ function Board({
                       </button>
                     ))}
                   </div>
+                )}
+                {pane === "mine" && space !== "personal" && !!pulse?.handled?.length && (
+                  <details className="sf-review-later">
+                    <summary>
+                      <ChevronRight />
+                      <strong>{l("답변 처리한 질문", "Answered questions")}</strong>
+                      <b>{pulse.handled.length}</b>
+                    </summary>
+                    <small>
+                      {l(
+                        "아직 원본에 남아 있는 질문만 표시합니다. 되돌려도 메시지를 보내지 않습니다.",
+                        "Only questions still at the source appear here. Restoring sends nothing.",
+                      )}
+                    </small>
+                    <div className="sf-recent-answers">
+                      {pulse.handled.map((q) => (
+                        <div key={q.stamp}>
+                          <div>
+                            {q.title}
+                            <small>
+                              {q.automatic
+                                ? l("Slack · 봇이 답변 확인", "Slack · Confirmed by bot")
+                                : l("직접 표시", "Marked by you")}
+                            </small>
+                          </div>
+                          <button
+                            className="sf-soft"
+                            onClick={() => void markReply(q.id, q.stamp, false)}
+                          >
+                            {l("되돌리기", "Undo")}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 )}
                 {pane === "mine" && space !== "personal" && reviewCount > 0 && (
                   <details className="sf-review-later">

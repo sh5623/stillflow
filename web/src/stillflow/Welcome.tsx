@@ -1,3 +1,4 @@
+import { SlackTracking } from "./OrcaStatus";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -160,7 +161,12 @@ export function Ready({
         {title}
         {l(" 설정을 저장했습니다.", " is ready.")}
       </h2>
-      {external && <Status p={profile} l={l} />}
+      {external && (
+        <>
+          <Status p={profile} l={l} />
+          <SlackTracking p={profile} l={l} />
+        </>
+      )}
       <p>
         {external
           ? l(

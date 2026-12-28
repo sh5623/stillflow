@@ -36,6 +36,7 @@ export type Item = {
   live?: {
     threadContext?: string | undefined;
     questionKey?: string | undefined;
+    slackRoute?: string | undefined;
     approval?: boolean;
     client?: LiveRow["client"];
     sources: string[];

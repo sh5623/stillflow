@@ -22,11 +22,17 @@ actor SessionFeed {
   private var state = Data("{}".utf8)
   private var inFlight: Task<(String, Data, ThreadQuestions), Error>?
   private var threads = ThreadQuestions()
-  private var hidden = Set<String>()
-  func hideQuestion(_ stamp: String) {
-    if threads.questions(excluding: [], hidden: hidden).contains(where: { $0.stamp == stamp }) {
-      hidden.insert(stamp)
-    }
+  func markQuestion(id: String, stamp: String, handled: Bool) async throws {
+    let json = try await read()
+    let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+    let list = pulse?[handled ? "rows" : "handled"] as? [[String: Any]] ?? []
+    guard id.hasPrefix("thread:") || id.hasPrefix("job:"),
+      list.contains(where: {
+        $0["id"] as? String == id && $0[handled ? "questionKey" : "stamp"] as? String == stamp
+          && (!handled || $0["state"] as? String == "reply")
+      })
+    else { throw ContinuityError.stale }
+    AnswerFlags.set(stamp, handled: handled, defaults: .standard, now: SlackLedger.now)
   }
   private let tool: URL
 
@@ -42,7 +48,7 @@ actor SessionFeed {
   func read() async throws -> String {
     if let inFlight { return try await inFlight.value.0 }
     let task = Task {
-      [state, sources, options, tool, threads, hidden] () throws -> (String, Data, ThreadQuestions)
+      [state, sources, options, tool, threads] () throws -> (String, Data, ThreadQuestions)
       in
       var selection: [String: Any] = [
         "claude": options.claude, "codex": options.codex, "orca": options.orcaAgents,
@@ -74,7 +80,8 @@ actor SessionFeed {
       }
       if var rows = pulse["rows"] as? [[String: Any]] {
         if !failed {
-          for question in nextThreads.questions(excluding: registered, hidden: hidden) {
+          let requests = nextThreads.questions(excluding: registered, hidden: [])
+          for question in requests {
             let id = "orca:" + question.chat
             if let existing = rows.first(where: { $0["id"] as? String == id }),
               existing["state"] as? String != "done"
@@ -83,6 +90,11 @@ actor SessionFeed {
             }
             rows.removeAll { $0["id"] as? String == id }
             rows.append(question.row)
+          }
+          if var routes = SlackRouting.load(sources, now: SlackLedger.now) {
+            pulse["handled"] = routes.decorate(
+              rows: &rows, threads: requests,
+              jobs: result["waitingEvents"] as? [String: String] ?? [:])
           }
         }
         let sessions = cursors.compactMap { $0 as? [String: Any] }

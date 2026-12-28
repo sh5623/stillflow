@@ -368,3 +368,47 @@ it("explains navigation failures, guards repeated clicks and supports retry with
     vi.unstubAllGlobals();
   }
 });
+
+it("opens a confirmed Slack origin without asking Orca to send or reading an arbitrary link", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset().mockResolvedValue("slack");
+  try {
+    const item = {
+      ...job,
+      links: ["https://example.slack.com/archives/C123/p11"],
+      live: { ...job.live!, questionKey: "turn", slackRoute: "opaque" },
+    };
+    await act(async () =>
+      root.render(<ReplyPath l={l} item={item} entry={{ ...entry, replyEvent: "event.1" }} />),
+    );
+    expect(node.textContent).toContain("Open thread in Slack");
+    expect(node.textContent).not.toContain("Review reply");
+    expect(node.textContent).toContain("Open related Slack conversation");
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-slack-source button")!.click(),
+    );
+    expect(mocked.mock.calls).toEqual([
+      [
+        "openQuestion",
+        {
+          id: job.id,
+          chat: "example",
+          project: "Studio",
+          questionKey: "turn",
+          slackRoute: "opaque",
+        },
+      ],
+    ]);
+    expect(node.querySelector('[role="status"]')?.textContent).toContain("Send your reply there");
+    mocked.mockResolvedValueOnce("stale");
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-slack-source button")!.click(),
+    );
+    expect(node.querySelector('[role="alert"]')?.textContent).toContain("changed");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

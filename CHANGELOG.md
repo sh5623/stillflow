@@ -1,5 +1,11 @@
 # Releases
 
+## [0.6.3](https://github.com/sh5623/stillflow/releases/tag/v0.6.3)
+
+- Open the Slack thread when a connected bot reports the exact question location. Review and remove optional tracking in the agent profile.
+- Clear a bot-confirmed answer, mark a question answered elsewhere, or undo that decision from Your turn.
+- Review bot instructions, messages, folder access and profile changes in Stillflow’s own confirmation panel.
+
 ## [0.6.2](https://github.com/sh5623/stillflow/releases/tag/v0.6.2)
 
 - Bring the original Orca conversation forward from a pending reply. Explain when the window is minimized, ambiguous or unavailable.

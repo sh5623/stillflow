@@ -42,6 +42,12 @@ enum Playbook {
       Edit the profile and approve rules in Stillflow. state/profile.json is the authoritative local record. SOUL.md and MEMORY.md are views of that record. The skill notes document the built-in behavior. Editing these files does not run code or change an external bot. A connected external manager owns its own memory, skills and communication.
 
       """,
+      "skills/slack/SKILL.md": """
+      # Slack conversations
+
+      Local drafts have no posting privileges. When connecting an Orca bot, enable Slack question tracking in its Stillflow profile after reviewing the changes. Only the connected bot can report an exact Slack message and a direct owner answer. Keep existing permissions and schedules. Never resend a question to record a link. If the original message is uncertain, leave it for manual review.
+
+      """,
       "memory/README.md":
         "# Memory\n\nSee ../MEMORY.md for approved project rules. Full chat transcripts are not stored here.\n",
       "inbox/README.md":

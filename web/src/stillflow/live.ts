@@ -71,6 +71,7 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     links: prior?.links ?? [],
     live: {
       questionKey: row.questionKey,
+      slackRoute: stale ? undefined : row.slackRoute,
       threadContext: row.threadContext,
       client: row.client,
       approval: row.approval === true,

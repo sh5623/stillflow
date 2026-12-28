@@ -26,6 +26,8 @@ cp ../web/src/stillflow/assets/Grove-Symbol.svg "$resources/MenuIcon.svg"
 # The private WebKit bridge accepts only the bundled page and locally selected sources.
 swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos14.0 -O Stillflow/*.swift -o "$contents/MacOS/Stillflow"
 swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos14.0 -O Stillflow/{Continuity,Playbook,KnowledgeVault,MemoryAccess,Local}.swift Context/Main.swift -o "$contents/MacOS/StillflowContext"
+swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos14.0 -O Stillflow/SlackLedger.swift Slack/Main.swift -o "$contents/MacOS/StillflowSlack"
+codesign -s - --timestamp=none --options runtime "$contents/MacOS/StillflowSlack"
 codesign -s - --timestamp=none --options runtime "$contents/MacOS/StillflowContext"
 codesign -s - --timestamp=none --options runtime "$contents/MacOS/collector"
 codesign -s - --timestamp=none --options runtime --entitlements TerminalFocus.entitlements "$bundle"

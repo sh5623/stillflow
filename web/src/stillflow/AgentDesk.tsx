@@ -1,3 +1,4 @@
+import { SlackTracking } from "./OrcaStatus";
 import {
   ArrowRight,
   Bot,
@@ -197,6 +198,7 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
                 : undefined
             }
           />
+          {p?.provider === "orca" && <SlackTracking p={p} l={l} />}
           {requested && connection.status === "connected" && connection.slack === false && (
             <small>
               {l(
@@ -581,8 +583,8 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
           </summary>
           <p>
             {l(
-              "저장한 설정으로 Orca 봇 생성 카드를 요청할 수 있습니다. 기존 봇이 없다면 Orca에서 첫 봇을 만드세요. 사진은 프로필 폴더의 avatar.png를 선택합니다. Orca에서 생성과 Slack 연결을 승인한 후 출처 설정에서 새 봇을 선택해 이 프로필에 연결하세요.",
-              "Request an Orca bot creation card with saved settings. If needed, create your first bot in Orca. Choose avatar.png in the profile folder and approve the Slack connection there. Select that bot in Sources and switch this profile to it.",
+              "저장한 설정으로 Orca 봇 생성 카드를 요청할 수 있습니다. 기존 봇이 없다면 Orca에서 첫 봇을 만드세요. 사진은 프로필 폴더의 avatar.png를 선택합니다. Orca에서 생성과 Slack 연결을 승인한 후 출처 설정에서 새 봇을 선택해 이 프로필에 연결하세요. 프로필에서 Slack 질문 연결 안내를 검토하세요.",
+              "Request an Orca bot creation card with saved settings. If needed, create your first bot in Orca. Choose avatar.png in the profile folder and approve the Slack connection there. Select that bot in Sources and switch this profile to it. Review Slack question tracking in Profile.",
             )}
           </p>
           {hub.state.orca && (
@@ -845,6 +847,7 @@ export function Review({
       {p.provider === "orca" ? (
         <div className="ag-call">
           <Status p={p} l={l} />
+          <SlackTracking p={p} l={l} />
           {l(
             "기존 봇의 인터뷰는 내 차례의 나중에 검토에서 보세요. 답변은 원래 대화에서 합니다. 남은 일은 업무 상세의 더보기에서 메모로 남길 수 있습니다.",
             "The bot manages interviews and guidelines. Open Your turn and reply in the original conversation. Open More actions on a task to prepare a note for later.",
@@ -1298,7 +1301,8 @@ export default function AgentDesk({
   }
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing && !busy) exit();
+      if (e.key === "Escape" && !e.isComposing && !busy && !document.querySelector("dialog[open]"))
+        exit();
     };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);

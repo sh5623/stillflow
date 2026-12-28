@@ -81,6 +81,8 @@ export type Response = {
   project?: string;
   models?: { id: string; efforts: string[] }[];
   slack?: boolean;
+  slackTracking?: boolean;
+  threadChecks?: boolean;
   paused?: boolean;
   bound?: boolean;
   linkedProfiles?: string[];

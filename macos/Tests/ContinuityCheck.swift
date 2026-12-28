@@ -42,6 +42,107 @@ import UniformTypeIdentifiers
     let link = OrcaLink(id: UUID().uuidString, slack: true, provider: "claude", paused: false)
     let homeID = UUID().uuidString
     do {
+      let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      let fm = FileManager.default
+      try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+      defer { try? fm.removeItem(at: temp) }
+      let original = "Original role\nPreserve this section.\n"
+      let role = temp.appendingPathComponent("SOUL.md")
+      try Data(original.utf8).write(to: role)
+      try JSONEncoder().encode(["id": link.id]).write(to: temp.appendingPathComponent("bot.json"))
+      let bridge = try SlackBridge(
+        home: temp, id: link.id, root: temp.appendingPathComponent("tools"),
+        source: temp.appendingPathComponent("bot.json"))
+      let rev = try bridge.revision()
+      try bridge.configure(enable: true, expected: rev)
+      check(bridge.installed, "optional receipt helper installed")
+      check(
+        (try? bridge.configure(enable: false, expected: rev)) == nil,
+        "stale setup cannot overwrite another change")
+      try bridge.configure(enable: true, expected: bridge.revision())
+      try bridge.configure(enable: false, expected: bridge.revision())
+      check(
+        try String(contentsOf: role, encoding: .utf8) == original,
+        "remove just the managed instructions")
+      check(!bridge.installed, "disable receipt helper")
+      let now = 1_800_000_020_000
+      let ref = "slack:T000:D123:1800000000.000001"
+      let owner = ref + ":1800000001.000002"
+      let msg = SlackMessage(ref)!
+      check(
+        msg.appURL.scheme == "slack"
+          && msg.appURL.query?.contains("thread_ts=1800000000.000001") == true,
+        "native Slack thread")
+      check(
+        msg.webURL.absoluteString
+          == "https://app.slack.com/client/T000/D123/thread/D123-1800000000.000001",
+        "canonical fallback")
+      for bad in [
+        "https://example.org/", ref + "?x", "slack:T000:C123", ref + ":180000000.001", ref + "\n",
+        ref + ":1700000001.000002",
+      ] {
+        check(SlackMessage(bad) == nil, "reject unsafe or incomplete destination")
+      }
+      var ledger = SlackLedger()
+      let job = "job:7"
+      let ev = "ask-1"
+      try ledger.apply(["link", job, ev, ref], now: now)
+      let k = try SlackLedger.key(job, ev)
+      check(ledger.find(k, now: now)?.answered == false, "opening never answers")
+      for invalid in [
+        owner.replacingOccurrences(of: "D123", with: "C123"),
+        owner.replacingOccurrences(of: "T000", with: "T002"),
+        owner.replacingOccurrences(of: "000001", with: "000007"), ref,
+      ] {
+        check(
+          (try? ledger.apply(["answered", ref, invalid], now: now)) == nil,
+          "wrong thread, message or owner workspace cannot clear")
+      }
+      try ledger.apply(["answered", ref, owner], now: now)
+      check(ledger.find(k, now: now)?.answered == true, "a single bound owner receipt")
+      check(ledger.find(k, now: now + SlackLedger.lifetime) == nil, "expired link ignored")
+      check(
+        (try? ledger.apply(["link", job, "ask-2", ref], now: now)) == nil,
+        "never recycle a delivery for another question")
+      let active: [String: Any] = ["id": job, "title": "Sample", "state": "reply"]
+      var items = [active]
+      var routing = SlackRouting(bot: link.id, ledger: ledger, dir: nil, now: now, flags: [:])
+      let jobs = [job: link.id + "|" + homeID + "|" + ev]
+      let cleared = routing.decorate(rows: &items, threads: [], jobs: jobs)
+      check(
+        cleared.count == 1 && items.first?["state"] as? String == "waiting",
+        "hide the answered question without completing the job")
+      items = [active]
+      check(
+        routing.decorate(rows: &items, threads: [], jobs: [job: link.id + "|" + homeID + "|ask-2"])
+          .isEmpty && items.first?["slackRoute"] == nil, "new event stays pending")
+      let flag = cleared[0]["stamp"] as! String
+      let suite = "test.slack." + UUID().uuidString
+      let prefs = UserDefaults(suiteName: suite)!
+      defer { prefs.removePersistentDomain(forName: suite) }
+      AnswerFlags.set(flag, handled: false, defaults: prefs, now: now)
+      var undone = SlackRouting(
+        bot: link.id, ledger: ledger, dir: nil, now: now, flags: AnswerFlags.read(prefs, now: now))
+      items = [active]
+      check(
+        undone.decorate(rows: &items, threads: [], jobs: jobs).isEmpty
+          && items.first?["slackRoute"] != nil, "undo restores the exact original question")
+      check(AnswerFlags.read(prefs, now: now + SlackLedger.lifetime).isEmpty, "manual marks expire")
+      var offer = SlackLedger()
+      try offer.apply(["sent", homeID, "Please respond.", ref], now: now)
+      let staged = SlackLedger.offer(chat: homeID, text: "Please respond.")
+      check(offer.find(staged, now: now) != nil, "outgoing text matched by digest")
+      try offer.apply(["claim", staged, "thread:" + homeID, String(now)], now: now)
+      check(offer.find(staged, now: now) == nil, "delayed receipts bind once")
+      check(
+        offer.find(try SlackLedger.key("thread:" + homeID, String(now + 1)), now: now) == nil,
+        "same thread, later question stays open")
+      check(
+        !String(decoding: try JSONEncoder().encode(offer), as: UTF8.self).contains(
+          "Please respond"), "no message body in receipt file")
+    }
+
+    do {
       let receipt: [String: Any] = ["chatId": homeID, "sessionId": homeID, "focused": true]
       var selections = 0
       var activations = 0

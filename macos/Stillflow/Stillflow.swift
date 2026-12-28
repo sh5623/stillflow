@@ -109,8 +109,8 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             }
             lock=handle
         } catch {
-            NSAlert(error:error).runModal()
-            NSApp.terminate(nil);return
+            showStartupFailure()
+            return
         }
         syncMenu()
         attention.openTurn={ [weak self] in self?.openTurn() }
@@ -158,8 +158,27 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             view.reload()
         }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{ !attention.keepRunning }
+    // A startup failure precedes the web view. Render a small branded
+    // recovery page with no script handlers or private filesystem details.
+    private func showStartupFailure() {
+        let failure=WKWebView(frame:window.contentLayoutRect)
+        let title=text("Stillflow를 시작할 수 없습니다","Stillflow couldn’t start")
+        let hint=text("이 Mac의 저장 공간과 앱 데이터 폴더 접근 권한을 확인한 뒤 다시 여세요.","Check available storage and access to the app data folder, then reopen Stillflow.")
+        failure.loadHTMLString("""
+        <meta name="color-scheme" content="light dark">
+        <style>body{display:grid;place-items:center;height:100vh;margin:0;background:#fcfdf9;color:#172820;font:16px/1.6 system-ui}main{max-width:430px;padding:32px}b{color:#12603e}h1{font-size:24px;line-height:1.35}@media(prefers-color-scheme:dark){body{background:#111b17;color:#eef6ed}b{color:#b7e1c4}}</style>
+        <main><b>Stillflow</b><h1>\(title)</h1><p>\(hint)</p></main>
+        """,baseURL:nil)
+        window.title="Stillflow"
+        window.contentView=failure
+        window.setContentSize(NSSize(width:510,height:270))
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{ lock==nil || !attention.keepRunning }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        if lock==nil {window.makeKeyAndOrderFront(nil);return true}
         reveal();return true
     }
     func applicationDidBecomeActive(_ notification:Notification){
@@ -242,10 +261,11 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let text=try await QuestionRoute.readReport(defaults,number:number,expected:expected,event:body["event"] as? String)
             guard monitor===active else {throw ContinuityError.stale}
             return try labels.display(JSONSerialization.data(withJSONObject:["body":text]))
-        case "hideQuestion":
-            guard let feed=sessions,let stamp=body["questionKey"]as? String else{throw ContinuityError.stale}
-            await feed.hideQuestion(stamp)
-            return true
+        case "markQuestion":
+            guard let feed=sessions,let stamp=body["questionKey"]as? String,let id=body["id"]as? String,
+                  let handled=body["handled"]as? Bool else{throw ContinuityError.stale}
+            try await feed.markQuestion(id:id,stamp:stamp,handled:handled)
+            return sessions===feed
         case "sessionHost":
             guard let feed=sessions else {throw ContinuityError.stale}
             let host=try await QuestionRoute.terminalWindow(body,sessions:feed){self.sessions===feed}
@@ -254,6 +274,11 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let feed=sessions
             let active=monitor
             do {
+                if body["slackRoute"] != nil {
+                    return try await SlackRouting.open(body,defaults:defaults){
+                        self.monitor===active && self.sessions===feed
+                    }
+                }
                 return try await QuestionRoute.open(body,defaults:defaults,sessions:feed){
                     self.monitor===active && self.sessions===feed
                 }
@@ -319,13 +344,10 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             var writable:String?
             if let folder, !MemoryAccess.standard.matches(folder), input["manage"] as? Bool==true {
                 if Preferences.load(defaults)?.writeFolder != folder {
-                    guard window.attachedSheet==nil else {throw ContinuityError.busy}
-                    let confirm=NSAlert()
-                    confirm.messageText=text("이 폴더에 새 지식을 저장할까요?","Save new knowledge in this folder?")
-                    confirm.informativeText=text("분류 폴더와 편집 이력을 보관하는 숨김 폴더 .stillflow를 추가합니다. 기존 문서는 그대로 둡니다. 동기화나 자동화로 새 메모가 공유될 수 있습니다. 다른 도구가 inbox를 자동 처리하면 취소하세요.","Stillflow adds missing sections and .stillflow for history. Existing files stay in place. Notes may sync with others. Cancel if another tool automatically processes inbox.")+"\n\n"+folder
-                    confirm.addButton(withTitle:text("취소","Cancel"))
-                    confirm.addButton(withTitle:text("이 폴더 사용","Use this folder"))
-                    guard await confirm.beginSheetModal(for:window) == .alertSecondButtonReturn else {throw ContinuityError.unavailable}
+                    guard await hub.confirm(text("이 폴더에 새 지식을 저장할까요?","Save new knowledge in this folder?"),
+                        text("분류 폴더와 편집 이력을 보관하는 숨김 폴더 .stillflow를 추가합니다. 기존 문서는 그대로 둡니다. 동기화나 자동화로 새 메모가 공유될 수 있습니다. 다른 도구가 inbox를 자동 처리하면 취소하세요.","Stillflow adds missing sections and .stillflow for history. Existing files stay in place. Notes may sync with others. Cancel if another tool automatically processes inbox.")+"\n\n"+folder,
+                        text("이 폴더 사용","Use this folder"),language=="en")
+                    else {throw ContinuityError.unavailable}
                 }
                 try MemoryAccess(root:URL(fileURLWithPath:folder,isDirectory:true)).enableInPlace()
                 writable=folder

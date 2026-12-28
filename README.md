@@ -42,8 +42,9 @@ Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/dow
 
 | Where the question came from | How to respond |
 | --- | --- |
-| Tracked Orca task | If Stillflow verifies the original conversation, choose **Review reply**. Check the destination, edit the exact message and choose **Send via Orca**. The bot can act on your reply. |
-| Request detected in a bot conversation | Choose **Open original conversation in Orca** and reply there. If you have a draft, you can copy it on the way. Opening the conversation sends nothing. |
+| Slack question with a bot-provided message location | Choose **Open thread in Slack**. You can copy a draft, then send it yourself in the thread. |
+| Tracked Orca task without a Slack location | If Stillflow verifies the original conversation, choose **Review reply**. Check the destination, edit the exact message and choose **Send via Orca**. The bot can act on your reply. |
+| Bot conversation without a Slack location | Choose **Open original conversation in Orca** and reply there. If you have a draft, you can copy it on the way. Opening the conversation sends nothing. |
 | Codex or Claude desktop | Codex opens the matching thread when verified. Stillflow can bring an identified Claude app forward. Select the conversation there. |
 | Claude Code or Codex CLI | Open the matching terminal, then paste your reply or select an option. Handle execution approvals in the original window. |
 | A task you added | Your reply stays on this Mac. |
@@ -54,12 +55,22 @@ Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/dow
 <summary>Missing a question or having trouble opening a window?</summary>
 
 - **Source settings → Detect requests in bot conversations** is off by default. It checks the last bot response in each conversation active within 24 hours for explicit requests. This can include shared conversations. A tracked question in the same thread takes priority. Enable this again when you switch bots.
-- Later messages or ambiguous wording can hide a question. For important decisions, ask the bot to register a task awaiting your reply in the original conversation. **Hide this request** lasts until you quit the app.
+- Later messages or ambiguous wording can hide a question. For important decisions, ask the bot to register a task awaiting your reply in the original conversation.
 - If Orca is minimized or has multiple windows, follow the message by the button and check the conversation title. If the question or connection has changed, refresh before trying again.
 - Terminal, iTerm2 and Ghostty 1.4 or later with tty and PID support may request macOS Automation access. cmux needs a reachable CLI with surface tty information. tmux needs one attached client on its default server and a supported outer terminal. For ambiguous, remote or restored sessions, open the right window yourself. Stillflow never types into a terminal or presses Return.
 - Interviews follow the connected bot’s own workflow. If it supports interviews, enable **Source settings → Interview questions and answers** to browse previous records in **Memory → Decisions**.
 
 </details>
+
+### Answer in Slack
+
+1. Connect a Slack-enabled Orca bot. In **Profile** or **Rules & delivery**, select **Review setup**. Expand **Review bot instructions** to inspect the change before choosing **Connect**. [Preview the confirmation](media/slack-en.png).
+2. To include questions outside tracked work, also enable **Source settings → Detect requests in bot conversations**. This is a separate choice for the selected bot.
+3. Open a linked question in Slack. The bot can report a direct reply from the owner to that specific message. Stillflow then removes the question from **Your turn**. A new question in the same thread can appear again.
+
+A queued post or a scheduled summary may have no confirmed message location. A link in the body might just be a reference. In these cases, use the original Orca conversation. If you already answered, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. These marks last up to 24 hours and do not complete the underlying task.
+
+**Remove question tracking** removes the local helper and the section it added to the bot’s instructions. The bot’s own Slack connection stays in place. A new local agent includes setup guidance and can use tracking once connected to a Slack-enabled Orca bot.
 
 ### While you’re in another app
 

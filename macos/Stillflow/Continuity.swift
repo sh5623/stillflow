@@ -267,7 +267,8 @@ struct ContinuityStore: Sendable {
         at: file, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       try regular(file, directory: true)
       for part in [
-        "state", "skills/handoff", "skills/interview", "skills/classify", "skills/verify", "memory",
+        "state", "skills/handoff", "skills/interview", "skills/classify", "skills/verify",
+        "skills/slack", "memory",
         "inbox",
       ] {
         try fm.createDirectory(
