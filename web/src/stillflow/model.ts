@@ -33,7 +33,15 @@ export type Item = {
   stage: Stage;
   start: number | null;
   updated: number | null;
-  live?: { sources: string[]; project: string; stale: boolean; questions?: LiveRow["questions"] };
+  live?: {
+    questionKey?: string | undefined;
+    approval?: boolean;
+    client?: LiveRow["client"];
+    sources: string[];
+    project: string;
+    stale: boolean;
+    questions?: LiveRow["questions"];
+  };
   source: "manual" | "live" | "orca" | "record" | "question" | "memory";
   details: string[];
   links: string[];

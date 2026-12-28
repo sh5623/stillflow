@@ -1,3 +1,4 @@
+import { NotificationSettings } from "./NotificationSettings";
 import { DecisionContext } from "./DecisionContext";
 import type { Drafts } from "./ReplyPath";
 import "./decisions.css";
@@ -512,9 +513,25 @@ function Board({
       }
     };
     const settings = () => show("settings");
+    const yourTurn = () => {
+      refresh();
+      if (
+        seed ||
+        busy ||
+        document.querySelector("dialog[open]") ||
+        inForm ||
+        desk ||
+        document.querySelector("textarea:focus")
+      )
+        return;
+      pickSpace("all");
+      show("mine");
+    };
+    window.addEventListener("stillflow-your-turn", yourTurn);
     window.addEventListener("keydown", key);
     window.addEventListener("stillflow-settings", settings);
     return () => {
+      window.removeEventListener("stillflow-your-turn", yourTurn);
       window.removeEventListener("keydown", key);
       window.removeEventListener("stillflow-settings", settings);
     };
@@ -685,8 +702,15 @@ function Board({
         )}
         {!m && t.stage === "reply" && (
           <ReplyPath
-            key={JSON.stringify([t.id, entry?.replyEvent, t.live?.questions])}
+            key={JSON.stringify([
+              t.id,
+              entry?.replyEvent,
+              t.live?.questionKey,
+              t.live?.questions,
+              t.live?.stale,
+            ])}
             drafts={replies.current}
+            notify={message}
             item={t}
             entry={entry}
             l={l}
@@ -831,6 +855,7 @@ function Board({
   }
   const settings = (
     <div className="sf-form sf-settings" aria-busy={busy}>
+      {desktop && <NotificationSettings l={l} linked={!!(sources?.orca || sources?.ledgers)} />}
       <label>
         {l("화면 언어", "Language")}
         <Picker
@@ -1343,6 +1368,9 @@ function Board({
                   </details>
                 )}
               </>
+            )}
+            {desktop && pane === "mine" && !focus && (
+              <NotificationSettings compact l={l} linked={!!(sources?.orca || sources?.ledgers)} />
             )}
             {msg && <output className="sf-call">{msg}</output>}
           </section>

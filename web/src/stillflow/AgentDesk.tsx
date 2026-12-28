@@ -321,23 +321,25 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
       </small>
       <label>{l("담당 AI", "Manager")}</label>
       <div className="ag-choices">
-        {(["claude", "codex", "orca"] as Provider[]).map((key) => (
-          <button
-            type="button"
-            key={key}
-            aria-pressed={key === provider}
-            onClick={() => {
-              if (key === provider) return;
-              setProvider(key);
-              pickModel("");
-              pickEffort("");
-              setModels([]);
-              testedWith("");
-            }}
-          >
-            {key === "orca" ? l("기존 Orca 봇", "Existing Orca bot") : providerName(key)}
-          </button>
-        ))}
+        {(["claude", "codex", "orca"] as Provider[])
+          .filter((key) => key !== "orca" || hub.state.orca || p?.provider === "orca")
+          .map((key) => (
+            <button
+              type="button"
+              key={key}
+              aria-pressed={key === provider}
+              onClick={() => {
+                if (key === provider) return;
+                setProvider(key);
+                pickModel("");
+                pickEffort("");
+                setModels([]);
+                testedWith("");
+              }}
+            >
+              {key === "orca" ? l("기존 Orca 봇", "Existing Orca bot") : providerName(key)}
+            </button>
+          ))}
       </div>
       {isOrca ? (
         <div className="ag-call">
@@ -468,35 +470,37 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
                 </select>
               </label>
             </div>
-            <div className="ag-row">
-              <button
-                className="sf-soft"
-                type="button"
-                onClick={() =>
-                  void run({ op: "models", provider }, (r) => {
-                    setModels(r.models ?? []);
-                    if (r.models?.length) pickEffort("");
-                  })
-                }
-              >
-                {l("Orca에서 모델 목록 확인", "List models from Orca")}
-              </button>
-              {models.length > 0 && (
-                <select
-                  aria-label={l("모델 선택", "Select a model")}
-                  value={model}
-                  onChange={(e) => {
-                    pickModel(e.target.value);
-                    pickEffort("");
-                  }}
+            {hub.state.orca && (
+              <div className="ag-row">
+                <button
+                  className="sf-soft"
+                  type="button"
+                  onClick={() =>
+                    void run({ op: "models", provider }, (r) => {
+                      setModels(r.models ?? []);
+                      if (r.models?.length) pickEffort("");
+                    })
+                  }
                 >
-                  <option value="">{l("기본값", "Default")}</option>
-                  {models.map((m) => (
-                    <option key={m.id}>{m.id}</option>
-                  ))}
-                </select>
-              )}
-            </div>
+                  {l("Orca에서 모델 목록 확인", "List models from Orca")}
+                </button>
+                {models.length > 0 && (
+                  <select
+                    aria-label={l("모델 선택", "Select a model")}
+                    value={model}
+                    onChange={(e) => {
+                      pickModel(e.target.value);
+                      pickEffort("");
+                    }}
+                  >
+                    <option value="">{l("기본값", "Default")}</option>
+                    {models.map((m) => (
+                      <option key={m.id}>{m.id}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}{" "}
             <small>
               {l(
                 "모델 ID를 직접 적거나 비워 두세요. 지원하는 effort는 모델마다 다릅니다.",
@@ -570,7 +574,7 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
           </small>
         </>
       )}
-      {p && !isOrca && p.provider !== "orca" && (
+      {hub.state.orca && p && !isOrca && p.provider !== "orca" && (
         <details className="ag-connect">
           <summary>
             {l("Orca 봇으로 연결해 Slack에서 사용", "Use this profile with Orca and Slack")}
@@ -1408,22 +1412,13 @@ export default function AgentDesk({
               <Steps step={0} l={l} />
               <h2>{l("담당 agent를 정해 보세요", "Choose a manager")}</h2>
               <Paths
-                available
+                available={hub.state.orca}
                 l={l}
                 choose={(choice) => {
                   if (choice === "board") exit();
-                  else if (choice === "existing" && !hub.state.orca) connect();
                   else setRoute(choice);
                 }}
               />
-              {!hub.state.orca && (
-                <small>
-                  {l(
-                    "기존 봇은 먼저 출처 설정에서 Orca 프로필을 연결하세요.",
-                    "To use an existing bot, link an Orca profile in Sources first.",
-                  )}
-                </small>
-              )}
             </div>
           ) : ready && justCreated ? (
             <Ready

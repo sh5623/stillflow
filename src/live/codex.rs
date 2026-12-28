@@ -19,6 +19,12 @@ const WINDOW: u64 = 4 * 1024 * 1024;
 const RECORD: usize = 128 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Cursor {
+    #[serde(default)]
+    client: Option<String>,
+    #[serde(default)]
+    device: u64,
+    #[serde(default)]
+    approval: bool,
     id: String,
     inode: u64,
     offset: u64,
@@ -222,6 +228,7 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
     match p["type"].as_str().unwrap_or_default() {
         "task_started" | "turn_started" => {
             c.turn = turn.filter(|x| valid_id(x)).map(String::from);
+            c.approval = false;
             c.pending.clear();
             c.started = time;
             c.state = "running".into()
@@ -230,6 +237,7 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
         "task_complete" | "turn_complete" | "turn_completed" => c.state = "done".into(),
         "turn_aborted" | "task_aborted" | "turn_failed" => c.state = "issue".into(),
         "request_user_input" | "exec_approval_request" | "apply_patch_approval_request" => {
+            c.approval = p["type"] != "request_user_input";
             c.state = "reply".into()
         }
         "user_message" | "item_started" | "item_completed"
@@ -240,7 +248,17 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
         _ => {}
     }
     if matches!(c.state.as_str(), "done" | "issue") {
+        c.approval = false;
         c.pending.clear()
+    }
+}
+fn client(meta: &Value) -> Option<String> {
+    let source = meta["source"].as_str()?;
+    let origin = meta["originator"].as_str().unwrap_or_default();
+    match (source, origin) {
+        ("vscode" | "desktop", "Codex Desktop" | "codex-desktop") => Some("codex-app".into()),
+        ("cli", _) => Some("terminal".into()),
+        _ => None,
     }
 }
 fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cursor> {
@@ -277,6 +295,9 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
         }
         let project = project_name(p["cwd"].as_str().unwrap_or_default());
         Cursor {
+            device: m.dev(),
+            client: client(p),
+            approval: false,
             id: id.to_owned(),
             inode: m.ino(),
             offset: 0,
@@ -340,6 +361,8 @@ pub(super) fn scan(
                 &c.state
             };
             out.push(Session {
+                client: c.client.clone(),
+                approval: c.approval && c.state == "reply",
                 id: c.id.clone(),
                 provider: "codex".into(),
                 questions: c.pending.iter().map(|p| p.question.clone()).collect(),
@@ -366,6 +389,9 @@ mod tests {
     #[test]
     fn asynchronous_questions_survive_activity_and_clear_by_call_and_index() {
         let mut cursor = Cursor {
+            device: 1,
+            client: None,
+            approval: false,
             id: "demo".into(),
             inode: 1,
             offset: 0,
@@ -472,5 +498,20 @@ mod tests {
         writeln!(f, "{}", event("task_started", "c")).unwrap();
         assert_eq!(scan(&root, c, now + 1000).unwrap().0[0].state, "running");
         fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn distinguish_terminal_from_desktop_and_other_clients() {
+        assert_eq!(
+            client(&json!({"source":"cli","originator":"codex-tui"})).as_deref(),
+            Some("terminal")
+        );
+        assert_eq!(
+            client(&json!({"source":"vscode","originator":"Codex Desktop"})).as_deref(),
+            Some("codex-app")
+        );
+        assert!(client(&json!({"source":"vscode","originator":"extension"})).is_none());
+        assert!(
+            client(&json!({"source":{"subagent":"sample"},"originator":"Codex Desktop"})).is_none()
+        );
     }
 }

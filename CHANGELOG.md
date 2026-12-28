@@ -1,5 +1,14 @@
 # Releases
 
+## [0.6.0](https://github.com/sh5623/stillflow/releases/tag/v0.6.0)
+
+- See pending tasks from the menu bar and Dock. Opt into private macOS alerts for new requests. Quit with ⌘Q to stop background checks.
+
+- Edit and review the exact reply in the task panel. Keep internal IDs and question text out of outgoing replies.
+- Distinguish acceptance from an observed agent response. Copy a clean reply to use in the original app.
+- Distinguish desktop and terminal sessions. Navigate to supported local windows, tmux panes and cmux surfaces when identifiable.
+- Keep optional provider controls out of local-only setup.
+
 ## [0.5.1](https://github.com/sh5623/stillflow/releases/tag/v0.5.1)
 
 - One Your turn panel separates urgent replies from optional knowledge review. History is available in Memory.

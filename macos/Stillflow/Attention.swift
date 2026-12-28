@@ -1,0 +1,155 @@
+import AppKit
+import UserNotifications
+
+@MainActor final class Attention: NSObject, UNUserNotificationCenterDelegate {
+  private let defaults = UserDefaults.standard
+  private let center = UNUserNotificationCenter.current()
+  private var item: NSStatusItem?
+  private var ledger = ReminderState()
+  private var count = 0
+  private var permission: UNAuthorizationStatus = .notDetermined
+  private var previousCount: Int?
+  private let noticeID = "stillflow.your-turn"
+  var openTurn: (() -> Void)?
+  var openSettings: (() -> Void)?
+  var botNotices: Bool { defaults.object(forKey: "botNotices") as? Bool ?? true }
+  var enabled: Bool { defaults.object(forKey: "notifyReplies") as? Bool ?? true }
+  var menuVisible: Bool { defaults.object(forKey: "menuIndicator") as? Bool ?? true }
+  var keepRunning: Bool { menuVisible && (defaults.object(forKey: "keepRunning") as? Bool ?? true) }
+  var dock: Bool { defaults.object(forKey: "dockIndicator") as? Bool ?? true }
+  private func l(_ ko: String, _ en: String) -> String {
+    defaults.string(forKey: "language") == "ko" ? ko : en
+  }
+  func start() {
+    center.delegate = self
+    refreshMenu()
+    Task { await loadPermission() }
+  }
+  func loadPermission() async {
+    permission = await center.notificationSettings().authorizationStatus
+    refreshMenu()
+  }
+  func settings() -> [String: Any] {
+    let status =
+      permission == .denied ? "denied" : permission == .notDetermined ? "unknown" : "allowed"
+    return [
+      "permission": status, "notices": enabled && status == "allowed", "menu": menuVisible,
+      "dock": dock, "background": keepRunning, "bots": botNotices,
+    ]
+  }
+  func change(_ body: [String: Any]) async -> [String: Any] {
+    let value = body["value"] as? Bool ?? false
+    switch body["option"] as? String {
+    case "notices":
+      if value && permission == .notDetermined {
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
+      }
+      defaults.set(value, forKey: "notifyReplies")
+      if !value { clear() }
+    case "permissions":
+      if let url = URL(
+        string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+      {
+        NSWorkspace.shared.open(url)
+      }
+    case "bots": defaults.set(value, forKey: "botNotices")
+    case "menu": defaults.set(value, forKey: "menuIndicator")
+    case "background": defaults.set(value, forKey: "keepRunning")
+    case "dock": defaults.set(value, forKey: "dockIndicator")
+    default: break
+    }
+    await loadPermission()
+    return settings()
+  }
+  func reset() {
+    ledger = ReminderState()
+    count = 0
+    previousCount = nil
+    clear()
+    refreshMenu()
+  }
+  func refreshMenu() {
+    NSApp.dockTile.badgeLabel = dock && count > 0 ? String(count) : nil
+    if !menuVisible {
+      if let item {
+        NSStatusBar.system.removeStatusItem(item)
+        self.item = nil
+      }
+      return
+    }
+    if item == nil {
+      let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+      let image =
+        Bundle.main.url(forResource: "MenuIcon", withExtension: "svg").flatMap {
+          NSImage(contentsOf: $0)
+        } ?? NSImage(systemSymbolName: "tray", accessibilityDescription: "Stillflow")
+      image?.size = NSSize(width: 18, height: 18)
+      image?.isTemplate = true
+      status.button?.image = image
+      status.button?.imagePosition = .imageLeading
+      status.button?.target = self
+      status.button?.action = #selector(clicked)
+      status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+      item = status
+    }
+    item?.button?.title = count > 0 ? " " + String(count) : ""
+    item?.button?.toolTip = l("Stillflow · 내 차례 ", "Stillflow · Your turn ") + String(count)
+    item?.button?.setAccessibilityLabel(item?.button?.toolTip)
+  }
+  @objc private func clicked() {
+    if NSApp.currentEvent?.type == .rightMouseUp
+      || NSApp.currentEvent?.modifierFlags.contains(.control) == true
+    {
+      let menu = NSMenu()
+      for (name, action) in [
+        (l("내 차례 열기", "Open Your turn"), #selector(open)),
+        (l("알림 설정…", "Notification settings…"), #selector(configure)),
+        (l("Stillflow 종료", "Quit Stillflow"), #selector(quit)),
+      ] {
+        let option = menu.addItem(withTitle: name, action: action, keyEquivalent: "")
+        option.target = self
+      }
+      if let button = item?.button {
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+      }
+    } else {
+      open()
+    }
+  }
+  @objc private func open() { openTurn?() }
+  @objc private func configure() { openSettings?() }
+  @objc private func quit() { NSApp.terminate(nil) }
+  func clear() {
+    center.removePendingNotificationRequests(withIdentifiers: [noticeID])
+    center.removeDeliveredNotifications(withIdentifiers: [noticeID])
+  }
+  func apply(_ result: PendingWork, foreground: Bool) {
+    let outcome = ledger.update(result, now: Date(), visible: foreground, botNotices: botNotices)
+    count = outcome.count
+    if count != previousCount {
+      previousCount = count
+      refreshMenu()
+      if count == 0 { clear() }
+    }
+    guard outcome.alert, !foreground, enabled, permission == .authorized else { return }
+    let body = UNMutableNotificationContent()
+    body.title = l("내 차례", "Your turn")
+    body.body = l(
+      "답변이 필요한 일이 " + String(count) + "건 있습니다. 눌러서 확인하세요.",
+      count == 1
+        ? "One task needs a reply. Open Stillflow to review it."
+        : String(count) + " tasks need a reply. Open Stillflow to review them.")
+    body.sound = .default
+    let notification = UNNotificationRequest(identifier: noticeID, content: body, trigger: nil)
+    center.add(notification) { _ in }
+  }
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+      Task { @MainActor [weak self] in self?.openTurn?() }
+    }
+    completionHandler()
+  }
+}

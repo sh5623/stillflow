@@ -87,25 +87,25 @@ import UniformTypeIdentifiers
         _ number: Int = 1, approved: Bool = true, changedAfter: Bool = false, ack: Bool = true,
         event: String = "ask.4"
       ) async throws -> String {
-        var checks = 0
-        return try await QuestionRoute.answer(
-          number: number, expected: homeID, event: event, text: "Please review.",
-          defaults: preferences,
-          verify: {
-            checks += 1
-            return changedAfter && checks > 1 ? changed : original
-          }, confirm: { $0 == original && approved },
+        let preview = try await QuestionRoute.prepare(
+          number: number, expected: homeID, event: event, text: "  Please review.  "
+        ) { original }
+        guard approved else { return "cancelled" }
+        return try await QuestionRoute.deliver(
+          preview, token: preview.token, defaults: preferences,
+          verify: { changedAfter ? changed : original },
           send: { args in
             sends += 1
             precondition(
-              args[2] == "orca_session_id:" + homeID && args.last!.hasSuffix("Please review."))
+              args == ["agent", "send", "orca_session_id:" + homeID, "--text", "Please review."])
             return [
               "status": "accepted",
               "receipt": [
                 "orcaSessionId": ack ? homeID : UUID().uuidString, "requestId": "fixture",
               ],
             ]
-          })
+          }
+        ).status
       }
       let cancel = try await submit(approved: false)
       let stale = try? await submit(changedAfter: true)
@@ -113,6 +113,22 @@ import UniformTypeIdentifiers
       check(
         cancel == "cancelled" && stale == nil && prior == nil && sends == 0,
         "cancel and stale questions do not send")
+      let preview = try await QuestionRoute.prepare(
+        number: 1, expected: homeID, event: "ask.4", text: "Reply only"
+      ) { original }
+      let mismatch = try? await QuestionRoute.deliver(
+        preview, token: "other", defaults: preferences, verify: { original },
+        send: { _ in fatalError("wrong token") })
+      check(mismatch == nil, "reject wrong preview token")
+      var result: [String: Any] = [
+        "requestId": "fixture", "turn": "own", "status": "done", "outcome": "success",
+      ]
+      check(
+        QuestionRoute.finished(result, request: "fixture")
+          && !QuestionRoute.finished(result, request: "unrelated"), "response matches exact receipt"
+      )
+      result["turn"] = "shared"
+      check(!QuestionRoute.finished(result, request: "fixture"), "shared turn cannot prove a reply")
       let first = try await submit()
       let repeatSend = try await submit()
       check(
@@ -124,6 +140,98 @@ import UniformTypeIdentifiers
         uncertain == "uncertain" && blocked == "uncertain" && sends == 2,
         "wrong receipt never triggers a second send")
     }
+    do {
+      let sample = """
+        102 99 102 102 ttys009 Mon Jan  5 01:02:03 2026 /usr/local/bin/claude
+        99 90 99 102 ttys009 Mon Jan  5 01:02:01 2026 -/bin/zsh
+        90 1 90 0 ?? Mon Jan  5 01:01:00 2026 /Applications/Ghostty.app/Contents/MacOS/ghostty
+        """
+      let procs = SessionWindow.parse(sample)
+      let worker = procs[102]!
+      let tty = "/dev/ttys009"
+      check(worker.tty == tty && worker.foreground, "foreground tty")
+      let lineage = SessionWindow.ancestors(worker, table: procs)
+      check(SessionWindow.matchHost(lineage)?.0 == .ghostty, "terminal host via ancestors")
+      var meta: [String: Any] = [
+        "pid": 102, "sessionId": homeID, "procStart": "Mon Jan  5 01:02:03 2026",
+        "status": "waiting",
+      ]
+      check(
+        SessionWindow.verifiedClaude(worker, meta: meta, session: homeID),
+        "exact live Claude process")
+      meta["procStart"] = "Mon Jan 5 01:02:02 2026"
+      check(!SessionWindow.verifiedClaude(worker, meta: meta, session: homeID), "reject reused pid")
+      meta["procStart"] = nil
+      check(
+        !SessionWindow.verifiedClaude(worker, meta: meta, session: homeID),
+        "reject missing process birth")
+      let requested = SessionWindow.FileID(device: 12, inode: 90)
+      func owner(_ output: String) -> Int? {
+        SessionWindow.fileOwner(
+          output, requested: requested,
+          known: [requested, SessionWindow.FileID(device: 12, inode: 91)])
+      }
+      check(owner("p100\nf1\nD0xc\ni90") == 100, "one CLI owns rollout")
+      check(owner("p100\nf1\nD0xc\ni90\np200\nf5\nD0xc\ni90") == nil, "refuse two owners")
+      check(
+        owner("p100\nf1\nD0xc\ni90\nf7\nD0xc\ni91") == nil,
+        "refuse client hosting multiple sessions")
+      check(owner("p100\nf1\nD0xb\ni90") == nil, "same inode on different device")
+      let panes = "$1|%7|/dev/ttys009|99|0\n$1|%3|/dev/ttys008|122|0"
+      let client = "$1|/dev/ttys005|55|0"
+      func pane(_ clients: String, _ ancestors: Set<Int> = [99, 102]) -> SessionWindow.Pane? {
+        SessionWindow.matchPane(panes: panes, clients: clients, sessionTTY: tty, lineage: ancestors)
+      }
+      check(
+        pane(client)?.arguments == ["switch-client", "-c", "/dev/ttys005", "-t", "%7"],
+        "unique local tmux client")
+      check(
+        pane(client + "\n$1|/dev/ttys003|56|0") == nil && pane("") == nil,
+        "ambiguous and detached tmux")
+      check(pane(client, [102]) == nil, "unrelated pane owner")
+      let win = UUID().uuidString
+      let ws = UUID().uuidString
+      let sid = UUID().uuidString
+      let row = ["id": sid, "type": "terminal", "tty": tty]
+      func surface(_ rows: [[String: String]]) throws -> SessionWindow.Surface? {
+        let data = try JSONSerialization.data(withJSONObject: [
+          "windows": [["id": win, "workspaces": [["id": ws, "panes": [["surfaces": rows]]]]]]
+        ])
+        return try SessionWindow.matchSurface(data, sessionTTY: tty)
+      }
+      check(
+        try surface([row])?.arguments == [
+          "--window", win, "focus-panel", "--workspace", ws, "--panel", sid,
+        ], "cmux exact surface and workspace")
+      check(try surface([row, row]) == nil, "ambiguous cmux surfaces")
+      check(
+        try surface([["id": sid, "type": "browser", "tty": tty]]) == nil, "exclude cmux browser")
+      for host in [SessionWindow.Host.terminal, .iterm, .ghostty] {
+        let script = try SessionWindow.script(host: host, path: tty, foreground: 102)
+        check(
+          script.contains(tty) && !script.contains("do script") && !script.contains("write text")
+            && !script.contains("keystroke"), "navigation only " + host.rawValue)
+        check(
+          (try? SessionWindow.script(host: host, path: tty + "\n", foreground: 102)) == nil,
+          "reject malformed tty " + host.rawValue)
+      }
+    }
+    let prompt = SessionFeed.questionKey(
+      id: "codex:example", updated: 1, cursor: ["pending": [["call": "sample", "index": 0]]])
+    check(
+      prompt
+        == SessionFeed.questionKey(
+          id: "codex:example", updated: 5, cursor: ["pending": [["call": "sample", "index": 0]]]),
+      "async answers survive unrelated events")
+    check(
+      prompt
+        != SessionFeed.questionKey(
+          id: "codex:example", updated: 5, cursor: ["pending": [["call": "sample", "index": 1]]]),
+      "new question invalidates old answers")
+    check(
+      SessionFeed.questionKey(id: "claude:example", updated: 10, cursor: nil)
+        != SessionFeed.questionKey(id: "claude:example", updated: 11, cursor: nil),
+      "Claude prompts isolated")
     let requestID = UUID().uuidString
     for shared in [false, true] {
       var sent = ""

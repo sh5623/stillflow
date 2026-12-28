@@ -1,5 +1,8 @@
 export type LiveRow = {
   id: string;
+  questionKey?: string;
+  approval?: boolean;
+  client?: "terminal" | "codex-app" | "claude-app";
   title: string;
   project: string;
   agents: Array<string>;

@@ -11,6 +11,7 @@ import {
   type Profile,
   type Studio,
 } from "./continuity";
+import { SourceForm } from "./Forms";
 import { Onboarding, Paths } from "./Welcome";
 import AgentDesk from "./AgentDesk";
 
@@ -69,7 +70,8 @@ it("offers optional setup and preserves a non-agent board", () => {
   const html = renderToStaticMarkup(<Paths l={localize} available={false} choose={() => {}} />);
   expect(html).toContain("Just the board");
   expect(html).toContain("Create an agent");
-  expect(html).toContain("disabled");
+  expect(html).not.toContain("Connect an existing bot");
+  expect(html).not.toMatch(/Orca|Slack/);
 });
 it("preserves a linked bot selection during first-run onboarding without auto-enabling hooks", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -212,4 +214,89 @@ it("prefers the actual tool and leaves ambiguous recipients unset", () => {
   expect(sourceRecipient(["orca", "agent"], ["Codex"])).toBe("codex");
   expect(sourceRecipient(["agent"], ["agent"])).toBeUndefined();
   expect(sourceRecipient(["codex"], ["Claude"])).toBeUndefined();
+});
+
+it("keeps provider-specific buttons out of a local-only profile and source setup", () => {
+  const local = { ...studio, orca: false };
+  for (const start of [{ tab: "setup" as const }, {}]) {
+    const html = renderToStaticMarkup(
+      <AgentDesk
+        start={start}
+        hub={{ state: local, error: false, dispatch: vi.fn() }}
+        l={localize}
+        exit={() => {}}
+        connect={() => {}}
+      />,
+    );
+    expect(html).not.toMatch(/Orca|Slack/);
+  }
+  const source = {
+    profile: "opaque",
+    profiles: ["opaque"],
+    claude: true,
+    codex: true,
+    orca: false,
+    orcaAgents: false,
+    ledgers: false,
+    folder: "builtin",
+    cli: true,
+    configured: true,
+  };
+  for (const cli of [true, false]) {
+    const form = renderToStaticMarkup(
+      <SourceForm
+        initial={{ ...source, cli }}
+        first={false}
+        l={localize}
+        onApply={async () => {}}
+      />,
+    );
+    expect(form).not.toMatch(/Orca|Slack|Interview questions/);
+    expect(form.includes("Add integration")).toBe(cli);
+  }
+  const configured = renderToStaticMarkup(
+    <SourceForm
+      initial={{ ...source, orca: true }}
+      first={false}
+      l={localize}
+      onApply={async () => {}}
+    />,
+  );
+  expect(configured).toContain("Orca");
+});
+it("shows optional services after explicit discovery without enabling them", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const save = vi.fn(async () => {});
+  try {
+    await act(async () =>
+      root.render(
+        <SourceForm
+          initial={{
+            profile: "mock",
+            profiles: ["mock"],
+            claude: true,
+            codex: false,
+            orca: false,
+            orcaAgents: false,
+            ledgers: false,
+            folder: "builtin",
+            cli: true,
+            configured: true,
+          }}
+          first={false}
+          l={localize}
+          onApply={save}
+        />,
+      ),
+    );
+    await act(async () => node.querySelector<HTMLButtonElement>(".sf-integration-toggle")!.click());
+    expect(node.textContent).toContain("Orca");
+    expect(node.querySelector<HTMLInputElement>('[aria-label="Orca"] input')!.checked).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });

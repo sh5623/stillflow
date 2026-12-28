@@ -20,6 +20,8 @@ const MAX_WORD: usize = 24; // 토큰·키처럼 끊김 없이 긴 문자열 차
 #[serde(rename_all = "camelCase")]
 struct Meta {
     pid: u32,
+    entrypoint: Option<String>,
+    waiting_for: Option<serde_json::Value>,
     session_id: String,
     cwd: String,
     started_at: i64,
@@ -135,6 +137,19 @@ fn to_session(meta: Meta, process_start: &str, now: i64) -> Option<Session> {
         _ => "waiting",
     };
     Some(Session {
+        // Without an explicit input prompt we cannot distinguish a menu or
+        // permission dialog. Only offer navigation in that case.
+        approval: state == "reply"
+            && !meta
+                .waiting_for
+                .as_ref()
+                .and_then(|x| x.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("input needed")),
+        client: match meta.entrypoint.as_deref() {
+            Some("cli") => Some("terminal".into()),
+            Some("claude-desktop" | "claude-code-desktop" | "desktop") => Some("claude-app".into()),
+            _ => None,
+        },
         id: meta.session_id,
         provider: "claude".to_owned(),
         questions: vec![],

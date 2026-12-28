@@ -1,5 +1,5 @@
 import { ArrowUpRight, Copy, Send, Check } from "lucide-react";
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { request } from "@/desktop/bridge";
 import type { Entry } from "@/lib/api/generated/Entry";
 import type { Item } from "./model";
@@ -11,12 +11,18 @@ export const canHandoff = (t: Item) =>
   !["question", "memory"].includes(t.source) &&
   t.stage !== "reply";
 export type Drafts = Map<string, { body: string; picks: Record<number, number>; result?: string }>;
-type Props = { drafts?: Drafts; item: Item; l: Localize; entry?: Entry | undefined };
+type Props = {
+  notify?: (message: string) => void;
+  drafts?: Drafts;
+  item: Item;
+  l: Localize;
+  entry?: Entry | undefined;
+};
 export function SlackLinks({ item, l }: Props) {
   return item.links.map((url, i) => (
     <a key={url} className="sf-solid" href={url} target="_blank" rel="noopener noreferrer">
-      {l("Slack 원문 열기", "Open Slack reference")} {item.links.length > 1 ? i + 1 : ""}{" "}
-      <ArrowUpRight size={16} />
+      {l("관련 Slack 대화 열기", "Open related Slack conversation")}{" "}
+      {item.links.length > 1 ? i + 1 : ""} <ArrowUpRight size={16} />
     </a>
   ));
 }
@@ -26,72 +32,259 @@ export function destination(t: Item, e?: Entry) {
     const chats = e.links.filter((x) => x.startsWith("chat:"));
     if (chats.length === 1) return { kind: "job", chat: chats[0]!.slice(5) };
   }
+  if (/^claude:[\da-f-]{36}$/i.test(t.id) && t.live?.sources.includes("claude"))
+    return { kind: "terminal" };
   if (/^codex:[\da-f-]{36}$/i.test(t.id) && t.live?.sources.includes("codex"))
-    return { kind: "codex" };
+    return t.live.client === "codex-app"
+      ? { kind: "codex" }
+      : t.live.client === "terminal"
+        ? { kind: "terminal" }
+        : undefined;
   if (/^orca:[\da-f-]{36}$/i.test(t.id) && t.live?.sources.includes("orca"))
     return { kind: "orca" };
 }
-export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
-  const key = JSON.stringify([
+export function replyBody(
+  prompts: NonNullable<NonNullable<Item["live"]>["questions"]>,
+  picks: Record<number, number>,
+  text: string,
+) {
+  const choices = prompts.flatMap((q, i) => {
+    const selected = picks[i];
+    if (selected === undefined) return [];
+    const label = q.options[selected]?.trim();
+    return label ? [(prompts.length > 1 ? String(i + 1) + ". " : "") + label] : [];
+  });
+  return [...choices, text.trim()].filter(Boolean).join("\n");
+}
+type Preview = { initial: string; token: string; title: string; text: string };
+type Result = {
+  ok: boolean;
+  delivery?: string;
+  error?: string;
+  receipt?: string;
+} & Partial<Preview>;
+export function draftKey(t: Item, e?: Entry) {
+  const externalEvent = e?.replyEvent?.replace(/\.[0-9]+$/, "");
+  return JSON.stringify([
     t.id,
-    e?.replyEvent,
+    externalEvent ?? t.live?.questionKey ?? t.updated,
     e?.links?.filter((k) => k.startsWith("chat:")),
     t.live?.questions,
   ]);
+}
+export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
+  const key = draftKey(t, e);
   const cached = drafts?.get(key);
   const [sent, mark] = useState(cached?.result ?? "");
   const [picks, pick] = useState<Record<number, number>>(cached?.picks ?? {});
   const direct = !!e?.replyEvent && destination(t, e)?.kind === "job" && t.live?.stale !== true;
-  const locked = sent === "accepted" || sent === "uncertain" || sent === "sending";
+  const [review, show] = useState<Preview>();
+  const [prior, wasSent] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  const mounted = useRef(false);
+  const gate = useRef(false);
+  const discard = (token: string) =>
+    void request("agent", { op: "discardReply", token }).catch(() => {});
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (!review) return;
+    panel.current?.focus({ preventScroll: true });
+    panel.current?.scrollIntoView?.({ block: "nearest" });
+    return () => {
+      if (!gate.current) discard(review.token);
+    };
+  }, [review?.token]);
+  const finished = ["accepted", "uncertain", "responded"].includes(sent);
+  const locked = finished || sent === "sending" || sent === "checking" || !!review;
   const prompts = t.live?.questions ?? [];
-  const chosen = prompts.flatMap((q, i) => {
-    const pos = picks[i];
-    return pos !== undefined && q.options[pos]
-      ? [String(i + 1) + ". " + q.title + " — " + q.options[pos]]
-      : [];
-  });
   const [state, set] = useState<"ready" | "working" | "failed">("ready");
   const [draft, write] = useState(cached?.body ?? "");
-  const answer = [...chosen, draft.trim()].filter(Boolean).join("\n");
+  const answer = replyBody(prompts, picks, draft);
   function updateDraft(body: string, choices: Record<number, number>) {
     drafts?.set(key, { body, picks: choices });
     write(body);
     pick(choices);
     copied("idle");
   }
-  async function send() {
-    if (!direct || !answer || locked) return;
-    mark("sending");
+  function status(value: string) {
+    if (mounted.current) mark(value);
+    if (["accepted", "responded", "uncertain"].includes(value))
+      drafts?.set(key, { body: draft, picks, result: value });
+  }
+  async function preview() {
+    if (!direct || !answer || locked || gate.current) return;
+    gate.current = true;
+    mark("checking");
     try {
-      const response = await request<{ ok: boolean; delivery?: string; error?: string }>("agent", {
-        op: "answer",
+      const result = await request<Result>("agent", {
+        op: "previewReply",
         id: t.id,
         chat: target?.chat,
         event: e!.replyEvent,
         answer,
       });
-      const status = response.ok
+      if (!mounted.current) {
+        if (result.token) discard(result.token);
+        return;
+      }
+      if (result.ok && result.delivery) {
+        wasSent(true);
+        mark(result.delivery);
+        return;
+      }
+      if (!result.ok || !result.token || result.text !== answer) {
+        status(result.error === "stale" ? "stale" : "failed");
+        return;
+      }
+      mark("");
+      show({
+        initial: result.text,
+        token: result.token,
+        text: result.text,
+        title: result.title || t.title,
+      });
+    } catch {
+      status("failed");
+    } finally {
+      gate.current = false;
+    }
+  }
+  async function send() {
+    if (!direct || !review || !review.text.trim() || finished || gate.current) return;
+    gate.current = true;
+    mark("sending");
+    let attempted = false;
+    try {
+      let token = review.token;
+      if (review.text !== review.initial) {
+        // Edits invalidate the prior review token. Revalidate the question
+        // and bind the exact revised reply before committing once.
+        const text = review.text.trim();
+        const fresh = await request<Result>("agent", {
+          op: "previewReply",
+          id: t.id,
+          chat: target?.chat,
+          event: e!.replyEvent,
+          answer: text,
+        });
+        if (!mounted.current) {
+          if (fresh.token) discard(fresh.token);
+          return;
+        }
+        if (fresh.ok && fresh.delivery) {
+          wasSent(true);
+          mark(fresh.delivery);
+          return;
+        }
+        if (!fresh.ok || !fresh.token || fresh.text !== text) {
+          status(fresh.error === "stale" ? "stale" : "failed");
+          return;
+        }
+        token = fresh.token;
+      }
+      attempted = true;
+      const response = await request<Result>("agent", {
+        op: "answer",
+        id: t.id,
+        token,
+      });
+      const state = response.ok
         ? (response.delivery ?? "uncertain")
         : response.error === "stale"
           ? "stale"
-          : "failed";
-      mark(status);
-      if (status === "accepted" || status === "uncertain")
-        drafts?.set(key, { body: draft, picks, result: status });
+          : response.error === "expired"
+            ? "expired"
+            : "failed";
+      status(state);
+      if (state === "accepted" && response.receipt) {
+        const receipt = response.receipt;
+        void request<Result>("agent", { op: "replyProgress", receipt })
+          .then((r) => {
+            if (r.ok && r.delivery === "responded") {
+              status("responded");
+              if (!mounted.current)
+                notify?.(
+                  l(
+                    "Orca에서 보낸 답변에 대한 처리가 끝났습니다.",
+                    "Orca finished responding to your reply.",
+                  ),
+                );
+            }
+          })
+          .catch(() => {
+            /* Acceptance is still confirmed. */
+          });
+      }
     } catch {
-      mark("uncertain");
-      drafts?.set(key, { body: draft, picks, result: "uncertain" });
+      status(attempted ? "uncertain" : "failed");
+    } finally {
+      gate.current = false;
+      show(undefined);
     }
   }
   const [copy, copied] = useState<"idle" | "ok" | "failed">("idle");
   const target = destination(t, e);
+  const approval = t.live?.approval === true;
+  const [host, foundHost] = useState("");
+  const sessionArgs = {
+    id: t.id,
+    questionKey: t.live?.questionKey,
+    project: t.live?.project ?? "",
+    client: t.live?.client ?? "",
+  };
+  useEffect(() => {
+    if (target?.kind !== "terminal") return;
+    let active = true;
+    foundHost("");
+    void request<string>("sessionHost", sessionArgs)
+      .then((v) => {
+        if (active) foundHost(v);
+      })
+      .catch(() => {
+        if (active) foundHost("unknown");
+      });
+    return () => {
+      active = false;
+    };
+  }, [t.id, t.live?.questionKey, t.live?.project, target?.kind]);
+  const hosts: Record<string, string> = {
+    iterm: "iTerm2",
+    terminal: "Terminal",
+    tmux: "tmux",
+    claude: "Claude",
+    cmux: "cmux",
+    ghostty: "Ghostty",
+  };
+  const terminal = target?.kind === "terminal";
+  const hostName = hosts[host];
+  const canOpen = !!target && (!terminal || !!hostName);
+  const copyOnOpen = copy !== "ok" && canOpen && !direct && !approval && !!answer;
+  const openTitle = terminal
+    ? host === "claude"
+      ? l("Claude 앱 열기", "Open Claude app")
+      : l((hostName ?? "") + " 창 열기", "Open " + (hostName ?? ""))
+    : target?.kind === "job"
+      ? l("Orca에서 질문 열기", "Open question in Orca")
+      : target?.kind === "codex"
+        ? l("Codex에서 대화 열기", "Open thread in Codex")
+        : l("Orca에서 세션 열기", "Open session in Orca");
   const open = async () => {
     set("working");
     try {
+      if (copyOnOpen && !(await copyDraft())) {
+        set("ready");
+        return;
+      }
       const ok = await request<boolean>("openQuestion", {
         id: t.id,
         chat: target?.chat ?? "",
         project: t.live?.project ?? "",
+        ...(terminal || target?.kind === "codex" ? { ...sessionArgs, host } : {}),
       });
       set(ok ? "ready" : "failed");
     } catch {
@@ -99,21 +292,20 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
     }
   };
   async function copyDraft() {
-    const prompts = t.live?.questions?.map((q) => [q.title, ...q.options].join("\n")) ?? [];
-    const text = [
-      ...new Set([t.title, e?.question, ...(e?.options ?? []), ...prompts].filter(Boolean)),
-      draft.trim(),
-    ].join("\n\n");
+    const text = review?.text ?? answer;
+    if (!text || approval) return false;
     try {
-      if (await request<boolean>("copyReply", { text })) copied("ok");
-      else copied("failed");
+      const success = await request<boolean>("copyReply", { text });
+      copied(success ? "ok" : "failed");
+      return success;
     } catch {
       copied("failed");
+      return false;
     }
   }
   return (
     <>
-      {prompts.length > 0 && (
+      {!approval && prompts.length > 0 && (
         <div className="sf-decision-list">
           {prompts.map((q, i) => (
             <section className="kb-prompt" key={i}>
@@ -131,7 +323,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
                         {recommended && <small>{l("추천", "Suggested")}</small>}
                       </>
                     );
-                    return direct ? (
+                    return (
                       <button
                         key={j}
                         type="button"
@@ -147,8 +339,6 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
                         {picks[i] === j && <Check />}
                         {content}
                       </button>
-                    ) : (
-                      <span key={j}>{content}</span>
                     );
                   })}
                 </div>
@@ -158,14 +348,134 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
         </div>
       )}
       <section className="sf-reply-path">
-        {direct ? (
+        {approval ? (
           <>
-            <strong>{l("답변 작성", "Your reply")}</strong>
+            <strong>{l("원래 창에서 확인", "Review in the original window")}</strong>
             <small>
               {l(
-                "선택한 항목과 직접 쓴 답변을 확인한 뒤 원래 Orca 대화에 보냅니다.",
-                "Review your choices and text before sending them to the original Orca thread.",
+                "실행할 작업과 권한을 원래 화면에서 확인하세요.",
+                "Check the action and permissions at the source.",
               )}
+            </small>
+          </>
+        ) : review ? (
+          <div
+            className="sf-send-check"
+            tabIndex={-1}
+            ref={panel}
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape" && sent !== "sending") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                show(undefined);
+              }
+            }}
+          >
+            <small>{l("받는 곳 · 원래 Orca 대화", "Destination · Original Orca thread")}</small>
+            <strong>{review.title}</strong>
+            <label className="sf-edit-final">
+              {l("보낼 답변 · 직접 수정 가능", "Reply · edit before sending")}
+              <textarea
+                rows={Math.min(9, Math.max(3, review.text.split("\n").length + 1))}
+                disabled={sent === "sending"}
+                aria-label={l("보낼 답변", "Final reply")}
+                maxLength={12000}
+                value={review.text}
+                onChange={(ev) => {
+                  const text = ev.target.value;
+                  show({ ...review, text });
+                  updateDraft(text, {});
+                }}
+              />
+            </label>
+            {new TextEncoder().encode(review.text.trim()).length > 16000 && (
+              <small className="sf-danger">
+                {l(
+                  "답변을 16,000바이트 이내로 줄여 주세요.",
+                  "Shorten your reply to 16,000 bytes.",
+                )}
+              </small>
+            )}
+            <small>
+              {l(
+                "봇이 이 답변으로 작업을 시작할 수 있습니다. Slack에도 게시되면 이름 옆에 ‘via Orca’가 표시됩니다.",
+                "The bot may act on this reply. If shared to Slack, it appears with “via Orca” beside your name.",
+              )}
+            </small>
+            <div className="sf-reply-actions">
+              <button
+                type="button"
+                className="sf-soft"
+                disabled={sent === "sending"}
+                onClick={() => show(undefined)}
+              >
+                {l("이전", "Back")}
+              </button>
+              <button
+                type="button"
+                className="sf-solid"
+                disabled={
+                  sent === "sending" ||
+                  !review.text.trim() ||
+                  new TextEncoder().encode(review.text.trim()).length > 16000
+                }
+                onClick={() => void send()}
+              >
+                <Send />
+                {sent === "sending"
+                  ? l("보내는 중…", "Sending…")
+                  : l("Orca로 보내기", "Send via Orca")}
+              </button>
+            </div>
+          </div>
+        ) : finished ? (
+          <div role="status" className="sf-reply-result">
+            <strong>
+              {sent === "responded"
+                ? l("agent 응답 완료", "Agent responded")
+                : sent === "accepted"
+                  ? l("Orca 대화에 접수됨", "Accepted by Orca")
+                  : l("접수 확인 불가", "Delivery unconfirmed")}
+            </strong>
+            <small>
+              {sent === "uncertain"
+                ? l(
+                    "다시 보내기 전에 원래 대화를 확인하세요.",
+                    "Check the original conversation before sending again.",
+                  )
+                : l(
+                    "업무 상태는 원본에서 처리되면 바뀝니다.",
+                    "Task status follows the original conversation.",
+                  )}
+            </small>
+            {prior ? (
+              <small>
+                {l(
+                  "이 질문의 이전 전송 기록입니다. 지금 쓴 내용은 보내지 않았습니다.",
+                  "This is an earlier receipt. Your current draft was not sent.",
+                )}
+              </small>
+            ) : (
+              <p className="sf-message-preview">{answer}</p>
+            )}
+          </div>
+        ) : (
+          <>
+            <strong>
+              {direct
+                ? l("내 답변", "Your reply")
+                : l("원래 대화에서 답하기", "Reply in the original conversation")}
+            </strong>
+            <small>
+              {direct
+                ? l(
+                    "선택한 문구와 직접 쓴 내용만 보냅니다. 전송 전에 확인할 수 있습니다.",
+                    "Review the selected answers and your text before sending.",
+                  )
+                : l(
+                    "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
+                    "Paste the reply or select an option in the original window. No keys are sent.",
+                  )}
             </small>
             <div className="sf-form">
               <textarea
@@ -176,79 +486,107 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
                 value={draft}
                 onChange={(ev) => updateDraft(ev.target.value, picks)}
                 placeholder={l(
-                  "선택지 외에 전할 내용이 있다면 적어 주세요.",
-                  "Add a reply or details for the selected options.",
+                  "답변이나 선택지에 덧붙일 내용을 적어 주세요.",
+                  "Write a reply or add details to your choice.",
                 )}
               />
-              <button
-                className="sf-solid"
-                disabled={!answer || locked || sent === "stale"}
-                onClick={() => void send()}
-              >
-                <Send />
-                {sent === "sending"
-                  ? l("확인 중…", "Checking…")
-                  : sent === "accepted"
-                    ? l("대화에 접수됨", "Accepted by thread")
-                    : l("답변 확인 후 보내기", "Review and send")}
-              </button>
+              {direct && (
+                <button
+                  className="sf-solid"
+                  disabled={!answer || locked}
+                  onClick={() => void preview()}
+                >
+                  {sent === "checking"
+                    ? l("대화 확인 중…", "Checking thread…")
+                    : l("보낼 내용 확인", "Review reply")}
+                </button>
+              )}
             </div>
-            {sent === "accepted" && (
-              <small role="status">
+            {sent === "expired" && (
+              <small role="alert">
                 {l(
-                  "답변이 접수됐습니다. 업무 상태는 원본에서 처리되면 갱신됩니다.",
-                  "Reply accepted. The task updates when the source processes it.",
+                  "미리보기 시간이 지났습니다. 작성한 답변을 다시 확인해 주세요.",
+                  "Preview expired. Review your draft again.",
                 )}
               </small>
             )}
             {sent === "stale" && (
               <small role="alert">
                 {l(
-                  "질문이 바뀌었거나 처리됐습니다. 새로 고쳐 주세요.",
-                  "The question changed or closed. Refresh before replying.",
-                )}
-              </small>
-            )}
-            {sent === "uncertain" && (
-              <small role="alert">
-                {l(
-                  "접수 여부를 확인하지 못했습니다. 다시 보내지 말고 원문을 확인하세요.",
-                  "Delivery is unconfirmed. Check the original thread before retrying.",
+                  "질문이 바뀌었거나 처리되었습니다. 새로 고침 후 확인하세요.",
+                  "Question changed or closed. Refresh to check it.",
                 )}
               </small>
             )}
             {sent === "failed" && (
               <small role="alert">
                 {l(
-                  "대상 대화를 확인할 수 없습니다. 원문을 확인하세요.",
-                  "Could not verify the destination. Check the original conversation.",
+                  "받는 대화를 확인하지 못했습니다. 원문을 확인하세요.",
+                  "Could not verify the destination. Check the source conversation.",
                 )}
               </small>
             )}
           </>
-        ) : (
-          <>
-            <strong>{l("원래 대화에서 답하기", "Reply in the original conversation")}</strong>
-            <small>
-              {l(
-                "이 출처에서 답변이나 승인을 마치면 상태가 갱신됩니다.",
-                "Reply or approve at the source. The status updates on sync.",
-              )}
-            </small>
-          </>
         )}
-        {target && (
+        {(!finished || prior) && !approval && (
+          <button
+            type="button"
+            className="sf-soft sf-copy-reply"
+            disabled={!answer || sent === "sending" || sent === "checking"}
+            onClick={() => void copyDraft()}
+          >
+            <Copy />
+            {l("답변만 복사", "Copy reply only")}
+          </button>
+        )}
+        {copy !== "idle" && (!finished || prior) && (
+          <small role="status">
+            {copy === "ok"
+              ? l(
+                  "답변만 복사했습니다. 아직 전송되지 않았습니다.",
+                  "Reply copied. Nothing has been sent.",
+                )
+              : l("복사하지 못했습니다.", "Copy failed.")}
+          </small>
+        )}
+        {direct && !finished && sent !== "sending" && (
+          <small>
+            {l(
+              "Slack에 내 계정으로 남기려면 답변을 복사해 해당 스레드에 직접 보내세요.",
+              "To reply as yourself on Slack, paste the copied reply into the right thread.",
+            )}
+          </small>
+        )}
+        {terminal && !host && <small>{l("작업 창 확인 중…", "Locating your session…")}</small>}
+        {terminal && host === "unknown" && (
+          <small>
+            {l(
+              "어느 창인지 확인하지 못했습니다. 원래 터미널에서 답하세요.",
+              "No unique window found. Return to the terminal where you started this task.",
+            )}
+          </small>
+        )}
+        {terminal && host === "claude" && (
+          <small>
+            {l(
+              "앱을 연 뒤 대화를 직접 선택하세요.",
+              "Select the conversation after opening Claude.",
+            )}
+          </small>
+        )}
+        {canOpen && (
           <button
             type="button"
             className={direct ? "sf-soft" : "sf-solid"}
             disabled={state === "working"}
             onClick={() => void open()}
           >
-            {target.kind === "job"
-              ? l("Orca에서 질문 열기", "Open question in Orca")
-              : target.kind === "codex"
-                ? l("Codex에서 대화 열기", "Open thread in Codex")
-                : l("Orca에서 세션 열기", "Open session in Orca")}
+            {copyOnOpen
+              ? l(
+                  "복사 후 " + openTitle,
+                  "Copy and " + openTitle.charAt(0).toLowerCase() + openTitle.slice(1),
+                )
+              : openTitle}
             <ArrowUpRight />
           </button>
         )}
@@ -256,8 +594,8 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
         {state === "failed" && (
           <small role="alert">
             {l(
-              "원래 세션을 열 수 없습니다. 해당 앱에서 질문을 확인하세요.",
-              "Could not open the original session. Check the source app.",
+              "창을 열 수 없습니다. 세션과 macOS 자동화 권한을 확인하세요.",
+              "Could not open the window. Check the session and macOS Automation access.",
             )}
           </small>
         )}
@@ -268,44 +606,6 @@ export function ReplyPath({ item: t, l, entry: e, drafts }: Props) {
               "No direct link available. Return to the session that asked.",
             )}
           </small>
-        )}
-        {!direct && (
-          <details>
-            <summary>{l("답변 초안 작성", "Draft a reply")}</summary>
-            <div className="sf-form">
-              <textarea
-                aria-label={l("답변 초안", "Reply draft")}
-                value={draft}
-                onChange={(ev) => {
-                  updateDraft(ev.target.value, picks);
-                }}
-                maxLength={3000}
-                rows={3}
-              />
-              <small>
-                {l(
-                  "원문과 함께 복사해 직접 붙여 넣으세요. 앱을 종료하면 초안은 지워집니다.",
-                  "Copy with the question and paste it yourself. Quitting the app clears this draft.",
-                )}
-              </small>
-              <button
-                className="sf-soft"
-                type="button"
-                disabled={!draft.trim()}
-                onClick={() => void copyDraft()}
-              >
-                <Copy />
-                {l("질문과 답변 초안 복사", "Copy question and draft")}
-              </button>
-              {copy !== "idle" && (
-                <small role="status">
-                  {copy === "ok"
-                    ? l("복사했습니다. 아직 전송되지 않았습니다.", "Copied. Nothing has been sent.")
-                    : l("복사하지 못했습니다.", "Copy failed.")}
-                </small>
-              )}
-            </div>
-          </details>
         )}
       </section>
     </>

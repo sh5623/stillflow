@@ -38,13 +38,19 @@ The beta is locally signed and has no Apple notarization. macOS may block a down
 | agent | Tasks, assignments and questions from the selected Orca profile |
 | Local folder | Markdown notes from a folder you choose |
 
+## Know when you are needed
+
+Click the menu bar icon to open **Your turn**. The menu bar and Dock count waiting tasks across visible spaces. Closing the window keeps the app running by default. Reopen from the Dock or menu bar. **⌘Q** stops monitoring and local notifications. Connected bots keep running independently. Installed session hooks can still deliver previously approved context.
+
+Turn on **Settings → Reply notifications** and allow notifications in macOS. Alerts show counts only and appear for new waits while the window is hidden or minimized. Startup and previously seen requests are quiet. Short terminal waits get a grace period. Turn off bot alerts separately if another service already notifies you. Menu bar, Dock and background checks can be adjusted here. Control-click the menu bar icon for settings or Quit.
+
 ## Set up an agent
 
 ![Choose an existing bot, a new agent or a standalone board](media/setup-en.png)
 
-On first launch, connect an existing bot, create an agent or just use the board. Use the **agent** icon or linked profile at the top for guidelines, delivery status and settings. Start handoffs from a task.
+On first launch, create an agent or just use the board. If an existing bot is available you can connect it. Use the **agent** icon or linked profile at the top for guidelines, delivery status and settings. Start handoffs from a task.
 
-- **Existing bot.** Choose an Orca profile in **Source settings**. The selected bot keeps its memory, permissions, model and Slack connection. A draft request goes to the existing home chat only after confirmation. Use **Profile** to request a Slack connection card if disconnected.
+- **Existing bot.** Choose an Orca profile in **Source settings → Add integration**. The controls appear when the local CLI is available. The selected bot keeps its memory, permissions, model and Slack connection. A draft request goes to the existing home chat only after confirmation. Use **Profile** to request a Slack connection card if disconnected.
 - **New agent.** Choose a project folder and a signed-in Claude Code or Codex CLI. Set a role, icon, name, model and effort. Keep the CLI defaults or try one test question. Provider usage charges may apply. This manager drafts and suggests. It does not provision a separate Slack bot.
 - **Board only.** Skip agent setup. You can add a manager later.
 
@@ -77,7 +83,16 @@ A task can link to several assignments, interviews and draft notes. The links us
 
 **Your turn** counts tasks awaiting a reply in the current space across all sources. Opening it clears the source filter. Several questions in one task count once. **Review later** holds knowledge suggestions separately, hidden in Personal. Previous interviews are in **Memory → Decisions**.
 
-Review the agent summary, criteria, original question and available Markdown report in the task panel. For supported Orca questions, select options or write an answer. Confirm the message before sending it to the original thread. The bot may act on the reply. Acceptance is separate from completion. The item stays pending until the source updates. For Codex and other tools, reply at the source. Replies to manual tasks remain on this Mac.
+Review the summary, criteria, original question and available Markdown report. A pending question stays open until the source updates. Replies to manual tasks stay on this Mac.
+
+### Where replies go
+
+- **Orca bot thread.** Edit the final message directly in the task panel, then choose **Send via Orca**. The bot can act on the reply. A single choice is sent without the question or an internal label. For multiple questions the choices keep their numbers. Acceptance, an observed agent response and completion of the task are separate.
+- **Slack.** A linked thread may also display the message under the sender name with “via Orca”. To post from your own account, choose **Copy reply only**, find the matching Slack thread and paste it yourself. Check the destination before posting. A related Slack link may point to supporting material.
+- **Codex desktop.** Stillflow requests the matching thread. **Claude desktop** can be brought forward when identified, but you select the conversation there.
+- **Terminal clients.** For supported local Claude Code and Codex CLI sessions, Stillflow looks for one matching active terminal. Terminal, iTerm2 and Ghostty 1.4 or later with tty and PID support may request macOS Automation access. cmux requires a reachable CLI with surface tty information. tmux requires a unique attached client on the default server and a supported outer terminal. If the session is ambiguous, return to the original window manually.
+
+A shared daemon, restored or remote terminal, missing local permissions, a restricted cmux socket or multiple tmux clients can prevent matching. Copy and open never types into a terminal or presses Return. Paste your draft or make the selection in the original client. Handle approvals there.
 
 ## Data and limits
 

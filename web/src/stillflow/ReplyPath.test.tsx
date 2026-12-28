@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import type { Entry } from "@/lib/api/generated/Entry";
 import { request } from "@/desktop/bridge";
 import type { Item } from "./model";
-import { canHandoff, destination, ReplyPath } from "./ReplyPath";
+import { canHandoff, destination, ReplyPath, replyBody, draftKey } from "./ReplyPath";
 vi.mock("@/desktop/bridge", () => ({ request: vi.fn() }));
 const l = (_: string, en: string) => en;
 const job: Item = {
@@ -73,9 +73,9 @@ it("separates clipboard preparation and navigation, and leaves the reply pending
       );
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    await act(async () => node.querySelector<HTMLButtonElement>(".sf-soft")!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>(".sf-copy-reply")!.click());
     expect(mocked).toHaveBeenCalledWith("copyReply", {
-      text: "Proposal\n\nWhich day?\nSunday\nMonday\n\nMonday",
+      text: "Monday",
     });
     expect(node.textContent).toContain("Nothing has been sent");
     await act(async () => node.querySelector<HTMLButtonElement>(".sf-solid")!.click());
@@ -99,7 +99,13 @@ it("leaves recommendations unselected and requests an explicit review in the ori
   const mocked = vi
     .mocked(request)
     .mockReset()
-    .mockResolvedValue({ ok: true, delivery: "accepted" });
+    .mockImplementation(async (_, args) => {
+      if (args?.["op"] === "previewReply")
+        return { ok: true, token: "prepared", title: "Proposal", text: "Monday" };
+      if (args?.["op"] === "answer") return { ok: true, delivery: "accepted", receipt: "ref" };
+      if (args?.["op"] === "replyProgress") return { ok: true, delivery: "responded" };
+      return { ok: true };
+    });
   const t = {
     ...job,
     live: {
@@ -120,15 +126,162 @@ it("leaves recommendations unselected and requests an explicit review in the ori
     expect(mocked).not.toHaveBeenCalled();
     await act(async () => submit.click());
     expect(mocked).toHaveBeenCalledWith("agent", {
-      op: "answer",
+      op: "previewReply",
       id: job.id,
       chat: "example",
       event: "ask.4",
-      answer: "1. Which day? — Monday",
+      answer: "Monday",
     });
-    expect(node.textContent).toContain("Reply accepted");
-    expect(submit.disabled).toBe(true);
+    expect(mocked.mock.calls.some(([_, args]) => args?.["op"] === "answer")).toBe(false);
+    expect(node.querySelector<HTMLTextAreaElement>(".sf-edit-final textarea")?.value).toBe(
+      "Monday",
+    );
+    expect(node.querySelector(".sf-send-check")?.textContent).toContain("via Orca");
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-send-check .sf-soft")!.click(),
+    );
+    expect(mocked).toHaveBeenCalledWith("agent", { op: "discardReply", token: "prepared" });
+    expect(mocked.mock.calls.some(([_, args]) => args?.["op"] === "answer")).toBe(false);
+    await act(async () => node.querySelector<HTMLButtonElement>(".sf-form .sf-solid")!.click());
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-send-check .sf-solid")!.click(),
+    );
+    expect(mocked).toHaveBeenCalledWith("agent", { op: "answer", id: job.id, token: "prepared" });
+    expect(mocked).toHaveBeenCalledWith("agent", { op: "replyProgress", receipt: "ref" });
+    expect(node.textContent).toContain("Agent responded");
+    expect(node.querySelector(".sf-send-check")).toBeNull();
     expect(t.stage).toBe("reply");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps prompts and private identifiers out of short and numbered answers", () => {
+  const q = { title: "Long question", options: ["Yes", "No"] };
+  expect(replyBody([q], { 0: 0 }, " Additional detail ")).toBe("Yes\nAdditional detail");
+  expect(replyBody([q, q, q], { 0: 1, 2: 0 }, "")).toBe("1. No\n3. Yes");
+  expect(replyBody([q], {}, "I will review it.")).toBe("I will review it.");
+  expect(replyBody([q], { 1: 0 }, "")).toBe("");
+});
+it("distinguishes desktop threads, terminal clients, and unverified clients", () => {
+  const uuid = "a".repeat(36);
+  const source = { ...job, id: "codex:" + uuid, live: { ...job.live!, sources: ["codex"] } };
+  expect(destination(source)).toBeUndefined();
+  expect(destination({ ...source, live: { ...source.live, client: "codex-app" } })?.kind).toBe(
+    "codex",
+  );
+  expect(destination({ ...source, live: { ...source.live, client: "terminal" } })?.kind).toBe(
+    "terminal",
+  );
+  expect(
+    destination({ ...source, id: "claude:" + uuid, live: { ...source.live, sources: ["claude"] } })
+      ?.kind,
+  ).toBe("terminal");
+});
+it("copies and opens a matched window without passing any input to the terminal", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const ui = createRoot(node);
+  const mocked = vi
+    .mocked(request)
+    .mockReset()
+    .mockImplementation(async (command) => (command === "sessionHost" ? "tmux" : true));
+  const item = {
+    ...job,
+    id: "codex:" + "a".repeat(36),
+    live: { ...job.live!, sources: ["codex"], client: "terminal" as const, questionKey: "example" },
+  };
+  try {
+    await act(async () => ui.render(<ReplyPath l={l} item={item} />));
+    expect(node.textContent).toContain("tmux");
+    await act(async () => node.querySelector<HTMLButtonElement>(".sf-options button")!.click());
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!.click(),
+    );
+    expect(mocked.mock.calls.map((args) => args[0])).toEqual([
+      "sessionHost",
+      "copyReply",
+      "openQuestion",
+    ]);
+    expect(mocked.mock.calls[1]![1]).toEqual({ text: "Sunday" });
+    expect(mocked.mock.calls[2]![1]).toEqual({
+      id: item.id,
+      chat: "",
+      project: "Studio",
+      questionKey: "example",
+      client: "terminal",
+      host: "tmux",
+    });
+    await act(async () =>
+      ui.render(
+        <ReplyPath
+          key="approval"
+          l={l}
+          item={{ ...item, live: { ...item.live, approval: true, questions: [] } }}
+        />,
+      ),
+    );
+    expect(node.querySelector("textarea")).toBeNull();
+    expect(node.querySelector(".sf-copy-reply")).toBeNull();
+  } finally {
+    await act(async () => ui.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("isolates successive prompts while preserving an unrelated job version update", () => {
+  const first = { ...job, live: { ...job.live!, questions: [], questionKey: "first" } };
+  expect(draftKey(first)).not.toBe(
+    draftKey({ ...first, live: { ...first.live, questionKey: "next" } }),
+  );
+  expect(draftKey(first)).toBe(draftKey({ ...first, updated: 42 }));
+  expect(draftKey(job, { ...entry, replyEvent: "abc.1" })).toBe(
+    draftKey(job, { ...entry, replyEvent: "abc.2" }),
+  );
+});
+it("sends only the version edited directly in the preview, after rechecking the same question", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const mocked = vi
+    .mocked(request)
+    .mockReset()
+    .mockImplementation(async (_, args) => {
+      if (args?.["op"] === "previewReply")
+        return {
+          ok: true,
+          token: args["answer"] === "Sunday" ? "first" : "edited",
+          text: args["answer"],
+          title: "Sample",
+        };
+      if (args?.["op"] === "answer") return { ok: true, delivery: "accepted" };
+      return { ok: true };
+    });
+  const click = (selector: string) =>
+    act(async () => node.querySelector<HTMLButtonElement>(selector)!.click());
+  try {
+    await act(async () =>
+      root.render(<ReplyPath item={job} entry={{ ...entry, replyEvent: "abc.2" }} l={l} />),
+    );
+    await click(".sf-options button");
+    await click(".sf-form .sf-solid");
+    const area = node.querySelector<HTMLTextAreaElement>(".sf-edit-final textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        area,
+        "Please wait until Monday.",
+      );
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(mocked.mock.calls.some((c) => c[1]?.["op"] === "answer")).toBe(false);
+    await click(".sf-send-check .sf-solid");
+    expect(mocked.mock.calls.filter((c) => c[1]?.["op"] === "answer")).toEqual([
+      ["agent", { op: "answer", id: "job:1", token: "edited" }],
+    ]);
+    expect(node.querySelector(".sf-message-preview")?.textContent).toBe(
+      "Please wait until Monday.",
+    );
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

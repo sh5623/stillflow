@@ -329,3 +329,105 @@
     padding-block: 5px;
   }
 }
+.sf .sf-send-check,
+.sf .sf-reply-result {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--bg);
+}
+.sf .sf-send-check:focus {
+  outline: none;
+}
+.sf .sf-send-check > strong,
+.sf .sf-reply-result > strong {
+  color: var(--main);
+  line-height: 1.4;
+}
+.sf .sf-send-check .sf-message-preview,
+.sf .sf-reply-result .sf-message-preview {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  color: var(--ink);
+  background: var(--soft);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(35vh, 260px);
+  overflow: auto;
+  line-height: 1.6;
+  font-weight: 570;
+}
+.sf .sf-reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sf .sf-reply-actions button.sf-solid {
+  flex: 1;
+}
+.sf .sf-reply-path .sf-copy-reply {
+  background: transparent;
+  color: var(--main);
+}
+.sf-edit-final {
+  display: grid;
+  gap: 7px;
+  font-size: 0.93em;
+  font-weight: 650;
+  color: var(--main);
+}
+.sf .sf-edit-final textarea {
+  width: 100%;
+  min-height: 100px;
+  max-height: 36vh;
+  padding: 11px 13px;
+  line-height: 1.58;
+  font-weight: 520;
+  resize: vertical;
+  color: var(--ink);
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.sf .sf-alert-settings,
+.sf .sf-alert-hint {
+  display: grid;
+  gap: 13px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+}
+.sf .sf-alert-hint {
+  gap: 8px;
+  margin-top: 22px;
+}
+.sf .sf-alert-settings strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--main);
+}
+.sf .sf-alert-settings strong svg {
+  height: 18px;
+  width: 18px;
+}
+.sf .sf-alert-settings .sf-switch {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 29px;
+  margin: 0;
+  line-height: 1.45;
+}
+.sf .sf-alert-hint small,
+.sf .sf-alert-settings small {
+  font-size: 0.9em;
+  line-height: 1.5;
+  color: var(--quiet);
+}

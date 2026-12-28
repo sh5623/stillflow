@@ -56,6 +56,10 @@ pub(crate) struct Pulse {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct LiveRow {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client: Option<String>,
     id: String,
     title: String,
     project: String,
@@ -68,6 +72,8 @@ struct LiveRow {
     updated: i64,
 }
 struct Session {
+    approval: bool,
+    client: Option<String>,
     id: String,
     provider: String,
     questions: Vec<codex::Question>,
@@ -100,6 +106,8 @@ fn add_unique(values: &mut Vec<String>, value: &str) {
 }
 fn new_row(session: Session) -> LiveRow {
     LiveRow {
+        client: session.client,
+        approval: session.approval,
         id: format!("{}:{}", session.provider, session.id),
         title: session.title,
         project: session.project,
@@ -194,6 +202,8 @@ fn orca_row(item: &V, now: i64) -> Option<LiveRow> {
     let project = workspace(item);
     let title = brief_name(s(&item["title"]), &project);
     Some(LiveRow {
+        client: None,
+        approval: false,
         id: format!("orca:{sid}"),
         title,
         project,
@@ -227,6 +237,8 @@ fn agent_row(job: &V, now: i64) -> Option<LiveRow> {
         _ => return None,
     };
     Some(LiveRow {
+        client: None,
+        approval: false,
         id: format!("job:{number}"),
         title: brief_name(s(&job["title"]), &format!("agent #{number}")),
         project: String::new(),

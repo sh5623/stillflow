@@ -1,8 +1,8 @@
 import AppKit
 import Darwin
 
-// Resolve a question against the active source on each click. Only navigation and
-// reading an explicitly requested attachment are allowed here. A bot's home chat is never a substitute for the original thread.
+// Resolve the original thread from the selected bot. Preview and delivery
+// each verify the pending item. The bot's home chat is never a fallback.
 enum QuestionRoute {
   static func questionChat(item: [String: Any], number: Int, expected: String, bot: String) throws
     -> String
@@ -59,38 +59,61 @@ enum QuestionRoute {
       version: item["version"] as? Int ?? -1, title: item["title"] as? String ?? "",
       question: question?["text"] as? String ?? "")
   }
-  @MainActor static func answer(
-    number: Int, expected: String, event: String, text: String, defaults: UserDefaults,
-    verify: () async throws -> VerifiedJob, confirm: (VerifiedJob) async -> Bool,
-    send: ([String]) async throws -> [String: Any]
-  ) async throws -> String {
+  struct Preview {
+    let number: Int
+    let job: VerifiedJob
+    let text: String
+    let token = UUID().uuidString
+    let expires = ContinuousClock.now.advanced(by: .seconds(300))
+    var key: String { "answer." + job.key(number) }
+  }
+
+  @MainActor static func prepare(
+    number: Int, expected: String, event: String, text: String,
+    verify: () async throws -> VerifiedJob
+  ) async throws -> Preview {
+    let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard number > 0, UUID(uuidString: expected) != nil, !event.isEmpty,
-      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-      !text.contains("\0"), text.utf8.count <= 16000
+      !body.isEmpty, !body.contains("\0"), body.utf8.count <= 16000
     else { throw ContinuityError.invalid }
     let job = try await verify()
     guard job.id == expected, !job.event.isEmpty, job.version >= 0,
       job.event + "." + String(job.version) == event
     else { throw ContinuityError.stale }
-    let key = "answer." + job.key(number)
-    if let saved = defaults.string(forKey: key) { return saved }
-    guard await confirm(job) else { return "cancelled" }
-    guard try await verify() == job else { throw ContinuityError.stale }
-    if let saved = defaults.string(forKey: key) { return saved }
-    // A timeout cannot tell us whether a send succeeded. Never resend on a retry.
-    // Retain just the receipt state keyed by a digest, no draft or conversation.
-    defaults.set("uncertain", forKey: key)
-    let message = "[Stillflow #" + String(number) + " · " + job.event + "]\n" + text
+    return Preview(number: number, job: job, text: body)
+  }
+
+  @MainActor static func deliver(
+    _ preview: Preview, token: String, defaults: UserDefaults,
+    verify: () async throws -> VerifiedJob,
+    send: ([String]) async throws -> [String: Any]
+  ) async throws -> (status: String, request: String?) {
+    guard ContinuousClock.now < preview.expires else { throw ContinuityError.expired }
+    guard preview.token == token else {
+      throw ContinuityError.stale
+    }
+    if let saved = defaults.string(forKey: preview.key) { return (saved, nil) }
+    guard try await verify() == preview.job else {
+      throw ContinuityError.stale
+    }
+    if let saved = defaults.string(forKey: preview.key) { return (saved, nil) }
+    guard ContinuousClock.now < preview.expires else { throw ContinuityError.expired }
+    // Bind the receipt locally. Nothing is appended to what the user reviewed.
+    defaults.set("uncertain", forKey: preview.key)
     guard
       let receipt = try? await send([
-        "agent", "send", "orca_session_id:" + job.id, "--text", message,
+        "agent", "send", "orca_session_id:" + preview.job.id, "--text", preview.text,
       ]),
       receipt["status"] as? String == "accepted", let data = receipt["receipt"] as? [String: Any],
-      data["orcaSessionId"] as? String == job.id, let request = data["requestId"] as? String,
-      !request.isEmpty
-    else { return "uncertain" }
-    defaults.set("accepted", forKey: key)
-    return "accepted"
+      data["orcaSessionId"] as? String == preview.job.id,
+      let request = data["requestId"] as? String, !request.isEmpty
+    else { return ("uncertain", nil) }
+    defaults.set("accepted", forKey: preview.key)
+    return ("accepted", request)
+  }
+  static func finished(_ wait: [String: Any], request: String) -> Bool {
+    wait["requestId"] as? String == request && wait["status"] as? String == "done"
+      && wait["outcome"] as? String == "success" && wait["turn"] as? String == "own"
   }
   // The request carries item and chat IDs only. Resolve a single read-only
   // Markdown attachment under the desktop client's managed storage.
@@ -153,7 +176,7 @@ enum QuestionRoute {
   }
   static func activeSession(_ json: String, id: String, project: String) throws -> String {
     let parts = id.split(separator: ":")
-    guard parts.count == 2, let prefix = parts.first, ["orca", "codex"].contains(prefix),
+    guard parts.count == 2, let prefix = parts.first, ["orca", "codex", "claude"].contains(prefix),
       let key = parts.last, UUID(uuidString: String(key)) != nil,
       let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
       let unavailable = pulse["unavailable"] as? [String], !unavailable.contains(String(prefix)),
@@ -166,6 +189,25 @@ enum QuestionRoute {
     else { throw ContinuityError.stale }
     return String(key)
   }
+  @MainActor static func terminalWindow(
+    _ body: [String: Any], sessions: SessionFeed, current: () -> Bool
+  ) async throws -> SessionWindow {
+    guard let id = body["id"] as? String, id.hasPrefix("codex:") || id.hasPrefix("claude:"),
+      let project = body["project"] as? String, let questionKey = body["questionKey"] as? String
+    else { throw ContinuityError.invalid }
+    let json = try await sessions.read()
+    let key = try activeSession(json, id: id, project: project)
+    let snapshot = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+    let matches = (snapshot?["rows"] as? [[String: Any]] ?? []).filter { $0["id"] as? String == id }
+    guard matches.count == 1, let row = matches.first, row["questionKey"] as? String == questionKey,
+      id.hasPrefix("claude:") || row["client"] as? String == "terminal", current()
+    else { throw ContinuityError.stale }
+    let files = id.hasPrefix("codex:") ? try await sessions.filesForCLI(key) : nil
+    let found = try await SessionWindow.locate(session: key, files: files)
+    guard current() else { throw ContinuityError.stale }
+    return found
+  }
+
   @MainActor static func open(
     _ body: [String: Any], defaults: UserDefaults, sessions: SessionFeed?, current: () -> Bool
   ) async throws -> Bool {
@@ -179,11 +221,26 @@ enum QuestionRoute {
     guard let sessions, let project = body["project"] as? String else {
       throw ContinuityError.stale
     }
+    if id.hasPrefix("claude:")
+      || (id.hasPrefix("codex:") && body["client"] as? String == "terminal")
+    {
+      let target = try await terminalWindow(body, sessions: sessions, current: current)
+      guard target.name == body["host"] as? String else { throw ContinuityError.stale }
+      return try await target.focus()
+    }
     let json = try await sessions.read()
     let key = try activeSession(json, id: id, project: project)
     guard current() else { throw ContinuityError.stale }
     if id.hasPrefix("codex:") {
-      guard let url = URL(string: "codex://threads/" + key),
+      let snapshot = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+      let rows = snapshot?["rows"] as? [[String: Any]] ?? []
+      let matches = rows.filter { $0["id"] as? String == id }
+      guard matches.count == 1, let row = matches.first,
+        let questionKey = body["questionKey"] as? String,
+        row["questionKey"] as? String == questionKey
+      else { throw ContinuityError.stale }
+      let client = row["client"] as? String
+      guard client == "codex-app", let url = URL(string: "codex://threads/" + key),
         let app = NSWorkspace.shared.urlForApplication(toOpen: url),
         Bundle(url: app)?.bundleIdentifier == "com.openai.codex"
       else { throw ContinuityError.unavailable }

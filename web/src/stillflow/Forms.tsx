@@ -40,6 +40,9 @@ export function SourceForm({
   const [value, set] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, warn] = useState(false);
+  const [additional, expand] = useState(false);
+  const activeIntegration = !!(existing || initial.orca || initial.orcaAgents || initial.ledgers);
+  const showIntegrations = activeIntegration || additional;
   const needsProfile = value.profiles.length > 0 && (value.orca || value.ledgers) && !value.profile;
   async function run(fn: () => Promise<void>) {
     setBusy(true);
@@ -100,25 +103,27 @@ export function SourceForm({
             ["orcaAgents", "Orca", l("열린 대화와 터미널", "Chats and terminals")],
             ["orca", "agent", l("Orca 봇의 업무와 위임", "Orca bot tasks and assignments")],
           ] as const
-        ).map(([key, name, hint]) => (
-          <label className="sf-switch sf-feed-option" key={key} aria-label={name}>
-            <input
-              type="checkbox"
-              checked={!!value[key]}
-              disabled={
-                busy ||
-                (existing && key === "orca") ||
-                (key === "orca" && value.profiles.length === 0 && !value.orca) ||
-                ((key === "orca" || key === "orcaAgents") && !value.cli && !value[key])
-              }
-              onChange={(e) => set({ ...value, [key]: e.target.checked })}
-            />
-            <span>
-              <b>{name}</b>
-              <small>{hint}</small>
-            </span>
-          </label>
-        ))}
+        )
+          .filter(([key]) => key === "claude" || key === "codex" || showIntegrations)
+          .map(([key, name, hint]) => (
+            <label className="sf-switch sf-feed-option" key={key} aria-label={name}>
+              <input
+                type="checkbox"
+                checked={!!value[key]}
+                disabled={
+                  busy ||
+                  (existing && key === "orca") ||
+                  (key === "orca" && value.profiles.length === 0 && !value.orca) ||
+                  ((key === "orca" || key === "orcaAgents") && !value.cli && !value[key])
+                }
+                onChange={(e) => set({ ...value, [key]: e.target.checked })}
+              />
+              <span>
+                <b>{name}</b>
+                <small>{hint}</small>
+              </span>
+            </label>
+          ))}
       </div>
       <small>
         {l(
@@ -126,8 +131,24 @@ export function SourceForm({
           "Refreshes every three seconds while visible. Displaying a session or question does not save it to Memory.",
         )}
       </small>
-      {!value.cli && <small>{l("Orca CLI를 찾을 수 없습니다.", "Orca CLI is unavailable.")}</small>}
-      {value.profiles.length > 0 && (
+      {!activeIntegration && value.cli && (
+        <button
+          type="button"
+          className="sf-soft sf-integration-toggle"
+          aria-expanded={additional}
+          disabled={busy || value.orca || value.ledgers || value.orcaAgents}
+          onClick={() => expand(!additional)}
+        >
+          {additional
+            ? l("추가 연동 접기", "Hide integrations")
+            : l("연동 추가", "Add integration")}
+          <ChevronDown />
+        </button>
+      )}
+      {showIntegrations && !value.cli && (
+        <small>{l("Orca CLI를 찾을 수 없습니다.", "Orca CLI is unavailable.")}</small>
+      )}
+      {showIntegrations && value.profiles.length > 0 && (
         <>
           <label className="sf-switch">
             <input

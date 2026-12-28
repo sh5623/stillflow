@@ -1,0 +1,104 @@
+import Foundation
+
+@main enum PendingWorkCheck {
+  static func check(_ pass: Bool, _ name: String) {
+    precondition(pass, name)
+    print("OK · " + name)
+  }
+  static func main() throws {
+    let start = Date()
+    func read(
+      _ rows: [[String: Any]], _ entries: [[String: Any]] = [], offline: [String] = [],
+      book: Data? = nil
+    ) throws -> PendingWork {
+      func source(_ items: [[String: Any]], _ key: String, _ unavailable: [String]) throws
+        -> PendingWork.Source
+      {
+        let body = try JSONSerialization.data(withJSONObject: [
+          key: items, "unavailable": unavailable,
+        ])
+        return try JSONDecoder().decode(PendingWork.Source.self, from: body)
+      }
+      return PendingWork(
+        pulse: try source(rows, "rows", offline), snapshot: try source(entries, "entries", []),
+        book: book)
+    }
+    var state = ReminderState()
+    let empty = try read([])
+    func sample(_ work: PendingWork, _ seconds: Double, visible: Bool = false, bots: Bool = true)
+      -> (count: Int, alert: Bool)
+    {
+      state.update(work, now: start.addingTimeInterval(seconds), visible: visible, botNotices: bots)
+    }
+    check(sample(empty, 0) == (0, false), "startup is quiet")
+    let agent: [String: Any] = [
+      "id": "job:10", "kind": "job", "status": "needs_you", "replyEvent": "question.1",
+    ]
+    let block: [String: Any] = [
+      "id": "decision:4", "kind": "decision", "status": "blocking", "links": ["job:10"],
+    ]
+    let live = [["id": "job:10", "state": "reply"]]
+    check(
+      try sample(read(live, [agent, block]), 4) == (1, true),
+      "related blocking decision counted once")
+    check(try sample(read(live, [agent, block]), 7) == (1, false), "no duplicate on next refresh")
+    let asyncQ: [String: Any] = [
+      "id": "codex:example", "state": "reply", "promptIDs": ["one", "two"],
+    ]
+    check(
+      try sample(read([asyncQ], [], offline: ["agent"]), 9) == (2, true),
+      "working source survives another outage")
+    var part = asyncQ
+    part["promptIDs"] = ["one"]
+    check(try sample(read([part]), 10) == (1, false), "answering one of two questions is quiet")
+    var next = agent
+    next["replyEvent"] = "other.2"
+    check(
+      try sample(read(live, [next]), 12, bots: false) == (1, false),
+      "mute connected bots, keep count")
+    check(try sample(read(live, [next]), 17) == (1, false), "unmuting has no backlog")
+    let wait = try read([["id": "claude:helper", "state": "reply"]])
+    check(sample(wait, 20) == (1, false), "terminal grace starts silently")
+    check(sample(wait, 36) == (1, true), "persistent terminal wait alerts")
+    check(sample(empty, 40) == (0, false), "completion clears count")
+    let working = try read([["id": "claude:helper", "state": "running"]])
+    _ = sample(working, 41)
+    _ = sample(wait, 42)
+    check(sample(wait, 58) == (1, true), "a new terminal wait after genuine progress alerts")
+    let pulseOnly = try read([["id": "job:20", "state": "reply"]])
+    check(sample(pulseOnly, 60) == (1, true), "pulse arrives before snapshot")
+    let withEvent = try read(
+      [["id": "job:20", "state": "reply"]],
+      [["id": "job:20", "kind": "job", "status": "needs_you", "replyEvent": "sample.3"]])
+    check(sample(withEvent, 63) == (1, false), "late event metadata stays silent")
+    var clean = ReminderState()
+    _ = clean.update(empty, now: start, visible: false, botNotices: true)
+    let raw = try JSONSerialization.data(withJSONObject: [
+      "unavailable": [], "limited": true, "rows": [asyncQ],
+    ])
+    let partial = PendingWork(
+      pulse: try JSONDecoder().decode(PendingWork.Source.self, from: raw), snapshot: .empty,
+      book: nil)
+    check(
+      clean.update(partial, now: start.addingTimeInterval(9), visible: false, botNotices: true) == (
+        1, true
+      ), "limited Orca results do not suppress Codex")
+    let manual = try JSONSerialization.data(withJSONObject: [
+      "personal": false,
+      "tasks": [
+        ["id": "sf:personal", "stage": "reply", "space": "personal"],
+        ["id": "sf:work", "stage": "reply", "space": "work"],
+      ],
+    ])
+    check(
+      try sample(read([], book: manual), 75, visible: true) == (1, false),
+      "hidden personal work excluded, foreground quiet")
+    let suppressed = try read(
+      [],
+      [
+        ["id": "decision:1", "kind": "decision", "status": "answered"],
+        ["id": "hint", "kind": "inbox", "status": "inbox"],
+      ])
+    check(sample(suppressed, 80) == (0, false), "learning never produces a reply alert")
+  }
+}

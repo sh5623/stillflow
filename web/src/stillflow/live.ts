@@ -70,6 +70,9 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     details: prior?.details ?? [],
     links: prior?.links ?? [],
     live: {
+      questionKey: row.questionKey,
+      client: row.client,
+      approval: row.approval === true,
       sources,
       project: row.project,
       stale,

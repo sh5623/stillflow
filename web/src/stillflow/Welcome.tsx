@@ -30,15 +30,7 @@ export function Paths({
       "existing",
       Link2,
       l("기존 봇 연결", "Connect an existing bot"),
-      available
-        ? l(
-            "Orca의 기억과 Slack을 그대로 사용합니다. 필요하면 역할만 추가하세요.",
-            "Keep your Orca memory and Slack. Add a role only if needed.",
-          )
-        : l(
-            "Orca에서 봇을 설정한 뒤 연결할 수 있습니다.",
-            "Set up a bot in Orca before connecting.",
-          ),
+      l("쓰던 봇의 기억과 자동화를 유지합니다.", "Keep your bot’s memory and automations."),
     ],
     [
       "local",
@@ -61,23 +53,20 @@ export function Paths({
   ] as const;
   return (
     <div className="ag-paths">
-      {cards.map(([key, Icon, title, desc]) => (
-        <button
-          type="button"
-          key={key}
-          onClick={() => choose(key)}
-          disabled={key === "existing" && !available}
-        >
-          <span className="ag-path-icon">
-            <Icon />
-          </span>
-          <span>
-            <b>{title}</b>
-            <small>{desc}</small>
-          </span>
-          <ChevronRight />
-        </button>
-      ))}
+      {cards
+        .filter(([key]) => key !== "existing" || available)
+        .map(([key, Icon, title, desc]) => (
+          <button type="button" key={key} onClick={() => choose(key)}>
+            <span className="ag-path-icon">
+              <Icon />
+            </span>
+            <span>
+              <b>{title}</b>
+              <small>{desc}</small>
+            </span>
+            <ChevronRight />
+          </button>
+        ))}
     </div>
   );
 }

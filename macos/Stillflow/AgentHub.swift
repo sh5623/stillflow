@@ -8,6 +8,8 @@ import Foundation
   let window: NSWindow
   private var selection: (token: String, root: String)?
   private var active = Set<String>()
+  private var replyPreview: QuestionRoute.Preview?
+  private var replyReceipts: [String: (key: String, request: String)] = [:]
   private var pendingPicture: (token: String, data: Data)?
   private var thumbnails = [String: String]()
   private func picture(_ url: URL) throws -> [String: Any] {
@@ -120,35 +122,62 @@ import Foundation
     func l(_ ko: String, _ english: String) -> String { en ? english : ko }
     let cancel: [String: Any] = ["ok": false, "error": "cancelled"]
     switch op {
-    case "answer":
+    case "previewReply":
       guard id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), active.insert(id).inserted else {
         throw ContinuityError.busy
       }
       defer { active.remove(id) }
-      let expected = field("chat")
-      let event = field("event")
-      let answer = field("answer")
-      let status = try await QuestionRoute.answer(
-        number: n, expected: expected, event: event, text: answer, defaults: defaults,
+      let chat = field("chat")
+      let preview = try await QuestionRoute.prepare(
+        number: n, expected: chat, event: field("event"), text: field("answer")
+      ) {
+        try await QuestionRoute.verifyJob(self.defaults, number: n, expected: chat)
+      }
+      if let status = defaults.string(forKey: preview.key) {
+        return ["ok": true, "delivery": status]
+      }
+      replyPreview = preview
+      return ["ok": true, "token": preview.token, "text": preview.text, "title": preview.job.title]
+    case "discardReply":
+      if replyPreview?.token == field("token") { replyPreview = nil }
+      return ["ok": true]
+    case "answer":
+      guard let preview = replyPreview, id == "job:" + String(preview.number),
+        preview.token == field("token")
+      else { throw ContinuityError.stale }
+      guard active.insert(id).inserted else { throw ContinuityError.busy }
+      defer { active.remove(id) }
+      replyPreview = nil
+      let result = try await QuestionRoute.deliver(
+        preview, token: field("token"), defaults: defaults,
         verify: {
-          try await QuestionRoute.verifyJob(self.defaults, number: n, expected: expected)
-        },
-        confirm: { job in
-          let question = job.question.components(separatedBy: "\n").filter {
-            !$0.contains("/agent-session-attachments/")
-          }.joined(separator: "\n")
-          let preview =
-            l("보낼 답변", "Your reply") + "\n" + answer + "\n\n" + l("받은 질문", "Original question")
-            + "\n" + question
-          return await self.confirm(
-            l("질문을 보낸 대화에 답할까요?", "Reply to the original conversation?"),
-            job.title + "\n\n"
-              + l(
-                "기존 봇이 이 답변을 근거로 업무를 진행할 수 있습니다. 아래 답변만 원래 Orca 대화에 보냅니다.",
-                "The bot may act on this reply. It goes to the original Orca thread."),
-            l("답변 보내기", "Send reply"), en, preview: preview)
+          try await QuestionRoute.verifyJob(
+            self.defaults, number: preview.number, expected: preview.job.id)
         }, send: { args in try await OrcaLink.command(args) })
-      return ["ok": true, "delivery": status]
+      var response: [String: Any] = ["ok": true, "delivery": result.status]
+      if let req = result.request,
+        req.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", options: .regularExpression) != nil
+      {
+        let handle = UUID().uuidString
+        if replyReceipts.count >= 24, let first = replyReceipts.keys.first {
+          replyReceipts[first] = nil
+        }
+        replyReceipts[handle] = (preview.key, req)
+        response["receipt"] = handle
+      }
+      return response
+    case "replyProgress":
+      guard let record = replyReceipts.removeValue(forKey: field("receipt")) else {
+        throw ContinuityError.stale
+      }
+      if let wait = try? await OrcaLink.command(
+        ["agent", "wait", record.request, "--timeout", "30"], timeout: 36),
+        QuestionRoute.finished(wait, request: record.request)
+      {
+        defaults.set("responded", forKey: record.key)
+        return ["ok": true, "delivery": "responded"]
+      }
+      return ["ok": true, "delivery": "accepted"]
     case "state": return try state()
     case "pin", "unpin", "usedNote", "pauseNote":
       let key = field("note")

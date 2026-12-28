@@ -26,7 +26,12 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         labels = BotLabels.local(defaults)
         monitor=Monitor(sources:selection)
         sessions=SessionFeed(selection,options:live)
+        observe(selection,live:live)
     }
+    private lazy var attention=Attention()
+    private var sampler:Task<Void,Never>?
+    private var liveSample:(Date,PendingWork.Source)?
+    private var recordSample:(Date,PendingWork.Source)?
     private var web:WKWebView!
     private var lock:InstanceLock?
 
@@ -34,8 +39,49 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         defaults.string(forKey:"language") ?? "en"
     }
     private func text(_ ko:String,_ en:String) -> String { language=="en" ? en : ko }
-    @objc private func openSettings() {
+    private func observe(_ sources:Sources,live:LiveSources) {
+        sampler?.cancel()
+        attention.reset()
+        recordSample=nil;liveSample=nil
+        guard let feed=sessions else{return}
+        let hasLive=live.claude || live.codex || live.orcaAgents || sources.orca
+        let hasHistory=sources.orca || sources.ledgers
+        var events=sources
+        events.folder=nil;events.previousFolders=nil
+        let history=Monitor(sources:events)
+        sampler=Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.sessions===feed else{return}
+                if hasLive && (self.liveSample?.0.timeIntervalSinceNow ?? -99) < -6 {
+                    let json=try? await feed.read()
+                    guard !Task.isCancelled, self.sessions===feed else{return}
+                    self.liveSample=json.flatMap{try? JSONDecoder().decode(PendingWork.Source.self,from:Data($0.utf8))}.map{(Date(),$0)}
+                }
+                if hasHistory && (self.recordSample?.0.timeIntervalSinceNow ?? -99) < -14 {
+                    let data=try? await history.snapshot()
+                    guard !Task.isCancelled,self.sessions===feed else{return}
+                    self.recordSample=data.flatMap{try? JSONDecoder().decode(PendingWork.Source.self,from:$0)}.map{(Date(),$0)}
+                }
+                let manual=try? Data(contentsOf:self.directory.appendingPathComponent("Library.json"))
+                let result=PendingWork(pulse:hasLive ? self.liveSample?.1:.empty,snapshot:hasHistory ? self.recordSample?.1:.empty,book:manual)
+                let visible=self.window.isVisible && !self.window.isMiniaturized && self.window.occlusionState.contains(.visible)
+                self.attention.apply(result,foreground:visible)
+                try? await Task.sleep(for:.seconds(8))
+            }
+        }
+    }
+    private func reveal(){
+        if window.isMiniaturized {window.deminiaturize(nil)}
         window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps:true)
+    }
+    private func openTurn(){
+        reveal()
+        attention.clear()
+        web?.evaluateJavaScript("window.dispatchEvent(new Event('stillflow-your-turn')); void 0")
+    }
+    @objc private func openSettings() {
+        reveal()
         web?.evaluateJavaScript("window.dispatchEvent(new Event('stillflow-settings')); void 0")
     }
     private func syncMenu() {
@@ -67,6 +113,9 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             NSApp.terminate(nil);return
         }
         syncMenu()
+        attention.openTurn={ [weak self] in self?.openTurn() }
+        attention.openSettings={ [weak self] in self?.openSettings() }
+        attention.start()
         if var saved=Preferences.load(defaults) {
             let memory=MemoryAccess.standard
             if saved.sources.folder == nil {
@@ -109,7 +158,16 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             view.reload()
         }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{ true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool{ !attention.keepRunning }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool{
+        reveal();return true
+    }
+    func applicationDidBecomeActive(_ notification:Notification){
+        if lock != nil {Task {await attention.loadPermission()}}
+    }
+    func applicationWillTerminate(_ notification:Notification){
+        if lock != nil {sampler?.cancel();attention.clear()}
+    }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){webView.reload()}
     private func trusted(_ url:URL?)->Bool {
         url?.scheme=="workbrain" && url?.host=="app" && url?.path=="/" && url?.query==nil
@@ -167,6 +225,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
         let file=directory.appendingPathComponent("Library.json")
         switch command {
+        case "attention": return await attention.change(body)
         case "agent":
             do { return try await hub.handle(body,en:language=="en") }
             catch let error as ContinuityError {return ["ok":false,"error":String(describing:error)] as [String:Any]}
@@ -182,6 +241,10 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let text=try await QuestionRoute.readReport(defaults,number:number,expected:expected,event:body["event"] as? String)
             guard monitor===active else {throw ContinuityError.stale}
             return try labels.display(JSONSerialization.data(withJSONObject:["body":text]))
+        case "sessionHost":
+            guard let feed=sessions else {throw ContinuityError.stale}
+            let host=try await QuestionRoute.terminalWindow(body,sessions:feed){self.sessions===feed}
+            return host.name
         case "openQuestion":
             let feed=sessions
             let active=monitor
@@ -277,11 +340,13 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             guard let sessions else { throw URLError(.resourceUnavailable) }
             let json=try await sessions.read()
             guard self.sessions===sessions else{throw URLError(.cancelled)}
+            if let sample=try? JSONDecoder().decode(PendingWork.Source.self,from:Data(json.utf8)){liveSample=(Date(),sample)}
             return try labels.display(Data(json.utf8))
         case "snapshot":
             guard let monitor else {throw URLError(.resourceUnavailable)}
             let data=try await monitor.snapshot()
             guard self.monitor===monitor else{throw URLError(.cancelled)}
+            if let sample=try? JSONDecoder().decode(PendingWork.Source.self,from:data){recordSample=(Date(),sample)}
             return try labels.display(data)
         default:throw URLError(.unsupportedURL)
         }

@@ -17,11 +17,23 @@ For issue reports, replace task names, usernames and folder paths with examples.
 
 직접 입력한 일, 메모, 답변과 화면 설정은 위의 Library.json에 별도 암호화 없이 저장됩니다. 출처 설정은 macOS 사용자 환경설정에 저장합니다. 개인 공간 숨기기는 표시 설정이며, 앱을 삭제해도 저장한 기록은 남습니다. 공개 이슈에는 예시 데이터만 사용해 주세요.
 
+## Notifications and background work
+
+Stillflow checks enabled sources locally while running, including when its main window is hidden. The menu bar and Dock can display a count. Optional local notifications contain counts only. Neither question text nor identifiers are included. Disable background checking in Settings or quit with ⌘Q. Startup hooks that you installed and independent bots have their own lifecycles.
+
+실행 중인 Stillflow는 창이 보이지 않을 때도 선택한 출처를 기기에서 확인합니다. 메뉴 막대와 Dock에서 대기 건수를 표시할 수 있습니다. 선택적으로 켜는 로컬 알림에는 질문과 식별자를 넣지 않습니다. 설정에서 창을 닫은 뒤의 확인을 끄거나 ⌘Q로 종료할 수 있습니다. 설치한 세션 시작 훅과 외부 봇의 실행 여부는 별도로 관리됩니다.
+
 ## Reply handling
 
-Stillflow displays question summaries, choices and available task details locally. An attached Markdown report is read on demand from the verified Orca item's managed attachment folder. Drafts are held in app memory. Confirming a reply sends your selected options and text with a task reference through the Orca CLI to the original thread. The bot may act on your reply and the thread may retain it. Stillflow keeps a receipt state under a digest to prevent duplicate sends. Copying a draft uses the system clipboard. Viewing external sessions does not save them into the Markdown collection.
+Stillflow displays question summaries, choices and available task details locally. An attached Markdown report is read on demand from the verified Orca item's managed attachment folder. Drafts are held in app memory. Confirming a reply sends the previewed text through the Orca CLI to the original thread. The bot may also mirror it to Slack. Your reply contains no internal tracking label. The bot may act on your reply and the thread may retain it. Stillflow keeps a receipt state under a digest to prevent duplicate sends. Copying a draft uses the system clipboard. Viewing external sessions does not save them into the Markdown collection.
 
-질문 요약과 선택지, 업무 배경은 이 기기에서 표시합니다. 첨부 보고서는 요청할 때 검증한 Orca 업무의 Markdown 첨부 폴더에서 읽습니다. 초안은 앱 메모리에만 둡니다. 전송을 확인하면 선택지와 답변에 업무 참조를 붙여 Orca CLI로 원래 대화에 전송합니다. 봇이 답변에 따라 업무를 수행할 수 있으며 대화에 기록이 남습니다. 중복 전송을 막기 위해 해시로 구분한 접수 상태를 남깁니다. 복사에는 시스템 클립보드를 사용합니다. 세션을 보는 것만으로 지식 폴더에 저장되지는 않습니다.
+질문 요약과 선택지, 업무 배경은 이 기기에서 표시합니다. 첨부 보고서는 요청할 때 검증한 Orca 업무의 Markdown 첨부 폴더에서 읽습니다. 초안은 앱 메모리에만 둡니다. 전송을 확인하면 앱에 표시한 답변만 Orca CLI로 원래 대화에 보냅니다. 연결 설정에 따라 Slack에도 게시될 수 있습니다. 봇이 답변에 따라 업무를 수행할 수 있으며 대화에 기록이 남습니다. 중복 전송을 막기 위해 해시로 구분한 접수 상태를 남깁니다. 복사에는 시스템 클립보드를 사용합니다. 세션을 보는 것만으로 지식 폴더에 저장되지는 않습니다.
+
+## Session navigation
+
+Stillflow checks session metadata, client type and process information, including terminal device, foreground group, parent and start time. For Codex CLI sessions it can match device and inode numbers of open files to a session. tmux and cmux can return local pane or surface metadata. Destination lookups are transient. Selecting a window may require macOS Automation permission. Stillflow does not inspect terminal screen text to navigate or inject keystrokes. Copy actions replace the system clipboard.
+
+작업 창을 확인하기 위해 세션 정보, 실행 앱 종류와 프로세스의 터미널 번호·포그라운드 그룹·부모·시작 시각을 대조합니다. Codex CLI는 열려 있는 파일의 장치 번호와 inode를 세션 기록과 비교할 수 있습니다. tmux와 cmux는 분할 화면 정보를 조회할 수 있습니다. 창을 찾는 정보는 임시로만 사용합니다. 창 전환에 macOS 자동화 권한이 필요할 수 있습니다. 이동을 위해 터미널 화면을 읽거나 키 입력을 보내지 않습니다. 복사하면 시스템 클립보드 내용이 바뀝니다.
 
 ## Knowledge storage
 
