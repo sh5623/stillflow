@@ -34,6 +34,8 @@ pub(super) struct Cursor {
 pub(super) struct Question {
     pub(super) title: String,
     pub(super) options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) recommended: Vec<usize>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pending {
@@ -143,6 +145,7 @@ fn async_input(c: &mut Cursor, p: &Value) {
                     question: Question {
                         title: title.chars().take(1200).collect(),
                         options,
+                        recommended: vec![],
                     },
                 });
             }

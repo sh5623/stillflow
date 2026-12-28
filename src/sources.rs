@@ -62,6 +62,7 @@ pub(super) fn row(kind: Kind, id: String, title: &str, status: &str, at: Option<
         info: vec![],
         links: vec![],
         slack_urls: None,
+        reply_event: None,
         next: None,
         body: None,
         verified_at: None,
@@ -206,6 +207,19 @@ async fn items(profile: &str) -> Option<V> {
 fn more(data: &V) -> bool {
     data["nextCursor"].is_string() || data["cursor"].is_string()
 }
+// The native host resolves a Markdown attachment from a live, revalidated item
+// on request. Never expose a filesystem path or accept one back from a view.
+pub(super) fn question_text(raw: &str, max: usize) -> String {
+    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"@"/[^"\r\n]*""#).unwrap());
+    let cleaned = FILE.replace_all(raw, "");
+    let mut chars = cleaned.trim().chars();
+    let mut text: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
 pub(super) fn add_jobs(d: &mut Snapshot, items: &[V]) {
     for x in items {
         let id = format!("job:{}", x["number"]);
@@ -217,7 +231,33 @@ pub(super) fn add_jobs(d: &mut Snapshot, items: &[V]) {
             time(&x["lastActivityAt"]),
         );
         job.note(s(&x["wait"]["text"]));
-        job.note(s(&x["question"]["text"]));
+        if job.status == "needs_you" {
+            let question = &x["question"];
+            let raw = s(&question["text"]);
+            if let Some(event) = question["eventId"]
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() < 120)
+                && x["version"].as_u64().is_some()
+                && question["asked"]["actor"]["chatId"].as_str().is_some()
+                && question["asked"]["actor"]["chatId"] == x["chat"]["id"]
+                && question["asked"]["actor"]["botId"] == x["owner"]["botId"]
+            {
+                job.reply_event = Some(format!("{event}.{}", x["version"]))
+            }
+            let text = question_text(raw, 16_000);
+            let gist = question_text(s(&question["gist"]), 2400);
+            if !gist.is_empty() {
+                job.context = Some(gist);
+            }
+            if !text.is_empty() {
+                job.question = Some(text);
+            }
+            if raw.contains("/agent-session-attachments/") && raw.contains(".md\"") {
+                job.link("attachment:markdown".into());
+            }
+        } else {
+            job.note(&question_text(s(&x["question"]["text"]), 350));
+        }
         job.body = full(&x["closeNote"]);
         if job.status == "needs_you" {
             for v in [
@@ -795,5 +835,25 @@ mod tests {
         assert!(out.len() < all && !kept(&d).contains(&"page:kit/a.md".to_string()));
         assert!(kept(&d).contains(&"worker:ctx_a".to_string()));
         assert_eq!(d.unavailable, [TRIMMED]);
+    }
+    #[test]
+    fn pending_jobs_keep_context_without_exporting_attachment_paths() {
+        let mut board = Snapshot::default();
+        let name = r#"@"/example/agent-session-attachments/fake/example.md""#;
+        let body = "A".repeat(480) + name + "\nA final question";
+        add_jobs(
+            &mut board,
+            &[json!({"number":4,"status":"needs_you","question":{"text":body,"gist":"Summary"}})],
+        );
+        let row = &board.entries[0];
+        assert_eq!(row.context.as_deref(), Some("Summary"));
+        assert!(
+            row.question
+                .as_deref()
+                .unwrap()
+                .ends_with("A final question")
+        );
+        assert!(!serde_json::to_string(row).unwrap().contains("/example"));
+        assert!(row.links.iter().any(|id| id == "attachment:markdown"));
     }
 }

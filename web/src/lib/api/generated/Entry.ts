@@ -10,6 +10,7 @@ export type Entry = {
   body?: string;
   context?: string;
   question?: string;
+  replyEvent?: string;
   answer?: string;
   recommended?: string;
   options?: string[];

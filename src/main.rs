@@ -42,6 +42,8 @@ struct Entry {
     links: Vec<String>,
     #[serde(rename = "slackUrls", skip_serializing_if = "Option::is_none")]
     slack_urls: Option<Vec<String>>,
+    #[serde(rename = "replyEvent", skip_serializing_if = "Option::is_none")]
+    reply_event: Option<String>,
     next: Option<i64>,
     // Optional detail. A field that is not set is left out of the output.
     #[serde(skip_serializing_if = "Option::is_none")]

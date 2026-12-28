@@ -1,3 +1,6 @@
+import { DecisionContext } from "./DecisionContext";
+import type { Drafts } from "./ReplyPath";
+import "./decisions.css";
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,7 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Inbox,
-  Layers2,
+  ChevronRight,
   Moon,
   Pause,
   Play,
@@ -73,7 +76,6 @@ type Pane =
   | "mine"
   | "done"
   | "memory"
-  | "decisions"
   | "find"
   | "settings"
   | "new"
@@ -314,62 +316,36 @@ function Board({
       .sort(priority),
     index,
   );
-  const focus = visible.find(
-    (t) =>
-      t.id === selected && (pane !== "decisions" || t.stage === "reply" || t.source === "question"),
+  const focus = visible.find((t) => t.id === selected && (pane !== "mine" || t.stage === "reply"));
+  const mine = groupReplies(
+    visible.filter((t) => t.stage === "reply" && t.source !== "memory").sort(priority),
+    index,
   );
-  const mine = active.filter((t) => t.stage === "reply"),
-    done = filtered.filter((t) => t.source !== "memory" && t.stage === "done").sort(newest);
-
-  const decisions = visible.filter((t) => t.source === "question").sort(priority);
-  const sessionQuestions = visible
-    .filter(
-      (t) =>
-        t.stage === "reply" &&
-        !t.task &&
-        t.source !== "question" &&
-        !index
-          .related(t.id)
-          .some(
-            (e) =>
-              e.kind === "decision" &&
-              e.status === "blocking" &&
-              index.related(e.id).filter((x) => x.kind === "job").length === 1 &&
-              index.byId.get(t.id)?.status === "needs_you",
-          ),
-    )
-    .sort(newest);
-  const questions = [...sessionQuestions, ...decisions];
-  const questionCount = questions.reduce(
-    (n, t) => n + (t.stage === "reply" ? Math.max(1, t.live?.questions?.length ?? 0) : 0),
-    0,
-  );
-  const interviews = index.groups.get("decisions") ?? [];
-  const hasInterviews = space !== "personal" && interviews.length > 0;
+  const done = filtered.filter((t) => t.source !== "memory" && t.stage === "done").sort(newest);
+  const reviewCount = space === "personal" ? 0 : learningCount + candidates.length;
+  const replies = useRef<Drafts>(new Map());
   const byTime = [...filtered].sort(newest);
   const list =
     pane === "mine"
       ? mine
       : pane === "done"
         ? done
-        : pane === "decisions"
-          ? questions
-          : pane === "find"
-            ? byTime.filter(
-                (t) =>
-                  index.matches(t.id, term) ||
-                  [
-                    t.title,
-                    t.live?.project ?? "",
-                    ...t.agents,
-                    ...t.details,
-                    ...(t.live?.questions ?? []).map((q) => q.title),
-                  ]
-                    .join(" ")
-                    .toLowerCase()
-                    .includes(term.toLowerCase().trim()),
-              )
-            : byTime.filter((t) => t.source !== "memory").slice(0, 8);
+        : pane === "find"
+          ? byTime.filter(
+              (t) =>
+                index.matches(t.id, term) ||
+                [
+                  t.title,
+                  t.live?.project ?? "",
+                  ...t.agents,
+                  ...t.details,
+                  ...(t.live?.questions ?? []).map((q) => q.title),
+                ]
+                  .join(" ")
+                  .toLowerCase()
+                  .includes(term.toLowerCase().trim()),
+            )
+          : byTime.filter((t) => t.source !== "memory").slice(0, 8);
   const primary = active.filter(
     (t) => !enabled || t.stage !== "waiting" || t.task || t.live?.stale,
   );
@@ -387,7 +363,8 @@ function Board({
   const broken = live.isError || !!pulse?.unavailable.length;
   const sync = live.dataUpdatedAt || query.data?.checked;
   const stats = filtered.filter((t) => t.live && t.stage === "running").length;
-  const history = focus && rolling.some((t) => t.id === selected) ? rolling : list;
+  const history =
+    pane !== "mine" && focus && rolling.some((t) => t.id === selected) ? rolling : list;
   const pos = history.findIndex((t) => t.id === selected);
   const status: Record<Stage, string> = {
     running: l("진행 중", "In progress"),
@@ -414,7 +391,6 @@ function Board({
     mine: l("내 차례", "Your turn"),
     done: l("완료한 일", "Completed"),
     memory: l("기억", "Memory"),
-    decisions: l("확인할 질문", "Questions"),
     find: l("검색", "Search"),
     settings: l("설정", "Settings"),
     new: l("새로운 일", "New task"),
@@ -439,7 +415,11 @@ function Board({
       setReader({ id });
       return;
     }
-    if (["settings", "edit", "sources", "new"].includes(pane)) setPane("activity");
+    if (
+      ["settings", "edit", "sources", "new"].includes(pane) ||
+      (pane === "mine" && !mine.some((t) => t.id === id))
+    )
+      setPane("activity");
     hide();
     select(id);
     if (document.activeElement instanceof HTMLButtonElement)
@@ -452,7 +432,7 @@ function Board({
       return;
     }
     setReader(null);
-    if (["settings", "new", "decisions"].includes(p)) filterBy("");
+    if (["settings", "new", "mine"].includes(p)) filterBy("");
     hide();
     setPane(p);
     search("");
@@ -493,7 +473,15 @@ function Board({
   }, [msg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (seed || reader || desk || e.isComposing || e.keyCode === 229) return;
+      if (
+        document.querySelector("dialog[open]") ||
+        seed ||
+        reader ||
+        desk ||
+        e.isComposing ||
+        e.keyCode === 229
+      )
+        return;
       if (e.key === "Escape") {
         e.preventDefault();
         close();
@@ -513,7 +501,8 @@ function Board({
         return;
       if (e.key.toLowerCase() === "d" && !e.repeat)
         void persist({ ...book, theme: night ? "light" : "dark" });
-      if (e.key.toLowerCase() === "n" && !e.repeat) show(pane === "mine" ? "activity" : "mine");
+      if (e.key.toLowerCase() === "n" && !e.repeat)
+        show(pane === "mine" && !desk && !reader ? "activity" : "mine");
       if (focus && pane !== "edit" && ["ArrowDown", "ArrowUp"].includes(e.key)) {
         const item = history[pos + (e.key === "ArrowDown" ? 1 : -1)];
         if (item) {
@@ -652,7 +641,7 @@ function Board({
       </button>
     );
     return (
-      <div className="sf-detail" key={t.id}>
+      <div className="sf-detail" data-reply={t.stage === "reply"} key={t.id}>
         <div className="sf-kicker">
           {spaceName(t.space)}　/　{origin(t)}
           {entry?.kind === "job" && " · #" + entry.id.slice(4)}
@@ -671,26 +660,16 @@ function Board({
           {assignees(t)}
           <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
         </div>
-        {t.live?.questions?.map((q, i) => (
-          <section key={i} className="kb-prompt">
-            <strong>
-              {l("세션 질문", "Session question")} {t.live!.questions!.length > 1 && i + 1}
-            </strong>
-            <p>{q.title}</p>
-            {!!q.options.length && (
-              <ol>
-                {q.options.map((choice, j) => (
-                  <li key={j}>{choice}</li>
-                ))}
-              </ol>
-            )}
-          </section>
-        ))}
-        {!m && t.stage === "reply" && !!t.live?.questions?.length && (
-          <ReplyPath item={t} entry={entry} l={l} />
-        )}
         {entry?.kind === "decision" ? (
           <Interview entry={entry} l={l} showGuidance={t.stage !== "reply"} />
+        ) : !m && t.stage === "reply" ? (
+          <DecisionContext
+            item={t}
+            entry={entry}
+            index={index}
+            l={l}
+            open={(e) => setReader({ id: e.id })}
+          />
         ) : (
           t.details.map((line, i) => (
             <p key={i}>
@@ -698,14 +677,20 @@ function Board({
                 <strong className="kb-caption">{l("요청", "Request")}</strong>
               )}
               {trace && line === trace.goal && (
-                <strong className="kb-caption">{l("완료 기준", "Completion criteria")}</strong>
+                <strong className="kb-caption">{l("완료 기준", "Done when")}</strong>
               )}
               {line}
             </p>
           ))
         )}
-        {!m && t.stage === "reply" && !t.live?.questions?.length && (
-          <ReplyPath item={t} entry={entry} l={l} />
+        {!m && t.stage === "reply" && (
+          <ReplyPath
+            key={JSON.stringify([t.id, entry?.replyEvent, t.live?.questions])}
+            drafts={replies.current}
+            item={t}
+            entry={entry}
+            l={l}
+          />
         )}
         <div className="sf-time">
           {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
@@ -956,25 +941,6 @@ function Board({
               <span className="sf-manager-label">{contact?.name ?? "agent"}</span>
             </button>
           )}
-          {space !== "personal" &&
-            (managed ||
-              hasInterviews ||
-              enabled ||
-              questions.length > 0 ||
-              candidates.length > 0) && (
-              <button
-                aria-pressed={pane === "decisions" && !reader}
-                onClick={() => show("decisions")}
-                title={header.decisions}
-                aria-label={header.decisions}
-              >
-                <Layers2 />
-                <span>{header.decisions}</span>
-                {questionCount + candidates.length + learningCount > 0 && (
-                  <b>{questionCount + candidates.length + learningCount}</b>
-                )}
-              </button>
-            )}
           <button
             disabled={space === "personal"}
             aria-pressed={!!reader}
@@ -1004,12 +970,16 @@ function Board({
           </button>
           <button
             className="sf-mine"
-            aria-pressed={pane === "mine"}
-            onClick={() => show(pane === "mine" ? "activity" : "mine")}
+            aria-pressed={pane === "mine" && !reader && !desk}
+            title={l(
+              "현재 공간에서 답변을 기다리는 일 · 모든 출처",
+              "Pending replies in this space · all sources",
+            )}
+            onClick={() => show(pane === "mine" && !desk && !reader ? "activity" : "mine")}
           >
             <Inbox />
             {header.mine}
-            <b>{mine.length}</b>
+            {mine.length > 0 && <b>{mine.length}</b>}
           </button>
         </div>
       </div>
@@ -1181,6 +1151,7 @@ function Board({
           </section>
           <section
             className="sf-panel"
+            data-pane={focus ? "detail" : pane}
             aria-label={l("상세 정보", "Details")}
             key={pane + (focus?.id ?? "")}
           >
@@ -1258,136 +1229,118 @@ function Board({
                     {l("모든 기록에서 검색", "Search all records")}
                   </button>
                 )}
-                {pane === "decisions" && learningCount > 0 && (
-                  <section className="kb-links">
-                    <h4>
-                      {l("지식 검토", "Knowledge review")}
-                      <span>{learningCount}</span>
-                    </h4>
-                    {[...queue.pending, ...revisits].map((e) => (
-                      <button key={e.id} onClick={() => learn({ ...emptySeed(), entry: e })}>
-                        <span>
-                          <b>{e.title}</b>
-                          <small>
-                            {e.kind === "inbox"
-                              ? l("다음에도 쓸까요?", "Keep for next time?")
-                              : l("내용을 다시 확인해 주세요", "Review before reusing")}
-                          </small>
-                        </span>
-                        <ArrowRight />
-                      </button>
-                    ))}
-                    {hints.map((h) => (
-                      <div className="sf-lesson-prompt" key={h.task.id}>
-                        <small>{h.title}</small>
-                        <strong>
-                          {l("다음에도 적용할 내용인가요?", "Would this help next time?")}
-                        </strong>
-                        <p>{h.text}</p>
-                        <div className="sf-actions">
-                          <button className="sf-solid" onClick={() => learn(h)}>
-                            {l("정리하기", "Review")}
-                          </button>
-                          <button disabled={busy} onClick={() => void skipLesson(h.task)}>
-                            {l("이번만", "Just once")}
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </section>
-                )}
-                {pane === "decisions" && candidates.length > 0 && (
-                  <section className="kb-links">
-                    <h4>
-                      {l("다음에도 쓸까요?", "Remember for next time?")}
-                      <span>{candidates.length}</span>
-                    </h4>
-                    {candidates.map(({ p, r }) => (
-                      <button
-                        key={r.id}
-                        onClick={() => openDesk({ id: p.id, tab: "review", record: r.id })}
-                      >
-                        <span>
-                          <b>{r.text}</b>
-                          <small>
-                            <AgentMark profile={p} small /> {p.name} · {p.project}
-                          </small>
-                        </span>
-                        <ArrowRight />
-                      </button>
-                    ))}
-                  </section>
-                )}
-                {pane === "decisions" && hasInterviews && (
-                  <div className="kb-question-info">
-                    {manager && (
-                      <div className="ag-interview-owner">
-                        <AgentMark profile={manager} small />
-                        <span>{manager.name}</span> · {l("인터뷰", "Interviews")}
-                      </div>
-                    )}
-                    <button
-                      className="sf-soft kb-inspect"
-                      onClick={() => setReader({ shelf: "decisions" })}
-                    >
-                      <BookOpen />
-                      {l("인터뷰·결정 전체", "All decisions")} · {interviews.length}
-                      <ArrowRight />
-                    </button>
+                {pane === "mine" && (
+                  <div className="sf-turn-title">
+                    <strong>{l("지금 답하기", "Reply now")}</strong>
+                    <small>{l("모든 출처", "All sources")}</small>
                   </div>
                 )}
-                {!list.length &&
-                  !(pane === "decisions" && (candidates.length || learningCount)) && (
-                    <p className="sf-note">
-                      {pane === "mine"
-                        ? l("지금은 답장을 기다리는 일이 없어요.", "Nothing needs your reply.")
-                        : pane === "decisions"
-                          ? l("확인할 질문이 없습니다.", "No open questions.")
-                          : l("표시할 기록이 없어요.", "No records to show.")}
-                    </p>
-                  )}
-                {(pane === "decisions"
-                  ? [
-                      {
-                        title: l("세션 질문과 승인", "Session questions and approvals"),
-                        items: sessionQuestions,
-                      },
-                      { title: l("판단 인터뷰", "Interviews"), items: decisions },
-                    ]
-                  : [{ title: "", items: list }]
-                ).map(
-                  ({ title, items }) =>
-                    items.length > 0 && (
-                      <div key={title}>
-                        {title && (
-                          <h3 className="kb-section-title">
-                            {title} <small>{items.length}</small>
-                          </h3>
-                        )}
-                        <div className="sf-events">
-                          {items.map((t) => (
-                            <button
-                              key={t.id}
-                              onClick={() => open(t.id)}
-                              onPointerEnter={() => light(t.id)}
-                              onPointerLeave={() => light("")}
-                              onFocus={() => light(t.id)}
-                              onBlur={() => light("")}
-                            >
-                              <time>{relative(t.updated, now, en)}</time>
-                              <i className={t.stage} />
-                              <span>
-                                <b>{t.live?.questions?.[0]?.title ?? t.title}</b>
-                                <small>
-                                  {spaceName(t.space)} ·{" "}
-                                  {managerFor(t)?.name ?? t.agents[0] ?? origin(t)} · {label(t)}
-                                </small>
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    ),
+                {!list.length && (
+                  <p className="sf-note">
+                    {pane === "mine"
+                      ? l("지금 답할 일이 없어요.", "Nothing needs a reply right now.")
+                      : l("표시할 기록이 없어요.", "No records to show.")}
+                  </p>
+                )}
+                {!!list.length && (
+                  <div className="sf-events">
+                    {list.map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => open(t.id)}
+                        onPointerEnter={() => light(t.id)}
+                        onPointerLeave={() => light("")}
+                        onFocus={() => light(t.id)}
+                        onBlur={() => light("")}
+                      >
+                        <time>{relative(t.updated, now, en)}</time>
+                        <i className={t.stage} />
+                        <span>
+                          <b>{t.title}</b>
+                          <small>
+                            {spaceName(t.space)} · {managerFor(t)?.name ?? t.agents[0] ?? origin(t)}
+                            {pane === "mine" && t.live?.questions?.length
+                              ? l(
+                                  " · 질문 " + t.live.questions.length + "개",
+                                  " · " + t.live.questions.length + " questions",
+                                )
+                              : pane === "mine"
+                                ? ""
+                                : " · " + label(t)}
+                          </small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {pane === "mine" && space !== "personal" && reviewCount > 0 && (
+                  <details className="sf-review-later">
+                    <summary>
+                      <ChevronRight />
+                      <strong>{l("나중에 검토", "Review later")}</strong>
+                      <b>{reviewCount}</b>
+                    </summary>
+                    {learningCount > 0 && (
+                      <section className="kb-links sf-review-group">
+                        <h4>
+                          {l("지식 검토", "Knowledge review")}
+                          <span>{learningCount}</span>
+                        </h4>
+                        {[...queue.pending, ...revisits].map((e) => (
+                          <button key={e.id} onClick={() => learn({ ...emptySeed(), entry: e })}>
+                            <span>
+                              <b>{e.title}</b>
+                              <small>
+                                {e.kind === "inbox"
+                                  ? l("다음에도 쓸까요?", "Keep for next time?")
+                                  : l("내용을 다시 확인해 주세요", "Review before reusing")}
+                              </small>
+                            </span>
+                            <ArrowRight />
+                          </button>
+                        ))}
+                        {hints.map((h) => (
+                          <div className="sf-lesson-prompt" key={h.task.id}>
+                            <small>{h.title}</small>
+                            <strong>
+                              {l("다음에도 적용할 내용인가요?", "Would this help next time?")}
+                            </strong>
+                            <p>{h.text}</p>
+                            <div className="sf-actions">
+                              <button className="sf-solid" onClick={() => learn(h)}>
+                                {l("정리하기", "Review")}
+                              </button>
+                              <button disabled={busy} onClick={() => void skipLesson(h.task)}>
+                                {l("이번만", "Just once")}
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </section>
+                    )}
+                    {candidates.length > 0 && (
+                      <section className="kb-links sf-review-group">
+                        <h4>
+                          {l("다음에도 쓸까요?", "Remember for next time?")}
+                          <span>{candidates.length}</span>
+                        </h4>
+                        {candidates.map(({ p, r }) => (
+                          <button
+                            key={r.id}
+                            onClick={() => openDesk({ id: p.id, tab: "review", record: r.id })}
+                          >
+                            <span>
+                              <b>{r.text}</b>
+                              <small>
+                                <AgentMark profile={p} small /> {p.name} · {p.project}
+                              </small>
+                            </span>
+                            <ArrowRight />
+                          </button>
+                        ))}
+                      </section>
+                    )}
+                  </details>
                 )}
               </>
             )}

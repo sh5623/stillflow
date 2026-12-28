@@ -4,7 +4,7 @@ export type LiveRow = {
   project: string;
   agents: Array<string>;
   sources: Array<string>;
-  questions?: { title: string; options: string[] }[];
+  questions?: { title: string; options: string[]; recommended?: number[] }[];
   state: string;
   started: number | null;
   updated: number;

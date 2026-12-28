@@ -120,6 +120,35 @@ import Foundation
     func l(_ ko: String, _ english: String) -> String { en ? english : ko }
     let cancel: [String: Any] = ["ok": false, "error": "cancelled"]
     switch op {
+    case "answer":
+      guard id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), active.insert(id).inserted else {
+        throw ContinuityError.busy
+      }
+      defer { active.remove(id) }
+      let expected = field("chat")
+      let event = field("event")
+      let answer = field("answer")
+      let status = try await QuestionRoute.answer(
+        number: n, expected: expected, event: event, text: answer, defaults: defaults,
+        verify: {
+          try await QuestionRoute.verifyJob(self.defaults, number: n, expected: expected)
+        },
+        confirm: { job in
+          let question = job.question.components(separatedBy: "\n").filter {
+            !$0.contains("/agent-session-attachments/")
+          }.joined(separator: "\n")
+          let preview =
+            l("보낼 답변", "Your reply") + "\n" + answer + "\n\n" + l("받은 질문", "Original question")
+            + "\n" + question
+          return await self.confirm(
+            l("질문을 보낸 대화에 답할까요?", "Reply to the original conversation?"),
+            job.title + "\n\n"
+              + l(
+                "기존 봇이 이 답변을 근거로 업무를 진행할 수 있습니다. 아래 답변만 원래 Orca 대화에 보냅니다.",
+                "The bot may act on this reply. It goes to the original Orca thread."),
+            l("답변 보내기", "Send reply"), en, preview: preview)
+        }, send: { args in try await OrcaLink.command(args) })
+      return ["ok": true, "delivery": status]
     case "state": return try state()
     case "pin", "unpin", "usedNote", "pauseNote":
       let key = field("note")

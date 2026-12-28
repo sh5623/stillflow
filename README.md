@@ -58,15 +58,15 @@ Slack displays the identity configured in Orca. Request a bot creation card from
 
 New installations start with a private Markdown collection at `~/.stillflow/knowledge`. Upgrading preserves a previously selected folder. Use **Source settings → Connect existing folder** to read a collection in place. Enable **Save new knowledge here too** only if the folder can accept new files. Switching collections leaves both sets of files where they are.
 
-1. Use **Memory → New note** or **Save what you learned** on a work task. **Questions** can suggest reviewing an answer or a recurring instruction you recorded on a completed task. Personal tasks and external chat transcripts are excluded.
+1. Use **Memory → New note** or **Save what you learned** on a work task. **Your turn → Review later** can suggest reviewing an answer or a recurring instruction you recorded on a completed task. Personal tasks and external chat transcripts are excluded.
 2. Edit, approve and classify a candidate or archive it. Revisit notes flagged during use and notes last verified at least 30 days ago.
 3. In an approved note select **Review and reuse** to link the reviewed revision to a local agent’s project. Link up to three short notes, excluding evaluations. Local drafts and enabled session hooks can use them. A changed or paused note must be linked again. An external bot keeps its own process.
 
 ### Leave a note for a later session
 
-1. Answer pending questions at the source. For interrupted work, choose **Note what's left**. For other tasks, open **More actions → Note for a later session**. The source is read-only. Only text in the separate note field goes to the recipient.
+1. Find pending questions under **Your turn**. For interrupted work, choose **Note what's left**. For other tasks, open **More actions → Note for a later session**. The source is read-only. Only text in the separate note field goes to the recipient.
 2. The original AI is preselected when unambiguous. With automatic delivery off, **Copy note** and paste it yourself. With delivery enabled, the next fresh session can receive your note once. Drafting with an AI is optional and shares the note with the selected manager.
-3. Add a suggestion to **Questions**. Edit, skip or approve it. Approved local guidelines appear in **Memory → Guidelines**. An existing bot keeps its original interview process.
+3. Add a suggestion to **Your turn → Review later**. Edit, skip or approve it. Approved local guidelines appear in **Memory → Guidelines**. An existing bot keeps its original interview process.
 4. Under **agent → Rules & delivery**, enable only the tools you want. Review the settings change and the entry in `/hooks` in the relevant CLI. Where trust is required, the hook will not run until you approve it. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. An offer to the session hook does not prove that the model followed a guideline.
 
 ## Trace a decision
@@ -75,7 +75,9 @@ New installations start with a private Markdown collection at `~/.stillflow/know
 
 A task can link to several assignments, interviews and draft notes. The links use recorded IDs and explicit file paths. Two tasks with similar titles stay separate. A link to a project guide means the guide is available. It does not prove that a session used it.
 
-**Questions** shows pending session prompts and approvals. When a connected profile maintains an interview queue, you can also see suggested choices, recorded answers and where decisions were applied. Open an available Orca question, Codex thread or Slack reference from the detail panel. If no direct route is available, copy the question and a draft to paste into the original conversation. Copying does not send a reply or change the status. Manual task replies stay on your Mac. Stillflow does not run interviews, merge private agent memories, or overwrite imported documents.
+**Your turn** counts tasks awaiting a reply in the current space across all sources. Opening it clears the source filter. Several questions in one task count once. **Review later** holds knowledge suggestions separately, hidden in Personal. Previous interviews are in **Memory → Decisions**.
+
+Review the agent summary, criteria, original question and available Markdown report in the task panel. For supported Orca questions, select options or write an answer. Confirm the message before sending it to the original thread. The bot may act on the reply. Acceptance is separate from completion. The item stays pending until the source updates. For Codex and other tools, reply at the source. Replies to manual tasks remain on this Mac.
 
 ## Data and limits
 

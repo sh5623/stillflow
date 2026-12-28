@@ -37,6 +37,8 @@ const entry: Entry = {
 };
 it("keeps awaiting replies, interviews, stale and personal records out of handoff", () => {
   expect(canHandoff(job)).toBe(false);
+  expect(canHandoff({ ...job, stage: "issue" })).toBe(true);
+  expect(canHandoff({ ...job, stage: "waiting" })).toBe(true);
   expect(canHandoff({ ...job, stage: "running" })).toBe(true);
   expect(canHandoff({ ...job, stage: "done" })).toBe(true);
   expect(canHandoff({ ...job, stage: "done", source: "question" })).toBe(false);
@@ -84,6 +86,49 @@ it("separates clipboard preparation and navigation, and leaves the reply pending
     });
     expect(mocked).toHaveBeenCalledTimes(2);
     expect(job.stage).toBe("reply");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("leaves recommendations unselected and requests an explicit review in the original thread", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const mocked = vi
+    .mocked(request)
+    .mockReset()
+    .mockResolvedValue({ ok: true, delivery: "accepted" });
+  const t = {
+    ...job,
+    live: {
+      ...job.live!,
+      questions: [{ title: "Which day?", options: ["Sunday", "Monday"], recommended: [0] }],
+    },
+  };
+  const current = { ...entry, replyEvent: "ask.4" };
+  try {
+    await act(async () => root.render(<ReplyPath item={t} entry={current} l={l} />));
+    expect(node.querySelector('.sf-options [aria-pressed="true"]')).toBeNull();
+    expect(node.textContent).toContain("Suggested");
+    const submit = node.querySelector<HTMLButtonElement>(".sf-form .sf-solid")!;
+    expect(submit.disabled).toBe(true);
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-options button:last-child")!.click(),
+    );
+    expect(mocked).not.toHaveBeenCalled();
+    await act(async () => submit.click());
+    expect(mocked).toHaveBeenCalledWith("agent", {
+      op: "answer",
+      id: job.id,
+      chat: "example",
+      event: "ask.4",
+      answer: "1. Which day? — Monday",
+    });
+    expect(node.textContent).toContain("Reply accepted");
+    expect(submit.disabled).toBe(true);
+    expect(t.stage).toBe("reply");
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

@@ -213,8 +213,8 @@ export function LearningDialog({
         <p>
           {creating
             ? l(
-                "다음에 같은 일을 할 때 무엇을 다시 쓰면 좋을까요? 후보는 확인할 질문에만 추가됩니다.",
-                "What would help next time? Review the candidate in Questions before reusing it.",
+                "다음에 같은 일을 할 때 무엇을 다시 쓰면 좋을까요? 후보는 ‘내 차례 → 나중에 검토’에 추가됩니다.",
+                "What would help next time? Review the candidate under Your turn → Review later before reusing it.",
               )
             : inbox
               ? l(

@@ -187,8 +187,8 @@ export function Ready({
         <h3>{l("업무를 마친 뒤", "After your first task")}</h3>
         <p>
           {l(
-            "업무를 열고 더보기에서 다음 세션용 메모를 남기세요. 다음에도 쓸 교훈은 기억에 추가하고 확인할 질문에서 검토하세요.",
-            "Open More actions on a task to leave a note for a later session. Save a lesson in Memory and review it in Questions.",
+            "업무를 열고 더보기에서 다음 세션용 메모를 남기세요. 다음에도 쓸 교훈은 기억에 추가하고 내 차례의 나중에 검토에서 검토하세요.",
+            "Open More actions on a task to leave a note for a later session. Save a lesson in Memory and review it under Your turn → Review later.",
           )}
         </p>
       </div>

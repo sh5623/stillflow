@@ -237,17 +237,27 @@ fn agent_row(job: &V, now: i64) -> Option<LiveRow> {
                 .iter()
                 .take(12)
                 .filter_map(|decision| {
-                    let title = crate::sources::text(s(&decision["question"]));
+                    let title = crate::sources::question_text(s(&decision["question"]), 2400);
                     if title.is_empty() {
                         return None;
                     }
-                    let options = array(&decision["replies"])
-                        .iter()
-                        .take(16)
-                        .map(|r| crate::sources::text(s(&r["label"])))
-                        .filter(|v| !v.is_empty())
-                        .collect();
-                    Some(codex::Question { title, options })
+                    let mut options = vec![];
+                    let mut recommended = vec![];
+                    for reply in array(&decision["replies"]).iter().take(16) {
+                        let label = crate::sources::question_text(s(&reply["label"]), 900);
+                        if label.is_empty() {
+                            continue;
+                        }
+                        if reply["recommended"] == true {
+                            recommended.push(options.len())
+                        }
+                        options.push(label);
+                    }
+                    Some(codex::Question {
+                        title,
+                        options,
+                        recommended,
+                    })
                 })
                 .collect()
         } else {
@@ -598,6 +608,7 @@ mod tests {
         let current = agent_row(&pending, 72000).unwrap();
         assert_eq!(current.questions[0].title, "Continue?");
         assert_eq!(current.questions[0].options, ["Wait", "Go"]);
+        assert_eq!(current.questions[0].recommended, [0]);
         pending["status"] = json!("in_progress");
         assert!(agent_row(&pending, 72000).unwrap().questions.is_empty());
         assert!(agent_row(&json!({"number":7,"status":"planned"}), 72000).is_none());

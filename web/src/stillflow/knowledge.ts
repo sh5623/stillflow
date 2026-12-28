@@ -151,7 +151,7 @@ export function indexKnowledge(data?: Snapshot, profiles: Profile[] = []) {
 export type Knowledge = ReturnType<typeof indexKnowledge>;
 
 // A blocking interview can also put its parent task in Needs you. The task keeps
-// the board row and every interview remains separately accessible in Questions.
+// the board row and linked interviews remain accessible in Memory.
 export function groupReplies<T extends { id: string; stage: string }>(
   items: T[],
   index: Knowledge,

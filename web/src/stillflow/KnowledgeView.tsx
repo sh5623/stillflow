@@ -277,8 +277,8 @@ function StartGuide({ l, connect }: { l: Localize; connect?: (() => void) | unde
       <h3>{l("질문은 언제 오나요?", "When will questions appear?")}</h3>
       <p>
         {l(
-          "인터뷰가 설정된 agent를 연결하면 판단이 필요한 질문과 지난 답변을 볼 수 있습니다. 새 로컬 agent의 제안도 ‘확인할 질문’에서 검토할 수 있습니다.",
-          "Connect an agent with an interview queue to see questions and previous answers. You can also review proposals from local agents in Questions.",
+          "인터뷰가 설정된 agent를 연결하면 판단이 필요한 질문과 지난 답변을 볼 수 있습니다. 새 로컬 agent의 제안도 ‘내 차례 → 나중에 검토’에서 검토할 수 있습니다.",
+          "Connect an agent with an interview queue to see questions and previous answers. You can also review proposals from local agents under Your turn → Review later.",
         )}
       </p>
       {connect && (
@@ -389,6 +389,18 @@ function RecordDetail({ entry: e, index, open, l, en, project }: LinksProps) {
             </div>
           ),
       )}
+      {job && e.context && (
+        <div className="kb-field">
+          <h4>{l("agent 요약", "Agent summary")}</h4>
+          <p>{e.context}</p>
+        </div>
+      )}
+      {job && e.question && (
+        <div className="kb-field">
+          <h4>{l("질문 원문", "Original question")}</h4>
+          <p>{e.question}</p>
+        </div>
+      )}
       {decision ? (
         <Interview entry={e} l={l} />
       ) : (
@@ -477,10 +489,16 @@ export function KnowledgeView({
   const counts = (s: Shelf) => index.groups.get(s)!.length;
   const target = shelf;
   const starter = !counts("guide") && target === "guide" && !page.id && !loading;
-  const results =
+  const matches =
     target === "search"
       ? shelves.flatMap((s) => index.groups.get(s)!).filter((e) => index.matches(e.id, term))
       : index.groups.get(target)!;
+  const results =
+    target === "decisions"
+      ? [...matches].sort(
+          (a, b) => Number(b.status === "answered") - Number(a.status === "answered"),
+        )
+      : matches;
   const selected = page.id ? results.find((e) => e.id === page.id) : results[0];
   const active = selected?.id ?? "";
   const [compactDetail, setDetail] = useState(!!start.id);

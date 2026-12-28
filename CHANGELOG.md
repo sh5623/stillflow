@@ -1,5 +1,12 @@
 # Releases
 
+## [0.5.1](https://github.com/sh5623/stillflow/releases/tag/v0.5.1)
+
+- One Your turn panel separates urgent replies from optional knowledge review. History is available in Memory.
+- Put the summary and available report alongside question cards. Keep criteria and source text accessible.
+- Review and send replies to a verified Orca thread. A changed question blocks delivery. An uncertain result is never sent again automatically.
+- Adjust spacing, reading width and narrow-window layouts in both languages.
+
 ## [0.5.0](https://github.com/sh5623/stillflow/releases/tag/v0.5.0)
 
 - Start a local Markdown collection automatically or connect an existing folder in place. Existing sources default to read-only.

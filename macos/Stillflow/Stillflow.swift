@@ -176,6 +176,12 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let pasteboard=NSPasteboard.general
             pasteboard.clearContents()
             return pasteboard.setString(text,forType:.string)
+        case "questionReport":
+            guard let active=monitor,let id=body["id"] as? String,id.hasPrefix("job:"),
+                  let number=Int(id.dropFirst(4)),let expected=body["chat"] as? String else {throw ContinuityError.invalid}
+            let text=try await QuestionRoute.readReport(defaults,number:number,expected:expected,event:body["event"] as? String)
+            guard monitor===active else {throw ContinuityError.stale}
+            return try labels.display(JSONSerialization.data(withJSONObject:["body":text]))
         case "openQuestion":
             let feed=sessions
             let active=monitor

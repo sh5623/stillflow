@@ -73,6 +73,57 @@ import UniformTypeIdentifiers
       check((try? active("done", [], "Sample")) == nil, "reject resolved session")
       check((try? active("reply", [], "Another")) == nil, "reject another project")
     }
+    do {
+      let suite = "test.replies." + UUID().uuidString
+      let preferences = UserDefaults(suiteName: suite)!
+      defer { preferences.removePersistentDomain(forName: suite) }
+      var sends = 0
+      let original = QuestionRoute.VerifiedJob(
+        id: homeID, bot: link.id, event: "ask", version: 4, title: "Sample", question: "Review?")
+      let changed = QuestionRoute.VerifiedJob(
+        id: homeID, bot: link.id, event: "ask", version: 4, title: "Sample",
+        question: "Different request")
+      func submit(
+        _ number: Int = 1, approved: Bool = true, changedAfter: Bool = false, ack: Bool = true,
+        event: String = "ask.4"
+      ) async throws -> String {
+        var checks = 0
+        return try await QuestionRoute.answer(
+          number: number, expected: homeID, event: event, text: "Please review.",
+          defaults: preferences,
+          verify: {
+            checks += 1
+            return changedAfter && checks > 1 ? changed : original
+          }, confirm: { $0 == original && approved },
+          send: { args in
+            sends += 1
+            precondition(
+              args[2] == "orca_session_id:" + homeID && args.last!.hasSuffix("Please review."))
+            return [
+              "status": "accepted",
+              "receipt": [
+                "orcaSessionId": ack ? homeID : UUID().uuidString, "requestId": "fixture",
+              ],
+            ]
+          })
+      }
+      let cancel = try await submit(approved: false)
+      let stale = try? await submit(changedAfter: true)
+      let prior = try? await submit(event: "ask.2")
+      check(
+        cancel == "cancelled" && stale == nil && prior == nil && sends == 0,
+        "cancel and stale questions do not send")
+      let first = try await submit()
+      let repeatSend = try await submit()
+      check(
+        first == "accepted" && repeatSend == "accepted" && sends == 1,
+        "one receipt per confirmed prompt")
+      let uncertain = try await submit(2, ack: false)
+      let blocked = try await submit(2)
+      check(
+        uncertain == "uncertain" && blocked == "uncertain" && sends == 2,
+        "wrong receipt never triggers a second send")
+    }
     let requestID = UUID().uuidString
     for shared in [false, true] {
       var sent = ""
@@ -170,6 +221,28 @@ import UniformTypeIdentifiers
         "ambiguous listing rejected")
       try writeBot("Unrelated", id: UUID().uuidString)
       check((try? read(link)) == nil, "reject switched profile")
+    }
+    do {
+      let folder = root.appendingPathComponent(UUID().uuidString)
+      try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+      let md = folder.appendingPathComponent("Sample note.md")
+      try Data("# Summary".utf8).write(to: md)
+      func reference(_ file: URL) -> String {
+        "@" + String(UnicodeScalar(34)) + file.path + String(UnicodeScalar(34))
+      }
+      check(
+        try QuestionRoute.report(reference(md), under: root) == "# Summary", "read exact attachment"
+      )
+      check(
+        (try? QuestionRoute.report(reference(md) + reference(md), under: root)) == nil,
+        "do not guess between attachments")
+      check(
+        (try? QuestionRoute.report(reference(md), under: folder)) == nil, "reject non-session path")
+      let link = folder.appendingPathComponent("link.md")
+      try fm.createSymbolicLink(at: link, withDestinationURL: md)
+      check(
+        (try? QuestionRoute.report(reference(link), under: root)) == nil,
+        "reject attachment symlink")
     }
     let store = ContinuityStore(directory: root)
     let folder = root.appendingPathComponent("demo", isDirectory: true)

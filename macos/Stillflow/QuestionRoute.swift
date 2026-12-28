@@ -1,7 +1,8 @@
 import AppKit
+import Darwin
 
-// Resolve a question against the active source on each click. Only navigation is
-// allowed here. A bot's home chat is never a substitute for the original thread.
+// Resolve a question against the active source on each click. Only navigation and
+// reading an explicitly requested attachment are allowed here. A bot's home chat is never a substitute for the original thread.
 enum QuestionRoute {
   static func questionChat(item: [String: Any], number: Int, expected: String, bot: String) throws
     -> String
@@ -17,8 +18,25 @@ enum QuestionRoute {
     return id
   }
 
+  struct VerifiedJob: Equatable {
+    let id: String
+    let bot: String
+    let event: String
+    let version: Int
+    let title: String
+    let question: String
+    func key(_ number: Int) -> String {
+      MemoryAccess.version([bot, id, String(number), event].joined(separator: "|"))
+    }
+    var openArguments: [String] { ["bot", "chats", "open", id, "--bot", bot, "--focus"] }
+  }
   @MainActor static func jobDestination(_ defaults: UserDefaults, number: Int, expected: String)
     async throws -> [String]
+  {
+    try await verifyJob(defaults, number: number, expected: expected).openArguments
+  }
+  @MainActor static func verifyJob(_ defaults: UserDefaults, number: Int, expected: String)
+    async throws -> VerifiedJob
   {
     guard Preferences.load(defaults)?.sources.orca == true, number > 0 else {
       throw ContinuityError.unavailable
@@ -35,7 +53,103 @@ enum QuestionRoute {
       Preferences.load(defaults)?.sources.orca == true, try OrcaLink.base(defaults) == base,
       try OrcaLink.metadata(base)["id"] as? String == link.id
     else { throw ContinuityError.stale }
-    return ["bot", "chats", "open", id, "--bot", link.id, "--focus"]
+    let question = item["question"] as? [String: Any]
+    return VerifiedJob(
+      id: id, bot: link.id, event: question?["eventId"] as? String ?? "",
+      version: item["version"] as? Int ?? -1, title: item["title"] as? String ?? "",
+      question: question?["text"] as? String ?? "")
+  }
+  @MainActor static func answer(
+    number: Int, expected: String, event: String, text: String, defaults: UserDefaults,
+    verify: () async throws -> VerifiedJob, confirm: (VerifiedJob) async -> Bool,
+    send: ([String]) async throws -> [String: Any]
+  ) async throws -> String {
+    guard number > 0, UUID(uuidString: expected) != nil, !event.isEmpty,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      !text.contains("\0"), text.utf8.count <= 16000
+    else { throw ContinuityError.invalid }
+    let job = try await verify()
+    guard job.id == expected, !job.event.isEmpty, job.version >= 0,
+      job.event + "." + String(job.version) == event
+    else { throw ContinuityError.stale }
+    let key = "answer." + job.key(number)
+    if let saved = defaults.string(forKey: key) { return saved }
+    guard await confirm(job) else { return "cancelled" }
+    guard try await verify() == job else { throw ContinuityError.stale }
+    if let saved = defaults.string(forKey: key) { return saved }
+    // A timeout cannot tell us whether a send succeeded. Never resend on a retry.
+    // Retain just the receipt state keyed by a digest, no draft or conversation.
+    defaults.set("uncertain", forKey: key)
+    let message = "[Stillflow #" + String(number) + " · " + job.event + "]\n" + text
+    guard
+      let receipt = try? await send([
+        "agent", "send", "orca_session_id:" + job.id, "--text", message,
+      ]),
+      receipt["status"] as? String == "accepted", let data = receipt["receipt"] as? [String: Any],
+      data["orcaSessionId"] as? String == job.id, let request = data["requestId"] as? String,
+      !request.isEmpty
+    else { return "uncertain" }
+    defaults.set("accepted", forKey: key)
+    return "accepted"
+  }
+  // The request carries item and chat IDs only. Resolve a single read-only
+  // Markdown attachment under the desktop client's managed storage.
+  static func report(_ text: String, under base: URL) throws -> String {
+    let prefix = "@\"" + base.path + "/"
+    let files = text.components(separatedBy: prefix).dropFirst().compactMap { part -> String? in
+      guard let end = part.firstIndex(of: "\"") else { return nil }
+      let path = String(part[..<end])
+      return path.hasSuffix(".md") ? path : nil
+    }
+    guard files.count == 1, let path = files.first else { throw ContinuityError.unavailable }
+    let parts = path.components(separatedBy: "/")
+    guard parts.count == 2, UUID(uuidString: parts[0]) != nil,
+      !parts[1].hasPrefix("."), !parts[1].contains(where: { $0.isNewline || $0 == "\0" })
+    else { throw ContinuityError.invalid }
+    let dir = openDirectory(base.path)
+    guard dir >= 0 else { throw ContinuityError.unavailable }
+    defer { Darwin.close(dir) }
+    let folder = openat(dir, parts[0], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard folder >= 0 else { throw ContinuityError.unavailable }
+    defer { Darwin.close(folder) }
+    let fd = openat(folder, parts[1], O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { throw ContinuityError.unavailable }
+    let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? h.close() }
+    var st = stat()
+    guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_nlink == 1, st.st_size > 0,
+      st.st_size <= 1_000_000,
+      let data = try h.read(upToCount: 1_000_001), data.count == st.st_size,
+      let body = String(data: data, encoding: .utf8)
+    else { throw ContinuityError.unavailable }
+    return body
+  }
+  private static func openDirectory(_ path: String) -> Int32 {
+    Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+  }
+  @MainActor static func readReport(
+    _ defaults: UserDefaults, number: Int, expected: String, event: String? = nil
+  )
+    async throws -> String
+  {
+    guard number > 0, Preferences.load(defaults)?.sources.orca == true else {
+      throw ContinuityError.stale
+    }
+    let link = try await OrcaLink.selected(defaults)
+    let item = try await OrcaLink.command(["bot", "item", "show", String(number)])
+    guard !link.paused, let job = item["item"] as? [String: Any],
+      let question = job["question"] as? [String: Any], let raw = question["text"] as? String,
+      try OrcaLink.metadata(OrcaLink.base(defaults))["id"] as? String == link.id
+    else { throw ContinuityError.stale }
+    _ = try questionChat(item: job, number: number, expected: expected, bot: link.id)
+    if let event {
+      guard let key = question["eventId"] as? String, let v = job["version"] as? Int,
+        event == key + "." + String(v)
+      else { throw ContinuityError.stale }
+    }
+    let base = URL.applicationSupportDirectory.appendingPathComponent(
+      "orca/agent-session-attachments", isDirectory: true)
+    return try report(raw, under: base)
   }
   static func activeSession(_ json: String, id: String, project: String) throws -> String {
     let parts = id.split(separator: ":")

@@ -842,8 +842,8 @@ export function Review({
         <div className="ag-call">
           <Status p={p} l={l} />
           {l(
-            "기존 봇의 인터뷰는 확인할 질문에서 보세요. 답변은 원래 대화에서 합니다. 남은 일은 업무 상세의 더보기에서 메모로 남길 수 있습니다.",
-            "The bot manages interviews and guidelines. Review Questions and reply in the original conversation. Open More actions on a task to prepare a note for later.",
+            "기존 봇의 인터뷰는 내 차례의 나중에 검토에서 보세요. 답변은 원래 대화에서 합니다. 남은 일은 업무 상세의 더보기에서 메모로 남길 수 있습니다.",
+            "The bot manages interviews and guidelines. Open Your turn and reply in the original conversation. Open More actions on a task to prepare a note for later.",
           )}
         </div>
       ) : (
@@ -1209,7 +1209,7 @@ function Handoff({
           >
             {saved
               ? l("검토 목록에 추가됨", "In review queue")
-              : l("확인할 질문에 추가", "Add to Questions")}
+              : l("검토 후보로 저장", "Save for review")}
           </button>
         </div>
       )}

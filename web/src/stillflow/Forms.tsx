@@ -122,8 +122,8 @@ export function SourceForm({
       </div>
       <small>
         {l(
-          "보드가 보이면 약 3초마다 확인해요. Claude Code와 Codex의 대화 본문은 저장하지 않아요.",
-          "Refreshes about every three seconds while visible. Claude Code and Codex transcripts are not saved.",
+          "보드가 보이면 약 3초마다 확인합니다. 화면에 보이는 세션과 질문은 지식에 자동 저장되지 않습니다.",
+          "Refreshes every three seconds while visible. Displaying a session or question does not save it to Memory.",
         )}
       </small>
       {!value.cli && <small>{l("Orca CLI를 찾을 수 없습니다.", "Orca CLI is unavailable.")}</small>}
