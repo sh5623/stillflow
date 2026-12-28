@@ -1,109 +1,110 @@
-<p align="center"><img src="web/src/stillflow/assets/Grove-Symbol.svg" width="60" alt=""></p>
+<p align="center"><img src="web/src/stillflow/assets/Grove-Symbol.svg" width="56" alt=""></p>
 <h1 align="center">Stillflow</h1>
-<p align="center"><strong>Many agents. One clear view.</strong><br>See what’s running on your Mac and where your reply is needed.</p>
+<p align="center"><strong>Many agents. One clear view.</strong><br>See which tasks in Claude Code, Codex and Orca need your reply. Keep the decisions that will help next time.</p>
 <p align="center">English · <a href="README.ko.md">한국어</a></p>
 <p align="center">
-  <a href="https://github.com/sh5623/stillflow/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sh5623/stillflow?color=12603e&label=Mac%20beta"></a>
-  <img alt="macOS 14 and later, Apple silicon" src="https://img.shields.io/badge/macOS_14%2B-Apple_silicon-163f2b">
+  <a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip"><strong>Download for Mac</strong></a> · <a href="https://github.com/sh5623/stillflow/releases/download/v0.6.2/Stillflow-en.mp4">Download MP4 (26s)</a>
 </p>
 
-<p align="center"><a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip"><strong>Download for Mac</strong></a>　·　<a href="https://seungho-apps.vercel.app/stillflow?watch=1">Watch the 16s tour</a>　·　<a href="https://seungho-apps.vercel.app/stillflow">Try the interactive preview</a></p>
+[![Open the pink knot on an invitation task, read why the date gets cut off on phones and edit the reply before sending it through Orca.](media/stillflow-en.gif)](https://github.com/sh5623/stillflow/releases/download/v0.6.2/Stillflow-en.mp4)
 
-[![A Mac board follows a deployment, a catalog import and a search task in light and dark mode. A pink knot marks the deployment that needs a reply.](media/stillflow-en.gif)](https://seungho-apps.vercel.app/stillflow?watch=1)
+<p align="center"><sub>v0.6.2 · Fictional tasks<br><a href="media/light-en.png">Light</a>　<a href="media/dark-en.png">Dark</a>　<a href="media/question-en.png">Question and context</a>　<a href="media/reply-en.png">Reply preview</a></sub></p>
 
-<p align="center"><sub>Sample tasks · <a href="media/light-en.png">Light</a> · <a href="media/dark-en.png">Dark</a> · <a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-en.mp4">MP4</a></sub></p>
+Codex is optimizing gallery images. Claude Code is translating artist bios. The bot preparing the invitation has a question. **“The date gets cut off on phones. Which subject line should we use?”**
 
-## A board you can leave open
-
-Your build is running in Claude Code, Codex is fixing search, and a task you delegated through Orca is waiting for a decision. Glance at Stillflow to find the pink knot. Open that row for context, then reply in the original session.
-
-- **Follow the work.** Lines show active tasks. A knot means it’s your turn. A check marks completed work.
-- **See a handoff once.** An agent assignment and its worker share one row when their identifiers match.
-- **Keep your place.** Details open on the right. Pick one source or one space without moving the time axis.
-- **Use either language.** The interface switches between English and Korean. Your task titles stay in their original language.
+Open the pink knot to see what prompted the question. You can tell the bot to move the date up front for this invitation, then save a guideline in **Memory** for future shows.
 
 ## Get started
 
-1. Download the [latest release](https://github.com/sh5623/stillflow/releases/latest), unzip it and open **Stillflow.app**. Requires an Apple silicon Mac with macOS 14 or later.
-2. Select the sources you want to read. You can also start with an empty board and add tasks yourself.
-3. Keep working in your usual apps. The board checks for activity about every three seconds while visible, including on a second display. Open **Settings** with **⌘,**.
+Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip) and open **Stillflow.app**. Requires **Apple silicon and macOS 14 or later**. This locally signed beta has no Apple notarization, so macOS may block it. See the [release checksums](https://github.com/sh5623/stillflow/releases/latest) or [build from source](CONTRIBUTING.md).
 
-The beta is locally signed and has no Apple notarization. macOS may block a downloaded copy. You can [build it locally](CONTRIBUTING.md). Each release includes SHA-256 checksums.
-
-| Source | What appears |
+| Choose a starting point | What you get |
 | --- | --- |
-| Claude Code | Active local sessions |
-| Codex | Task events from recent local sessions |
-| Orca | Sessions reported by the installed Orca CLI |
-| agent | Tasks, assignments and questions from the selected Orca profile |
-| Local folder | Markdown notes from a folder you choose |
+| **Just the board** | Pick the sources to follow or add tasks to an empty board. You can set up an agent later. |
+| **Create an agent** | Choose a project folder and a signed-in Claude Code or Codex CLI. The local agent drafts handoff notes and suggests guidelines. Change its name, image, role, model or effort at any time. |
+| **Connect an existing bot** | Available when Stillflow finds the Orca CLI and a profile. Your bot keeps its memory, automations, permissions and Slack connection. |
 
-## Know when you are needed
+<details>
+<summary>First launch, profiles and Slack</summary>
 
-Click the menu bar icon to open **Your turn**. The menu bar and Dock count waiting tasks across visible spaces. Closing the window keeps the app running by default. Reopen from the Dock or menu bar. **⌘Q** stops monitoring and local notifications. Connected bots keep running independently. Installed session hooks can still deliver previously approved context.
+![First launch with an existing bot available, a new agent option and a board-only option](media/setup-en.png)
 
-Turn on **Settings → Reply notifications** and allow notifications in macOS. Alerts show counts only and appear for new waits when Stillflow is in the background or minimized. Use **Test notification** to check Notification Center delivery. Startup and previously seen requests are quiet. Short terminal waits get a grace period. Turn off bot alerts separately if another service already notifies you. Menu bar, Dock and background checks can be adjusted here. Control-click the menu bar icon for settings or Quit.
+- **Source settings** lets you choose active Claude Code sessions, recent local Codex activity, Orca sessions and the selected bot’s tasks and assignments. With the Orca CLI installed, use **Add integration** to select a profile.
+- Click **agent** or the connected profile at the top for **Rules & delivery** and **Profile**. Local agents call the CLI when requested. Provider charges may apply.
+- A connected profile follows the bot’s name and uploaded photo. Choose **Customize on this Mac** to keep a separate name or picture. Use PNG, JPEG, WebP, GIF or AVIF up to 10 MB, with both sides at least 128 pixels. Stillflow saves a centered 512 × 512 PNG from the first frame.
+- Orca manages the Slack identity. Creating a local profile or changing its photo leaves Slack unchanged. Create your first bot in Orca. To connect an existing bot to Slack, request a connection card from **Profile** and approve it in Orca.
 
-## Set up an agent
+</details>
 
-![Choose an existing bot, a new agent or a standalone board](media/setup-en.png)
+## When it’s your turn
 
-On first launch, create an agent or just use the board. If an existing bot is available you can connect it. Use the **agent** icon or linked profile at the top for guidelines, delivery status and settings. Start handoffs from a task.
+**Your turn** shows tasks awaiting a reply across all sources in the current space. Several questions on one task count once. Read the summary, then expand the original request, completion criteria or attached report when available. Knowledge suggestions under **Review later** stay out of the reply count.
 
-- **Existing bot.** Choose an Orca profile in **Source settings → Add integration**. The controls appear when the local CLI is available. The selected bot keeps its memory, permissions, model and Slack connection. A draft request goes to the existing home chat only after confirmation. Use **Profile** to request a Slack connection card if disconnected.
-- **New agent.** Choose a project folder and a signed-in Claude Code or Codex CLI. Set a role, icon, name, model and effort. Keep the CLI defaults or try one test question. Provider usage charges may apply. This manager drafts and suggests. It does not provision a separate Slack bot.
-- **Board only.** Skip agent setup. You can add a manager later.
+| Where the question came from | How to respond |
+| --- | --- |
+| Tracked Orca task | If Stillflow verifies the original conversation, choose **Review reply**. Check the destination, edit the exact message and choose **Send via Orca**. The bot can act on your reply. |
+| Request detected in a bot conversation | Choose **Open original conversation in Orca** and reply there. If you have a draft, you can copy it on the way. Opening the conversation sends nothing. |
+| Codex or Claude desktop | Codex opens the matching thread when verified. Stillflow can bring an identified Claude app forward. Select the conversation there. |
+| Claude Code or Codex CLI | Open the matching terminal, then paste your reply or select an option. Handle execution approvals in the original window. |
+| A task you added | Your reply stays on this Mac. |
 
-### Pictures and Slack
+**An accepted reply is only the first step.** Stillflow checks separately for the agent’s response. The board reflects completion when the source updates. A connected Slack thread may also show the message with “via Orca” next to the sender. To post as yourself, use **Copy reply only** and paste into the Slack thread that asked the question.
 
-The default profile follows the selected bot’s name and uploaded image while connected. Older custom names and photos are preserved. **Customize on this Mac** lets you set a separate name and image or make a one-time copy. Use PNG, JPEG, WebP, GIF or AVIF up to 10 MB, with both sides at least 128 pixels. Stillflow centers the first frame and saves a 512 × 512 PNG. The original file and the Orca profile stay unchanged.
+<details>
+<summary>Missing a question or having trouble opening a window?</summary>
 
-Slack displays the identity configured in Orca. Request a bot creation card from a saved local profile and review it in the connected home chat. If you have no bot yet, create your first one in Orca. Choose **Profile folder → avatar.png** in Orca and approve its Slack connection there. Select the new profile in Sources and switch to **Existing Orca bot**. Local name and picture changes do not automatically update Slack.
+- **Source settings → Detect requests in bot conversations** is off by default. It checks the last bot response in each conversation active within 24 hours for explicit requests. This can include shared conversations. A tracked question in the same thread takes priority. Enable this again when you switch bots.
+- Later messages or ambiguous wording can hide a question. For important decisions, ask the bot to register a task awaiting your reply in the original conversation. **Hide this request** lasts until you quit the app.
+- If Orca is minimized or has multiple windows, follow the message by the button and check the conversation title. If the question or connection has changed, refresh before trying again.
+- Terminal, iTerm2 and Ghostty 1.4 or later with tty and PID support may request macOS Automation access. cmux needs a reachable CLI with surface tty information. tmux needs one attached client on its default server and a supported outer terminal. For ambiguous, remote or restored sessions, open the right window yourself. Stillflow never types into a terminal or presses Return.
+- Interviews follow the connected bot’s own workflow. If it supports interviews, enable **Source settings → Interview questions and answers** to browse previous records in **Memory → Decisions**.
 
-## Build knowledge and use it again
+</details>
 
-New installations start with a private Markdown collection at `~/.stillflow/knowledge`. Upgrading preserves a previously selected folder. Use **Source settings → Connect existing folder** to read a collection in place. Enable **Save new knowledge here too** only if the folder can accept new files. Switching collections leaves both sets of files where they are.
+### While you’re in another app
 
-1. Use **Memory → New note** or **Save what you learned** on a work task. **Your turn → Review later** can suggest reviewing an answer or a recurring instruction you recorded on a completed task. Personal tasks and external chat transcripts are excluded.
-2. Edit, approve and classify a candidate or archive it. Revisit notes flagged during use and notes last verified at least 30 days ago.
-3. In an approved note select **Review and reuse** to link the reviewed revision to a local agent’s project. Link up to three short notes, excluding evaluations. Local drafts and enabled session hooks can use them. A changed or paused note must be linked again. An external bot keeps its own process.
+Open **Settings (⌘,) → Reply notifications**, allow macOS notifications and choose **Test notification**. New requests show a count while you’re in another app or Stillflow is minimized. Tasks already waiting at startup stay quiet. [See notification settings](media/alerts-en.png)
 
-### Leave a note for a later session
+Click the menu bar icon to open **Your turn**. Menu bar and Dock counts cover all visible spaces. By default, closing the window keeps background checks running. If Slack already alerts you, you can mute just the connected bot’s notifications in Stillflow. **⌘Q** stops monitoring and notifications. External bots and installed session hooks run independently.
 
-1. Find pending questions under **Your turn**. For interrupted work, choose **Note what's left**. For other tasks, open **More actions → Note for a later session**. The source is read-only. Only text in the separate note field goes to the recipient.
-2. The original AI is preselected when unambiguous. With automatic delivery off, **Copy note** and paste it yourself. With delivery enabled, the next fresh session can receive your note once. Drafting with an AI is optional and shares the note with the selected manager.
-3. Add a suggestion to **Your turn → Review later**. Edit, skip or approve it. Approved local guidelines appear in **Memory → Guidelines**. An existing bot keeps its original interview process.
-4. Under **agent → Rules & delivery**, enable only the tools you want. Review the settings change and the entry in `/hooks` in the relevant CLI. Where trust is required, the hook will not run until you approve it. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. An offer to the session hook does not prove that the model followed a guideline.
+## Keep what helps next time
 
-## Trace a decision
+**Sending a reply does not automatically save it to Memory.** Permission to send one invitation applies once. A guideline such as “Start with the date and check the subject line on a phone” can help with every show.
 
-**Live** shows collector status. **All sources** resets the source filter in this space. **Memory** shows the root README, project maps (`areas`), workflows (`loops`), guidelines (`judgment`), and lessons (`lessons`). Candidates in `inbox`, evaluations in `evals`, and templates in `kit` stay separate. Search across records or follow an internal `[[link]]`. Finder can reveal a file in the selected folder.
+[![Write a guideline for invitation titles, approve it and link the reviewed version to a local agent’s Gallery project.](media/memory-en.gif)](media/memory-en.png)
 
-A task can link to several assignments, interviews and draft notes. The links use recorded IDs and explicit file paths. Two tasks with similar titles stay separate. A link to a project guide means the guide is available. It does not prove that a session used it.
+1. Open **Memory → New note**, write what will help next time and choose **Save for review**. On supported tasks, you can also start with **Save what you learned**.
+2. Open **Your turn → Review later**. Edit the candidate, choose a category and select **Approve and save**. Archive one-time exceptions.
+3. Open the saved note in **Memory** and choose **Review and reuse → Use in a project**. Choose a local agent’s project and select **Link**. [See the linked project](media/memory-en.png)
 
-**Your turn** counts tasks awaiting a reply in the current space across all sources. Opening it clears the source filter. Several questions in one task count once. **Review later** holds knowledge suggestions separately, hidden in Personal. Previous interviews are in **Memory → Decisions**.
+Each project can use up to three notes of 400 characters each, excluding evaluations. The linked revision is available to local drafts and startup hooks you enable. Editing or pausing a note stops new delivery until you link it again. **An external Orca bot manages its own memory.**
 
-Review the summary, criteria, original question and available Markdown report. A pending question stays open until the source updates. Replies to manual tasks stay on this Mac.
+<details>
+<summary>Existing Markdown folders and knowledge categories</summary>
 
-### Questions outside tracked work
+New installations store notes in <code>~/.stillflow/knowledge</code>. Upgrades preserve your selected folder. **Source settings → Connect existing folder** reads your Markdown in place. Switching folders leaves both collections intact.
 
-**Source settings → Detect requests in bot conversations** is off by default. For the selected bot, Stillflow checks the most recent reply in conversations active within 24 hours for explicit requests. A pending task in the same conversation takes precedence. Copy your answer and respond in the original thread. **Hide this request** applies for this app session.
+**Save new knowledge here too** adds the required folders and <code>.stillflow</code>. Stillflow edits only notes it created. Keep the folder read-only if another tool acts on files in <code>inbox</code>.
 
-Later messages or ambiguous phrasing can hide a request. For important decisions, ask the bot to register the question as a task waiting for your reply in its original thread.
+Memory groups project maps (<code>areas</code>), workflows (<code>loops</code>), guidelines (<code>judgment</code>), lessons (<code>lessons</code>), candidates (<code>inbox</code>), evaluations (<code>evals</code>) and templates (<code>kit</code>). Search the text, follow <code>[[links]]</code> or reveal a file in Finder.
 
-### Where replies go
+Stillflow may suggest reviewing answers or recurring instructions you recorded on completed work tasks. Personal tasks and external chat transcripts are excluded. You can revisit flagged notes and app-created notes last verified at least 30 days ago.
 
-- **Orca bot thread.** Edit the final message directly in the task panel, then choose **Send via Orca**. The bot can act on the reply. A single choice is sent without the question or an internal label. For multiple questions the choices keep their numbers. Acceptance, an observed agent response and completion of the task are separate.
-- **Slack.** A linked thread may also display the message under the sender name with “via Orca”. To post from your own account, choose **Copy reply only**, find the matching Slack thread and paste it yourself. Check the destination before posting. A related Slack link may point to supporting material.
-- **Codex desktop.** Stillflow requests the matching thread. **Claude desktop** can be brought forward when identified, but you select the conversation there.
-- **Terminal clients.** For supported local Claude Code and Codex CLI sessions, Stillflow looks for one matching active terminal. Terminal, iTerm2 and Ghostty 1.4 or later with tty and PID support may request macOS Automation access. cmux requires a reachable CLI with surface tty information. tmux requires a unique attached client on the default server and a supported outer terminal. If the session is ambiguous, return to the original window manually.
+</details>
 
-A shared daemon, restored or remote terminal, missing local permissions, a restricted cmux socket or multiple tmux clients can prevent matching. Copy and open never types into a terminal or presses Return. Paste your draft or make the selection in the original client. Handle approvals there.
+<details>
+<summary>Leave a one-time note for the next session</summary>
+
+1. Choose **Note what's left** for interrupted work or **More actions → Note for a later session** on other supported tasks. The source stays read-only. Only the text in the separate note field goes to the recipient.
+2. Stillflow preselects the original AI when it can identify one. Use **Copy note** to deliver it yourself or enable automatic delivery for the next fresh session. Optional AI drafting shares the note with your selected agent.
+3. Under **agent → Rules & delivery**, connect just the tools you want. Review the settings change and the CLI’s <code>/hooks</code> entry, then approve any required trust prompts. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. A hook receipt cannot tell you whether the model followed the note.
+
+</details>
 
 ## Data and limits
 
-The app reads local sources and runs the installed Orca CLI. It does not ask for AI passwords. Optional agent requests run through a local CLI or the selected Orca bot. External approvals stay in their original app. Manual tasks and saved replies are stored in a local JSON file without additional encryption. Hiding personal tasks only changes what is displayed. See [data and permissions](PRIVACY.md).
+Stillflow reads selected sources on your Mac. Sign in with each AI tool directly. Requests you initiate run through the selected CLI or Orca bot and are subject to that service’s policies. Manual tasks and replies are stored in local JSON, and notes in Markdown, without additional encryption. Hiding personal tasks leaves the files intact. [See storage and permissions](PRIVACY.md)
 
-Very brief or unlogged sessions can be missed. Some completed sessions leave the live list. If the link between two sessions cannot be verified, they can appear separately. Pickle, Meta Muse and dots are labels for manually added tasks. The website includes concept previews of future workflows.
+The visible board refreshes about every three seconds. Short or unlogged sessions may be missed. Assignments and workers share a row when their identifiers match. Unverified matches may appear separately. **Live** shows connection status. **All sources** clears the source filter. Switching between English and Korean preserves the original task titles.
 
 [Report an issue](https://github.com/sh5623/stillflow/issues/new/choose) · [Build and contribute](CONTRIBUTING.md) · [Release notes](CHANGELOG.md) · [Third-party notices](NOTICE.md)
