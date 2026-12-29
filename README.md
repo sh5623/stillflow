@@ -67,21 +67,24 @@ The reviewer receives the final response, approved guidelines and up to eight ea
 
 | Where the question came from | How to respond |
 | --- | --- |
-| Verified Orca conversation, with or without a Slack link | Choose **Review reply**, check the destination and edit the message, then choose **Send via Orca**. **View in Slack** opens the source without copying or sending a draft. |
-| The question came from another chat or the recipient is unclear | If the bot linked the Slack message, choose an option or write a reply. Select **Copy and open thread in Slack**, then paste and send it there. [See the reply panel](media/thread-en.png) |
+| Verified Slack original with bot reporting enabled | Choose **Review reply**, check the asking conversation and original thread, then **Send via Orca**. The bot reports the outcome in the thread. |
+| Other verified Orca conversation | Choose **Send via Orca**. When the original DM is missing, leave the checkbox off to skip a thread report. Select it only if you want the bot to verify the recipient and original question before reporting there. |
+| Several decisions share a chat or a different chat asked the question | Review the actual asking conversation and the first line of the message. The item number, question ID and version identify which decision you’re answering. |
 | Registered owner action | **Needs attention** can mean a manual step or an unverified destination. Check the item number in Orca Items. |
 | Codex or Claude desktop | Codex opens the matching thread when verified. Stillflow can bring an identified Claude app forward. Select the conversation there. |
 | Claude Code or Codex CLI | Open the matching terminal, then paste your reply or select an option. Handle execution approvals in the original window. |
 | A task you added | Your reply stays on this Mac. |
 
-**Reply in one place.** Before sending, Stillflow checks the conversation, question version, local marks and any confirmed Slack response. When multiple items in a chat need your reply, use the original conversation. Stillflow never automatically retries an uncertain delivery. Bot confirmation of Slack replies can take time.
+**Reply in one place.** Before sending, Stillflow checks the conversation, question version, local marks and any confirmed Slack response. Stillflow never automatically retries an uncertain delivery. Bot confirmation of Slack replies can take time.
 
-**An accepted reply is only the first step.** Stillflow checks separately for the agent’s response. The board reflects completion when the source updates. A connected Slack thread may also show the message with “via Orca” next to the sender. To post as yourself, use **Copy reply only** and paste into the Slack thread that asked the question.
+**The knot marks your turn.** When Orca accepts your answer to a registered question, the knot unties and the question leaves the **Your turn** count. Unconfirmed replies stay knotted. The bot’s Slack report and completion of the original item are tracked separately. Check the item and thread before taking further action. A queued or unconfirmed post is never automatically retried.
+
+If the question remains open after the bot responds, fails or takes too long to confirm the outcome, it returns to **Your turn** for inspection. The reply was already accepted. Check the original item in Orca without resending.
 
 <details>
 <summary>Missing a question or having trouble opening a window?</summary>
 
-- **Can’t send a reply?** If a bot registers a question from a different conversation than the one linked to the task, Stillflow blocks direct delivery. If the bot linked the exact Slack message, choose **Open thread in Slack**. You can also select an option or write a reply and choose **Copy and open thread in Slack**. Paste and send it once in the thread. Opening the thread leaves the question pending.
+- **Can’t send a reply?** If the asking chat closed or the connection changed, refresh and check the item number in Orca Items. If you have a confirmed Slack original, you can reply in its thread.
 - Chat wording never creates a pending item. A bot should register decisions as **Needs you** on the original item and include structured choices where appropriate.
 - Explicitly snoozed items and manual actions without a reply route that have an active scheduled wake appear under **Waiting**. The original state is checked again when due.
 - If Orca is minimized or has multiple windows, follow the message by the button and check the conversation title. If the question or connection has changed, refresh before trying again.
@@ -90,15 +93,21 @@ The reviewer receives the final response, approved guidelines and up to eight ea
 
 </details>
 
-### Answer in Slack
+### Report outcomes in the original Slack thread
 
-Bot instructions require registration and verification before asking for a decision. If registration fails, the bot should report the failure in its usual channel. Status messages and optional suggestions do not qualify. Numbered interviews keep their existing queue.
+Stillflow uses the existing Orca bot and its Slack permissions. No additional Slack app or personal sign-in is needed. A thread notice in **Review reply** means the bot will be asked to report the outcome there. In a channel or group, other members can see the result. Check **View in Slack** before confirming.
 
-1. Connect a Slack-enabled Orca bot. In **Profile** or **Rules & delivery**, select **Review setup**. Expand **Review bot instructions** to inspect the change before choosing **Apply**. Existing connections may offer **Review decision tracking update**. [Preview the confirmation](media/slack-en.png).
+**“via Orca” in the DM** comes from Orca’s per-chat mirroring setting. Your reply may also appear there when mirroring is on. Stillflow leaves this preference alone. The Slack menu under the Orca composer has a **Post this chat to Slack** switch that also affects other messages in that chat. The bot posts results separately using its existing permissions.
+
+The bot is instructed to register decisions before asking, including choices in scheduled reports that affect the next action. Reports without decisions stay out of the count. Numbered interviews keep their existing queue.
+
+1. Connect a Slack-enabled Orca bot. Choose **Review setup** on the board after setup, in **Your turn** or in **Profile**. Expand **Review bot instructions** before choosing **Apply**. Existing connections may offer **Review decision tracking update**.
 2. For numbered interviews, optionally turn on **Source settings → Interview questions and answers → Link interviews to Slack**.
-3. To reply in Slack, choose **View in Slack** or **Open thread in Slack**. If a thread has multiple questions, check the task number and title shown with the text to copy. Send your reply in that thread. Once the bot confirms the answer, Stillflow clears the matching question.
+3. Review the answer and choose **Send via Orca** once. To answer manually instead, choose **View in Slack** before sending and reply only in the thread. Viewing the original leaves your draft and clipboard unchanged.
 
-A queued post or a scheduled summary may have no confirmed message location. For supported numbered interviews, **Find Slack original** lets you review a request to your connected bot to check the original delivery in your private DM. The request uses your bot’s permissions and may use model credits. Your draft stays local. A link in the body might just be a reference. In these cases, use the original Orca conversation. If you already answered, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. These marks last up to 24 hours and do not complete the underlying task.
+**Missing a question from a scheduled report?** Under **Your turn → Reply to a recent automation**, choose the result yourself. Eligible results are from the selected bot’s scheduled Slack DM runs in dedicated, unchanged chats within the past 24 hours. Reports stay out of notifications and pending counts. Use the original item for registered questions. For a report you already answered, **View receipt** shows its status and any verified original while the report remains available.
+
+When delivery details are missing, **Find Slack original** lets you review a request to your connected bot to match that delivery to your private DM. This can use model credits. Your draft stays local. For an automation, choose **Refresh results** after the lookup. Related Slack links may be references. If you already answered a question, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. Marks last up to 24 hours and do not complete the task.
 
 **Remove question tracking** removes the local helper and the section it added to the bot’s instructions. The bot’s own Slack connection stays in place. A new local agent includes setup guidance and can use tracking once connected to a Slack-enabled Orca bot.
 

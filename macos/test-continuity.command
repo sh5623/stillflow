@@ -3,8 +3,10 @@ set -eu
 cd "${0:A:h}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-swiftc -swift-version 6 -parse-as-library Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook,ContextHooks,AgentPicture,OrcaLink,SlackLedger,SlackBridge,InterviewBatches,SessionFeed,SessionWindow,QuestionRoute}.swift Tests/ContinuityCheck.swift -o "$stage/check"
+swiftc -swift-version 6 -parse-as-library Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook,ContextHooks,AgentPicture,OrcaLink,SlackLedger,SlackResult,SlackBridge,InterviewBatches,AutomationResult,SessionFeed,SessionWindow,QuestionRoute}.swift Tests/{ContinuityCheck,SlackResultCheck}.swift -o "$stage/check"
 "$stage/check"
+swiftc -swift-version 6 -parse-as-library Stillflow/{SlackLedger,SlackResult}.swift Slack/Main.swift -o "$stage/record"
+python3 Tests/SlackResultCLI.py "$stage/record"
 swiftc -swift-version 6 -parse-as-library Stillflow/KnowledgeVault.swift Tests/VaultCheck.swift -o "$stage/vault-check"
 "$stage/vault-check"
 swiftc -swift-version 6 -parse-as-library Stillflow/AttentionLedger.swift Tests/AttentionLedgerCheck.swift -o "$stage/ledger"

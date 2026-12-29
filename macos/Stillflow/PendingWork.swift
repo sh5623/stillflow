@@ -17,6 +17,7 @@ struct PendingWork {
     let replyEvent: String?
     let linkedEvent: String?
     let questionRevision: String?
+    let delivery: String?
     let promptIDs: [String]?
     let space: String?
     let stage: String?
@@ -56,6 +57,7 @@ struct PendingWork {
       groups[.agent]?.reliable = false
     }
     var waiting = Set<String>()
+    var accepted = Set<String>()
     for item in snapshot?.entries ?? [] where item.kind == "job" && item.status == "needs_you" {
       waiting.insert(item.id)
       let event = (item.replyEvent ?? item.linkedEvent)?.split(separator: ".").dropLast().joined(
@@ -73,6 +75,13 @@ struct PendingWork {
       } else if item.id.hasPrefix("job:") {
         feed = .agent
       } else {
+        continue
+      }
+      if feed == .agent, item.delivery == "accepted" {
+        waiting.insert(item.id)
+        accepted.insert(item.id)
+        groups[feed]?.pending[item.id] = nil
+        groups[feed]?.cleared.insert(item.id)
         continue
       }
       if item.state != "reply" {
@@ -95,7 +104,7 @@ struct PendingWork {
     where item.kind == "decision" && (item.status == "asked" || item.status == "blocking") {
       let jobs = (item.links ?? []).filter { $0.hasPrefix("job:") }
       if item.status == "blocking", jobs.count == 1, let id = jobs.first, waiting.contains(id),
-        groups[.agent]?.pending[id] != nil
+        groups[.agent]?.pending[id] != nil || accepted.contains(id)
       {
         continue
       }

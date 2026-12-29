@@ -42,7 +42,8 @@ export type Item = {
     slackOnly?: boolean | undefined;
     slackAnswered?: boolean | undefined;
     sharedThread?: boolean | undefined;
-    delivery?: "accepted" | "responded" | "uncertain" | undefined;
+    delivery?: LiveRow["delivery"];
+    threadResult?: LiveRow["threadResult"];
     approval?: boolean;
     client?: LiveRow["client"];
     sources: string[];

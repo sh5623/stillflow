@@ -11,6 +11,7 @@ import {
   OrcaContext,
   resolveIdentity,
   selectedAgent,
+  SlackTracking,
   Status,
 } from "./OrcaStatus";
 import type { Profile } from "./continuity";
@@ -218,4 +219,24 @@ it("does not replace the assigned manager or flag a disconnect when a different 
     expect(issue).toBe(false);
   }
   expect(managerHeader({ ...studio, bots: [] }, feed).issue).toBe(true);
+});
+
+it("offers one reviewed setup action for the selected Slack bot and no disconnect shortcut", () => {
+  function render(profile: Profile, changes: Partial<typeof identity>) {
+    return renderToStaticMarkup(
+      <OrcaContext.Provider
+        value={{ ...presence, identity: { ...identity, slackTracking: false, ...changes } }}
+      >
+        <SlackTracking setupOnly p={profile} l={l} />
+      </OrcaContext.Provider>,
+    );
+  }
+  expect(render(agent, {})).toContain("Review setup");
+  expect(render(agent, { slackTracking: true })).toBe("");
+  const update = render(agent, { slackTracking: true, questionPolicyUpdate: true });
+  expect(update).toContain("Review decision tracking update");
+  expect(update).not.toContain("Remove question tracking");
+  expect(render({ ...agent, provider: "claude" }, {})).toBe("");
+  expect(render(agent, { profiles: ["different"] })).toBe("");
+  expect(render(agent, { slack: false })).toBe("");
 });

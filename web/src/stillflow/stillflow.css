@@ -189,6 +189,7 @@
 .sf-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--rail);
+  grid-template-rows: minmax(0, 1fr);
   gap: 2vw;
   position: relative;
   flex: 1;
@@ -202,12 +203,16 @@
   display: flex;
   flex-direction: column;
   --space: clamp(17px, 2.35vw, 41px);
+  --track-inset: 12px;
 }
 .sf-axis {
   height: 42px;
   position: relative;
   flex: none;
-  margin-right: 12px;
+  margin-right: var(--track-inset);
+  overflow: hidden;
+  scrollbar-width: thin;
+  scrollbar-gutter: stable;
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -235,22 +240,25 @@
   overflow: auto;
   flex: 1;
   min-height: 0;
-  padding-right: 12px;
+  padding-right: var(--track-inset);
   display: flex;
   flex-direction: column;
   scrollbar-width: thin;
   scrollbar-gutter: stable;
   scrollbar-color: var(--line) transparent;
 }
-.sf-tracks:before {
+/* Measure the spine in the same box as the thread ends at every breakpoint. */
+.sf-group::before {
   position: absolute;
   content: "";
-  left: calc((100% - 12px) * 0.44);
+  inset: 0 auto 0 var(--axis);
   width: 1px;
-  height: 100%;
   background: var(--line);
+  pointer-events: none;
 }
 .sf-group {
+  position: relative;
+  min-width: 0;
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
@@ -477,7 +485,7 @@
 }
 /* Both strokes meet at the same flex edge. Cap the SVG by height too,
    so its viewBox never gains horizontal padding in a short window. */
-.sf .sf-entry.reply .sf-thread {
+.sf .sf-entry .sf-thread.reply {
   min-width: min(96%, 140px);
 }
 .sf-thread.reply .sf-stream {
@@ -534,7 +542,7 @@
   border-bottom-style: solid;
 }
 .sf-entry.untie .sf-knot {
-  animation: sf-release 0.8s both;
+  animation: sf-release 0.96s cubic-bezier(0.4, 0, 0.18, 1) both;
 }
 @keyframes sf-walk {
   56%,
@@ -543,7 +551,17 @@
   }
 }
 @keyframes sf-release {
+  0%,
+  12% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+  65% {
+    opacity: 0.85;
+    transform: scaleY(0.42);
+  }
   to {
+    transform: scaleY(0.1);
     width: 0;
     margin-right: 0;
     opacity: 0;
@@ -553,6 +571,7 @@
   animation: none !important;
 }
 .sf-panel {
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   scrollbar-width: thin;
@@ -1155,9 +1174,6 @@
   .sf .sf-group h2 {
     font-size: 20px;
   }
-  .sf-tracks {
-    scrollbar-gutter: auto;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .sf * {
@@ -1173,9 +1189,6 @@
 }
 .sf .sf-events small {
   color: var(--quiet);
-}
-.sf .sf-tracks {
-  scrollbar-gutter: auto;
 }
 .sf-pulse {
   margin: 0 var(--gutter) 12px;

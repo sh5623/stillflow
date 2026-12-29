@@ -1089,7 +1089,7 @@ export function Review({
           <SlackTracking p={p} l={l} />
           {l(
             "기억과 인터뷰는 기존 봇이 관리합니다. Stillflow는 자동으로 같은 일을 다시 검토하지 않아요.",
-            "The bot manages interviews and guidelines. Open Your turn and reply in the original conversation. Open More actions on a task to prepare a note for later.",
+            "Your bot manages interviews and guidelines. Reply to registered decisions in Your turn. Stillflow does not repeat your bot’s reviews.",
           )}
         </div>
       ) : (

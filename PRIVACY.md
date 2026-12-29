@@ -39,15 +39,35 @@ Slack message coordinates and manual answer or undo marks expire after 24 hours.
 
 Slack 메시지 위치와 수동 처리·되돌리기 표시는 24시간 뒤 만료되며 다음 확인 시 정리합니다. 중복 전송 방지를 위해 별도의 질문 지문과 전송 상태는 만료 이후에도 로컬에 남을 수 있습니다. 이 정보에는 Slack 주소, 제목, 답변이 포함되지 않습니다. 수동 표시는 macOS 환경설정에 질문 지문과 시각만 저장합니다. 앱을 삭제하기 전에 연결된 프로필에서 질문 연결을 해제하면 로컬 도구와 연결 기록, 추가한 안내가 제거됩니다. 다른 봇 설정과 Slack 기록은 유지됩니다.
 
-When interview access is enabled, the optional <code>state/interview-dm.json</code> delivery map supplies question IDs and their original numbers. Grouping leaves the queue untouched. A link lookup is separate from automatic checks. If you approve **Find Slack original**, Stillflow asks the connected bot in its home chat to compare the specific delivery with its existing post in your private Slack DM. The bot receives a conversation identifier and time or an interview delivery time. It can use its existing permissions and provider quota. The lookup excludes your draft and does not request a Slack post.
+When interview access is enabled, the optional <code>state/interview-dm.json</code> delivery map supplies question IDs and their original numbers. Grouping leaves the queue untouched. A link lookup is separate from automatic checks. If you approve **Find Slack original**, Stillflow asks the connected bot in its home chat to compare the specific delivery with its existing post in your private Slack DM. The bot receives a conversation identifier and time or an interview delivery time. It can use its existing permissions and provider quota. The lookup excludes your draft and does not request a Slack post. For a registered question, it identifies the Orca item, event, version and asking chat. For a manually selected automation it identifies the run, chat and activity time.
 
-인터뷰 접근을 허용하면 선택한 봇의 선택적 발송 기록에서 원래 번호와 질문 식별자를 읽습니다. 인터뷰 원본은 바꾸지 않습니다. **Slack 원문 찾기**를 승인하면 해당 대화 식별자와 시각 또는 인터뷰 발송 시각을 봇의 홈 대화에 전달해 기존 개인 DM의 원문 대조를 요청합니다. 봇이 이미 가진 권한과 모델 사용량을 이용합니다. 답변 초안은 포함하지 않으며 Slack 게시를 요청하지 않습니다.
+인터뷰 접근을 허용하면 선택한 봇의 선택적 발송 기록에서 원래 번호와 질문 식별자를 읽습니다. 인터뷰 원본은 바꾸지 않습니다. **Slack 원문 찾기**를 승인하면 해당 대화 식별자와 시각 또는 인터뷰 발송 시각을 봇의 홈 대화에 전달해 기존 개인 DM의 원문 대조를 요청합니다. 봇이 이미 가진 권한과 모델 사용량을 이용합니다. 업무 질문은 업무 번호, 질문 ID, 버전과 질문 대화를, 직접 선택한 자동화는 실행 ID, 대화와 활동 시각을 사용합니다. 답변 초안은 포함하지 않으며 Slack 게시를 요청하지 않습니다.
+
+## Recent automation results
+
+Opening the recent results list requests local Orca automation definitions, up to 100 recent runs, bot chats and item records. The CLI can return data for other profiles. Only up to 12 eligible scheduled results from the selected bot are shown, with their text held in memory. Where interview access is enabled, delivery times help exclude interviews. No Slack history is fetched by opening the list. The list does not create tasks, notifications, or knowledge entries.
+
+최근 자동화 목록을 열면 로컬 Orca CLI에서 자동화 설정, 최근 실행 최대 100개, 봇 대화와 업무 목록을 조회합니다. CLI 응답에 다른 프로필의 정보도 포함될 수 있습니다. 선택한 봇의 조건에 맞는 예약 결과를 최대 12건 표시하며 본문은 메모리에서만 사용합니다. 인터뷰 접근을 켠 경우 발송 시각으로 인터뷰와 겹치는 실행을 제외합니다. 목록을 여는 것만으로 Slack을 읽거나 업무, 알림, 지식을 만들지 않습니다.
+
+For a report you answer, Stillflow keeps its original activity time and digests of the report and linked route alongside the receipt. It uses them to show the original result read-only after the bot replies, even when the conversation has moved on. The report body is fetched again from Orca.
+
+자동화 보고에 답하면 접수 기록과 함께 기존 활동 시각, 보고와 원문 경로의 지문을 저장합니다. 대화가 이어진 뒤에도 해당 보고와 전송 기록을 읽기 전용으로 다시 확인하는 데 사용합니다. 보고 본문은 Orca에서 다시 가져옵니다.
+
+## Bot results in the original Slack thread
+
+For a verified original, the preview identifies the conversation receiving the answer and whether the bot is asked to report the outcome in Slack. The confirmed answer goes to the asking Orca chat. A digest of the chat, request and message authorizes a single report. From the same chat, the bot passes its summary over standard input to the signed helper. The helper verifies the calling chat with the local Orca CLI, reserves the post, and uses the bot’s Slack connection to send only the summary to the stored root thread. It records status locally with the expiring receipt. The helper stores no result text or Slack tokens. Orca and Slack may retain what they receive. Orca can independently mirror the owner’s reply under its existing chat settings.
+
+원문 연결이 확인되면 검토 화면에 답변을 받을 대화와 봇의 결과 게시 위치가 표시됩니다. 답변은 질문을 올린 Orca 대화로 전달합니다. 대화와 요청, 원문에 묶인 지문으로 한 번의 결과 게시를 허용합니다. 해당 대화에서 봇이 요약을 표준 입력으로 전달하면 서명된 도구가 로컬 Orca CLI로 호출 대화를 확인하고 게시를 예약합니다. 봇의 Slack 연결로 저장된 원문 스레드에 요약만 전달합니다. 만료되는 연결 기록에 게시 상태를 남기며 요약 본문과 Slack 토큰은 도구에 저장하지 않습니다. Orca와 Slack에는 전달된 내용이 남을 수 있습니다. Orca가 기존 대화 설정에 따라 사용자의 답변을 별도로 자동 공유할 수 있습니다.
+
+If the original DM is missing, a later thread report is off by default. Enabling it in the reply preview stores a timestamp and a digest of the asking chat, question and version locally for up to 24 hours. The helper checks the calling chat, question, version and private DM type. It relies on the connected bot to verify the recipient and identify the original message. The grant permits one report and excludes channels and group conversations. Linking a message alone never triggers a post.
+
+DM 원문이 아직 없으면 나중에 결과를 남기는 기능은 기본적으로 꺼져 있습니다. 답변 검토 화면에서 허용하면 질문을 올린 대화와 질문 ID, 버전의 지문 및 시각을 이 Mac에 최대 24시간 보관합니다. 로컬 도구는 호출 대화, 질문, 버전과 개인 DM 여부를 검사합니다. DM 상대와 원문 메시지는 연결된 봇이 확인합니다. 이 권한은 한 번만 사용할 수 있고 채널이나 그룹 대화에 적용되지 않습니다. 원문을 연결하는 것만으로는 게시되지 않습니다.
 
 ## Reply handling
 
-Stillflow displays question summaries, choices and available task details locally. An attached Markdown report is read on demand from the verified Orca item's managed attachment folder. Drafts are held in app memory. Confirming a reply sends the previewed text through the Orca CLI to the original thread. The bot may also mirror it to Slack. Your reply contains no internal tracking label. The bot may act on your reply and the thread may retain it. Stillflow keeps a receipt state under a digest to prevent duplicate sends. When direct delivery is ambiguous, Stillflow can open the exact Slack thread after rechecking its receipt and the active question. Copying a draft uses the system clipboard. Opening a thread does not post a message. Viewing external sessions does not save them into the Markdown collection.
+Stillflow displays question summaries, choices and available task details locally. An attached Markdown report is read on demand from the verified Orca item's managed attachment folder. Drafts are held in app memory. Confirming **Send via Orca** sends the previewed text through the Orca CLI to the original thread. The bot may also mirror it to Slack. The preview includes the first line identifying the item, question event and version or the selected run. Delivery goes only to the verified asking chat or the selected run’s dedicated chat. The bot may act on your reply and the thread may retain it. Stillflow keeps a receipt state under a digest to prevent duplicate sends. When direct delivery is ambiguous, Stillflow can open the exact Slack thread after rechecking its receipt and the active question. Copying a draft uses the system clipboard. Opening a thread does not post a message. Viewing external sessions does not save them into the Markdown collection.
 
-질문 요약과 선택지, 업무 배경은 이 기기에서 표시합니다. 첨부 보고서는 요청할 때 검증한 Orca 업무의 Markdown 첨부 폴더에서 읽습니다. 초안은 앱 메모리에만 둡니다. 전송을 확인하면 앱에 표시한 답변만 Orca CLI로 원래 대화에 보냅니다. 연결 설정에 따라 Slack에도 게시될 수 있습니다. 봇이 답변에 따라 업무를 수행할 수 있으며 대화에 기록이 남습니다. 중복 전송을 막기 위해 해시로 구분한 접수 상태를 남깁니다. 답변을 받을 대화가 불분명할 때는 질문과 발송 기록을 다시 대조하고 Slack 원문 스레드를 엽니다. 복사에는 시스템 클립보드를 사용합니다. 스레드를 여는 동작은 메시지를 보내지 않습니다. 세션을 보는 것만으로 지식 폴더에 저장되지는 않습니다.
+질문 요약과 선택지, 업무 배경은 이 기기에서 표시합니다. 첨부 보고서는 요청할 때 검증한 Orca 업무의 Markdown 첨부 폴더에서 읽습니다. 초안은 앱 메모리에만 둡니다. **Orca로 보내기**를 확인하면 검토한 첫 줄(업무 번호·질문 ID·버전 또는 실행 ID)과 답변을 Orca CLI로 질문 대화 또는 직접 선택한 실행의 전용 대화에 보냅니다. 연결 설정에 따라 Slack에도 게시될 수 있습니다. 봇이 답변에 따라 업무를 수행할 수 있으며 대화에 기록이 남습니다. 중복 전송을 막기 위해 해시로 구분한 접수 상태를 남깁니다. 답변을 받을 대화가 불분명할 때는 질문과 발송 기록을 다시 대조하고 Slack 원문 스레드를 엽니다. 복사에는 시스템 클립보드를 사용합니다. 스레드를 여는 동작은 메시지를 보내지 않습니다. 세션을 보는 것만으로 지식 폴더에 저장되지는 않습니다.
 
 ## Session navigation
 
@@ -93,7 +113,7 @@ The app discards the result after processing. The profile may retain a proposal,
 
 The app stores profile settings, drafts you queue, proposals you save, approved rules and delivery receipts locally under `~/Library/Application Support/Stillflow/Agents/`. These files have no app-level encryption. Archived profiles stay on disk. The journal under `state/` is authoritative. Edit the profile in the app. If a generated document has been edited manually, the app saves a copy before regenerating it. The local manager does not keep a full chat log.
 
-Requests you initiate send the reviewed input, role, built-in instructions and approved project guidelines to your selected CLI. The provider's privacy and billing terms apply. A connected Orca bot receives your confirmed prompt and optional role in its existing home chat. It may have external tools, its own history and permission to act. Slack is managed by Orca. No Slack tokens are requested by Stillflow.
+Requests you initiate send the reviewed input, role, built-in instructions and approved project guidelines to your selected CLI. The provider's privacy and billing terms apply. A connected Orca bot receives your confirmed prompt and optional role in its existing home chat. It may have external tools, its own history and permission to act. Orca manages the bot’s Slack connection. Stillflow requests no Slack credentials.
 
 Optional delivery installs a helper in Application Support and a SessionStart entry in Claude Code settings or Codex hooks. The app asks first, shows the path and backs up the previous settings beside the file. The helper runs even when the board is closed. It matches the selected root and provider, supplies approved context and records a receipt. Disconnect each provider before uninstalling. Previously delivered text may remain in the recipient’s session. Keep sensitive information out of handoffs, profiles and screenshots.
 
@@ -101,7 +121,7 @@ Optional delivery installs a helper in Application Support and a SessionStart en
 
 프로필, 대기 중인 인계, 저장한 제안과 기준, 전달 이력은 이 Mac의 위 경로에 추가 암호화 없이 저장합니다. 보관한 프로필도 디스크에 남습니다. 설정과 기준은 앱에서 수정하세요. 생성한 보기 파일을 직접 편집한 경우 갱신 전에 사본을 남깁니다. 로컬 담당자는 대화 전문을 별도로 저장하지 않습니다.
 
-사용자가 요청하면 입력 내용과 역할, 기본 검토 원칙, 승인한 프로젝트 기준을 선택한 CLI로 전달합니다. 해당 서비스의 개인정보 처리 및 사용료 정책이 적용됩니다. 기존 Orca 봇은 확인한 요청과 선택한 추가 역할을 홈 대화에서 받습니다. 봇의 권한에 따라 작업이 실행되거나 기록이 남을 수 있습니다. Slack은 Orca에서 관리하며 Stillflow는 Slack 토큰을 요구하지 않습니다.
+사용자가 요청하면 입력 내용과 역할, 기본 검토 원칙, 승인한 프로젝트 기준을 선택한 CLI로 전달합니다. 해당 서비스의 개인정보 처리 및 사용료 정책이 적용됩니다. 기존 Orca 봇은 확인한 요청과 선택한 추가 역할을 홈 대화에서 받습니다. 봇의 권한에 따라 작업이 실행되거나 기록이 남을 수 있습니다. 봇의 Slack 연결은 Orca가 관리하며 Stillflow는 Slack 인증 정보를 요청하지 않습니다.
 
 자동 전달은 설정 경로를 보여주고 사용자 확인 후 세션 시작 훅을 등록합니다. 설정 파일 옆에 직전 사본을 만듭니다. 앱을 닫아도 훅은 작동하며 선택한 폴더와 도구가 일치하면 승인한 내용만 전달합니다. 앱을 삭제하기 전 각 연결을 해제하세요. 이미 제공한 문구는 상대 세션에 남을 수 있습니다.
 

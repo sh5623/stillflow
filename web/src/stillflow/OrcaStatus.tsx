@@ -234,7 +234,17 @@ export function Status({
   );
 }
 
-export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
+export function SlackTracking({
+  p,
+  l,
+  setupOnly = false,
+  dismiss,
+}: {
+  p: Profile;
+  l: Localize;
+  setupOnly?: boolean;
+  dismiss?: () => void;
+}) {
   const { identity, refresh } = useOrca();
   const info = forProfile(identity, p);
   const [busy, setBusy] = useState(false);
@@ -244,6 +254,7 @@ export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
     p.provider !== "orca" ||
     info.status !== "connected" ||
     (!installed && !info.slack) ||
+    (setupOnly && installed && !info.questionPolicyUpdate) ||
     info.slackTracking === undefined
   )
     return null;
@@ -268,14 +279,16 @@ export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
   return (
     <section className="sf-tracking">
       <strong>
-        {installed
-          ? l("Slack 질문 연결됨", "Slack question tracking enabled")
-          : l("Slack에서 답하는 봇인가요?", "Reply to this bot in Slack?")}
+        {info.questionPolicyUpdate
+          ? l("Slack 스레드에 처리 결과 남기기", "Report results in Slack threads")
+          : installed
+            ? l("Slack 질문 연결됨", "Slack question tracking enabled")
+            : l("Slack에서 답하는 봇인가요?", "Reply to this bot in Slack?")}
       </strong>
       <small>
         {l(
-          "봇이 Orca에 등록한 질문을 내 차례에 표시해요. 일반 메시지나 선택 안내는 포함하지 않아요.",
-          "Your turn shows requests the bot registers in Orca. Ordinary chat and optional suggestions stay out.",
+          "내 차례에서 답변을 Orca에 보내면 기존 봇이 연결된 Slack 원문 스레드에 처리 결과를 남깁니다. 별도 Slack 앱은 필요하지 않아요.",
+          "Reply via Orca in Your turn. Your existing bot reports the outcome in the verified Slack thread. No separate Slack app is needed.",
         )}
       </small>
       {installed && info.questionPolicyUpdate && info.slack && (
@@ -283,16 +296,23 @@ export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
           {l("질문 등록 기준 업데이트 검토", "Review decision tracking update")}
         </button>
       )}
-      <button
-        type="button"
-        className="sf-soft"
-        disabled={busy}
-        onClick={() => void update(!installed)}
-      >
-        {installed
-          ? l("질문 연결 해제", "Remove question tracking")
-          : l("변경 내용 검토", "Review setup")}
-      </button>
+      {(!setupOnly || !installed) && (
+        <button
+          type="button"
+          className="sf-soft"
+          disabled={busy}
+          onClick={() => void update(!installed)}
+        >
+          {installed
+            ? l("질문 연결 해제", "Remove question tracking")
+            : l("변경 내용 검토", "Review setup")}
+        </button>
+      )}
+      {dismiss && (
+        <button className="sf-soft" type="button" onClick={dismiss} disabled={busy}>
+          {l("나중에", "Later")}
+        </button>
+      )}
       {failed && (
         <small role="alert">
           {l(
@@ -339,7 +359,7 @@ export function FindOriginal({
     identity.status !== "connected" ||
     !identity.slack ||
     !identity.slackTracking ||
-    !identity.threadChecks
+    (id.startsWith("decision:") && !identity.threadChecks)
   )
     return null;
   const start = async () => {
@@ -367,8 +387,12 @@ export function FindOriginal({
       {state === "requested" && (
         <small role="status">
           {l(
-            "봇에 확인을 요청했습니다. 원문이 확인되면 이곳에서 스레드를 열 수 있어요.",
-            "Lookup requested. A matching thread will appear here once confirmed.",
+            id.startsWith("automation:")
+              ? "봇에 원문 확인을 요청했습니다. 잠시 뒤 목록을 새로 고쳐 주세요."
+              : "봇에 확인을 요청했습니다. 원문이 확인되면 이곳에서 스레드를 열 수 있어요.",
+            id.startsWith("automation:")
+              ? "Lookup requested. Refresh results shortly to check for a match."
+              : "Lookup requested. A matching thread will appear here once confirmed.",
           )}
         </small>
       )}

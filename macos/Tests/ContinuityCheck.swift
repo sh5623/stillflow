@@ -9,6 +9,10 @@ import UniformTypeIdentifiers
     print("OK · " + label)
   }
   @MainActor static func main() async throws {
+    try await SlackResultCheck.run()
+    let labels = BotLabels(names: ["Demo Bot"])
+    check(labels.displayText("Demo Bot의 결과") == "agent의 결과"
+      && labels.displayText("Demo Botany") == "Demo Botany", "mask bot aliases in report text")
     func sample(_ width: Int, _ height: Int, _ type: UTType) -> Data {
       let buffer = NSMutableData()
       let pixels = CGContext(
@@ -74,11 +78,47 @@ import UniformTypeIdentifiers
       let bridge = try SlackBridge(
         home: temp, id: link.id, root: temp.appendingPathComponent("tools"),
         source: temp.appendingPathComponent("bot.json"))
-      check(bridge.matchesV3(bridge.instructions), "shipped policy fingerprint")
+      try bridge.configure(enable: true, expected: bridge.revision())
+      try Data((original + "\n\n" + bridge.v5Instructions + "\n").utf8).write(to: role)
+      try Data("v5".utf8).write(to: bridge.marker)
+      check(
+        bridge.needsUpdate && !bridge.supportsLateDM,
+        "legacy policy cannot authorize delayed results")
+      try bridge.configure(enable: true, expected: bridge.revision())
+      check(bridge.supportsLateDM && !bridge.needsUpdate, "v5 migration enables delayed DM binding")
+      try bridge.configure(enable: false, expected: bridge.revision())
+      check(
+        try String(contentsOf: role, encoding: .utf8) == original,
+        "v5 migration preserves the original instructions")
+      let v3 = bridge.v4Instructions.replacingOccurrences(
+        of: SlackBridge.v4Begin, with: "<!-- Stillflow Slack routing v3 -->"
+      ).replacingOccurrences(of: Playbook.registration, with: Playbook.previousRegistration)
+        .replacingOccurrences(
+          of: "For a numbered interview or an owner-selected automation result",
+          with: "For a numbered interview only")
+      check(bridge.matchesV3(v3), "shipped policy fingerprint")
+      try Data((original + "\n\n" + v3 + "\n").utf8).write(to: role)
+      check(bridge.needsUpdate, "offer a review for the previous policy")
+      try bridge.configure(enable: true, expected: bridge.revision())
+      check(!bridge.needsUpdate && bridge.installed, "upgrade the exact v3 block")
+      try bridge.configure(enable: false, expected: bridge.revision())
       check(
         !bridge.matchesV3(
-          bridge.instructions.replacingOccurrences(
+          v3.replacingOccurrences(
             of: "Owner decisions", with: "Personal decisions")), "custom policy is not managed")
+      try Data((original + "\n\n" + bridge.v4Instructions + "\n").utf8).write(to: role)
+      check(
+        bridge.needsUpdate && !bridge.supportsResults,
+        "v4 still reads Slack receipts but cannot post results")
+      try bridge.configure(enable: true, expected: bridge.revision())
+      check(
+        bridge.supportsResults && bridge.instructions.contains("NO_REPLY")
+          && bridge.instructions.contains("result job:NUMBER EVENT VERSION"),
+        "one-use reporting needs the matching policy and helper")
+      try bridge.configure(enable: false, expected: bridge.revision())
+      check(
+        try String(contentsOf: role, encoding: .utf8) == original,
+        "v4 migration keeps every unmanaged byte")
       let rev = try bridge.revision()
       try bridge.configure(enable: true, expected: rev)
       check(bridge.installed, "optional receipt helper installed")
@@ -184,8 +224,8 @@ import UniformTypeIdentifiers
       let stamp = items[0]["questionKey"] as! String
       let token = items[0]["slackRoute"] as! String
       check(
-        items[0]["slackOnly"] as? Bool == true && stamp != cleared[0]["stamp"] as? String,
-        "both chats bind the cross-chat receipt without enabling direct delivery")
+        items[0]["slackOnly"] == nil && stamp != cleared[0]["stamp"] as? String,
+        "both chats bind the Slack receipt independently of direct delivery")
       let payload: [String: Any] = [
         "id": job, "chat": homeID, "questionKey": stamp, "slackRoute": token, "event": ev + ".7",
       ]
@@ -197,6 +237,52 @@ import UniformTypeIdentifiers
         "number": num, "version": 7, "owner": ["botId": link.id], "chat": ["id": homeID],
         "status": "needs_you", "question": question,
       ]
+      let openChat: [String: Any] = ["id": other, "closed": false, "title": "Review"]
+      func resolve(_ chats: [[String: Any]], _ key: String?) throws -> QuestionRoute.VerifiedJob {
+        try QuestionRoute.resolve(
+          item: raw, chats: chats, number: num, bot: link.id, expected: homeID, stamp: key, now: now
+        )
+      }
+      let cross = try resolve([openChat], stamp)
+      check(
+        cross.binding.asker == other && cross.id == homeID && cross.conversation == "Review",
+        "the verified asker is the destination, never the unrelated owning chat")
+      check(
+        (try? resolve([openChat], nil)) == nil && (try? resolve([openChat], "forged")) == nil
+          && (try? resolve([openChat, openChat], stamp)) == nil
+          && (try? resolve([["id": other, "closed": true]], stamp)) == nil
+          && (try? resolve([["id": homeID, "closed": false]], stamp)) == nil,
+        "no fallback for unknown, changed, closed or duplicate asking chats")
+      try QuestionRoute.checkReply(
+        cross, number: num, stamp: stamp, route: token, ledger: pending, flags: [:], now: now)
+      check(
+        (try? QuestionRoute.checkReply(
+          cross, number: num, stamp: stamp, route: token, ledger: pending, flags: [stamp: now],
+          now: now)) == nil
+          && (try? QuestionRoute.checkReply(
+            cross, number: num, stamp: stamp, route: token, ledger: ledger, flags: [:], now: now))
+            == nil,
+        "cross-chat delivery respects local and Slack answers")
+      let crossPreview = try await QuestionRoute.prepare(
+        number: num, expected: homeID, event: ev + ".7", text: "Oui"
+      ) { cross }
+      let isolatedName = "test.cross." + UUID().uuidString
+      let isolated = UserDefaults(suiteName: isolatedName)!
+      defer { isolated.removePersistentDomain(forName: isolatedName) }
+      let result = try await QuestionRoute.deliver(
+        crossPreview, token: crossPreview.token, defaults: isolated,
+        verify: { .item(num, cross) },
+        send: { args in
+          check(
+            args == [
+              "agent", "send", "orca_session_id:" + other, "--text", "Orca #7 · ask-1 · v7\nOui",
+            ],
+            "exact reviewed subject and reply reach only the asking conversation")
+          return [
+            "status": "accepted", "receipt": ["orcaSessionId": other, "requestId": "sample"],
+          ]
+        })
+      check(result.status == "accepted", "cross-chat receipt accepted")
       let found = try route.verifiedMessage(payload, item: raw)
       check(
         found == SlackMessage(ref)
@@ -205,7 +291,7 @@ import UniformTypeIdentifiers
       check(
         (try? QuestionRoute.questionChat(item: raw, number: num, expected: homeID, bot: link.id))
           == nil,
-        "cross-chat receipt cannot authorize app delivery or attachments")
+        "a cross-chat reply does not grant attachment access")
       check(
         (try? QuestionRoute.questionChat(item: raw, number: num, expected: other, bot: link.id))
           == nil,
@@ -265,7 +351,9 @@ import UniformTypeIdentifiers
         "bot": link.id, "chat": other, "event": "other", "asker": homeID, "version": 2,
       ]
       _ = route.decorate(rows: &items, jobs: collision)
-      check(items[0]["slackOnly"] as? Bool == true, "multiple requests to one chat use Slack only")
+      check(
+        items[0]["slackOnly"] == nil && items[0]["slackRoute"] != nil,
+        "shared chat keeps both reply and Slack actions")
       let flag = cleared[0]["stamp"] as! String
       let suite = "test.slack." + UUID().uuidString
       let prefs = UserDefaults(suiteName: suite)!
@@ -289,6 +377,9 @@ import UniformTypeIdentifiers
         try shared.verifiedMessage(duplicate, item: raw) == msg,
         "reviewed shared thread opens at the selected message")
       let memo = QuestionRoute.Receipt(bot: link.id, number: num, event: ev)
+      check(QuestionRoute.observed("accepted", key: memo.key, defaults: prefs) == "processingUnknown",
+        "interrupted checks cannot hide an open question indefinitely")
+      prefs.set(Date(), forKey: memo.key + ".checking")
       for status in ["uncertain", "accepted", "responded"] {
         prefs.set(status, forKey: memo.key)
         items = [active]
@@ -459,11 +550,17 @@ import UniformTypeIdentifiers
       let preferences = UserDefaults(suiteName: suite)!
       defer { preferences.removePersistentDomain(forName: suite) }
       var sends = 0
-      let original = QuestionRoute.VerifiedJob(
-        id: homeID, bot: link.id, event: "ask", version: 4, title: "Sample", question: "Review?")
-      let changed = QuestionRoute.VerifiedJob(
-        id: homeID, bot: link.id, event: "ask", version: 4, title: "Sample",
-        question: "Different request")
+      func fixture(_ chat: String, _ event: String, _ version: Int, _ text: String)
+        -> QuestionRoute.VerifiedJob
+      {
+        let binding = SlackRouting.Binding([
+          "bot": link.id, "chat": chat, "asker": chat, "event": event, "version": version,
+        ])!
+        return QuestionRoute.VerifiedJob(
+          binding: binding, title: "Sample", question: text, conversation: "Inbox")
+      }
+      let original = fixture(homeID, "ask", 4, "Review?")
+      let changed = fixture(homeID, "ask", 4, "Different request")
       func submit(
         _ number: Int = 1, approved: Bool = true, changedAfter: Bool = false, ack: Bool = true,
         event: String = "ask.4"
@@ -474,11 +571,14 @@ import UniformTypeIdentifiers
         guard approved else { return "cancelled" }
         return try await QuestionRoute.deliver(
           preview, token: preview.token, defaults: preferences,
-          verify: { changedAfter ? changed : original },
+          verify: { .item(number, changedAfter ? changed : original) },
           send: { args in
             sends += 1
             precondition(
-              args == ["agent", "send", "orca_session_id:" + homeID, "--text", "Please review."])
+              args == [
+                "agent", "send", "orca_session_id:" + homeID, "--text",
+                "Orca #\(number) · ask · v4\nPlease review.",
+              ])
             return [
               "status": "accepted",
               "receipt": [
@@ -498,49 +598,35 @@ import UniformTypeIdentifiers
         number: 1, expected: homeID, event: "ask.4", text: "Reply only"
       ) { original }
       let mismatch = try? await QuestionRoute.deliver(
-        preview, token: "other", defaults: preferences, verify: { original },
+        preview, token: "other", defaults: preferences, verify: { .item(1, original) },
         send: { _ in fatalError("wrong token") })
       check(mismatch == nil, "reject wrong preview token")
       var result: [String: Any] = [
         "requestId": "fixture", "turn": "own", "status": "done", "outcome": "success",
       ]
       check(
-        QuestionRoute.finished(result, request: "fixture")
-          && !QuestionRoute.finished(result, request: "unrelated"), "response matches exact receipt"
+        QuestionRoute.progress(result, request: "fixture") == "responded"
+          && QuestionRoute.progress(result, request: "unrelated") == "processingUnknown",
+        "response matches exact receipt"
       )
       result["turn"] = "shared"
-      check(!QuestionRoute.finished(result, request: "fixture"), "shared turn cannot prove a reply")
+      check(QuestionRoute.progress(result, request: "fixture") == "processingUnknown",
+        "shared turn cannot prove a reply")
+      result["turn"] = "own"
+      result["outcome"] = "failed"
+      check(QuestionRoute.progress(result, request: "fixture") == "processingFailed",
+        "confirmed processing failure needs attention")
+      result["status"] = "timed_out"
+      check(QuestionRoute.progress(result, request: "fixture") == "processingUnknown"
+        && QuestionRoute.progress(nil, request: "fixture") == "processingUnknown",
+        "a missing response is not a failed turn")
       let first = try await submit()
       let repeatSend = try await submit()
       check(
         first == "accepted" && repeatSend == "accepted" && sends == 1,
         "one receipt per confirmed prompt")
-      let task: [String: Any] = ["number": 4, "chat": ["id": homeID], "status": "needs_you"]
-      func unique(_ items: [[String: Any]]) -> Bool {
-        (try? QuestionRoute.uniquePending(
-          ["botId": link.id, "items": items],
-          number: 4, bot: link.id, chat: homeID)) != nil
-      }
-      check(
-        unique([task]) && !unique([]) && !unique([task, task]),
-        "plain text requires one pending job in that chat")
       let elsewhere = UUID().uuidString
-      var alternate: [String: Any] = [
-        "number": 5, "status": "needs_you", "chat": ["id": elsewhere],
-      ]
-      check(
-        unique([task, alternate]), "separate concurrent projects do not block a clear recipient")
-      alternate["question"] = ["asked": ["actor": ["botId": link.id, "chatId": homeID]]]
-      check(
-        !unique([task, alternate]),
-        "an ask originating in the target chat blocks ambiguous plain text")
-      check(
-        (try? QuestionRoute.uniquePending(
-          ["botId": link.id, "items": [task], "nextCursor": "next"], number: 4, bot: link.id,
-          chat: homeID)) == nil, "a partial pending list cannot prove uniqueness")
-      let moved = QuestionRoute.VerifiedJob(
-        id: elsewhere, bot: link.id, event: original.event, version: 5, title: original.title,
-        question: original.question)
+      let moved = fixture(elsewhere, original.event, 5, original.question)
       check(
         moved.key(4) == original.key(4), "deduplication follows the same question across chat moves"
       )
@@ -548,7 +634,7 @@ import UniformTypeIdentifiers
         "answer."
         + MemoryAccess.version([link.id, homeID, "70", original.event].joined(separator: "|"))
       preferences.set("uncertain", forKey: oldKey)
-      let oldPreview = QuestionRoute.Preview(number: 70, job: original, text: "Review")
+      let oldPreview = try QuestionRoute.Preview(target: .item(70, original), text: "Review")
       check(
         oldPreview.previous(preferences) == "uncertain"
           && preferences.string(forKey: oldPreview.key) == "uncertain",
@@ -592,16 +678,19 @@ import UniformTypeIdentifiers
         linkedPreview, token: linkedPreview.token, defaults: isolated,
         verify: {
           try checkSource(route)
-          return linkedJob
+          return .item(4, linkedJob)
         },
         send: { args in
           attempted += 1
           check(
-            args == ["agent", "send", "orca_session_id:" + homeID, "--text", "Use the draft"],
+            args == [
+              "agent", "send", "orca_session_id:" + homeID, "--text",
+              "Orca #4 · ask · v4\nUse the draft",
+            ],
             "one linked delivery to the original conversation, no Slack payload")
           let other = try await QuestionRoute.deliver(
             linkedPreview, token: linkedPreview.token, defaults: isolated,
-            verify: { linkedJob }, send: { _ in fatalError("parallel duplicate") })
+            verify: { .item(4, linkedJob) }, send: { _ in fatalError("parallel duplicate") })
           check(other.status == "uncertain", "in-flight reply reserved before invoking the sender")
           return [
             "status": "accepted",
@@ -610,7 +699,7 @@ import UniformTypeIdentifiers
         })
       let replay = try await QuestionRoute.deliver(
         linkedPreview, token: linkedPreview.token, defaults: UserDefaults(suiteName: secondSuite)!,
-        verify: { linkedJob }, send: { _ in fatalError("repeat after reload") })
+        verify: { .item(4, linkedJob) }, send: { _ in fatalError("repeat after reload") })
       check(
         linkedDelivery.status == "accepted" && replay.status == "accepted" && attempted == 1,
         "linked question delivery deduplicates through a new preferences instance")
@@ -619,15 +708,13 @@ import UniformTypeIdentifiers
         reviewed, token: reviewed.token, defaults: preferences,
         verify: {
           try checkSource(route)
-          return original
+          return .item(4, original)
         },
         send: { _ in fatalError("Slack answered before send") })
       check(
         closed == nil && (try? checkSource(route, mark: -now)) == nil,
         "Slack answer wins even when the card was manually reopened")
-      let next = QuestionRoute.VerifiedJob(
-        id: homeID, bot: link.id, event: "second", version: 5,
-        title: "Another decision", question: "Ready?")
+      let next = fixture(homeID, "second", 5, "Ready?")
       try QuestionRoute.checkReply(
         next, number: 4, stamp: nil, route: nil, ledger: ledger, flags: [stamp: now], now: now)
       check(next.key(4) != original.key(4), "different event on same job is not blocked")
@@ -750,6 +837,119 @@ import UniformTypeIdentifiers
         Playbook.registration.contains("--ask") && Playbook.registration.contains("Needs you")
           && !Playbook.registration.contains("Decision needed:"),
         "register questions through events without a language convention")
+    }
+    do {
+      let at = 1_800_000_000_000
+      let run = UUID().uuidString
+      let automation = UUID().uuidString
+      let chat = UUID().uuidString
+      let owner = link.id
+      let definition: [String: Any] = [
+        "id": automation,
+        "bot": ["botId": owner, "runsIn": "new", "resultsTo": ["ref": "slack:T000:D123"]]
+          as [String: Any],
+      ]
+      let history: [String: Any] = [
+        "id": run, "title": "Daily", "automationId": automation, "chatSessionId": chat,
+        "trigger": "scheduled", "sessionKind": "chat", "status": "completed",
+        "outputSnapshot": [
+          "format": "plain_text", "content": "任意の報告", "capturedAt": at + 80, "truncated": false,
+        ] as [String: Any],
+      ]
+      let conversation: [String: Any] = [
+        "id": chat, "closed": false, "home": false, "lastActivityAt": at, "lastSaid": "任意の報告",
+        "lastTurn": ["at": at, "state": "settled", "outcome": "success"] as [String: Any],
+      ]
+      func candidates(
+        _ patch: [String: Any] = [:], _ jobs: [[String: Any]] = [],
+        _ ledger: SlackLedger = SlackLedger(), bot: String? = nil
+      ) -> [AutomationResult] {
+        AutomationResult.candidates(
+          owner: bot ?? owner, automations: [definition],
+          runs: [history.merging(patch) { _, value in value }], chats: [conversation], items: jobs,
+          ledger: ledger, now: at + 1000)
+      }
+      let all = try await AutomationResult.registrations(bot: owner) { args in
+        if args.last == "page2" { return ["botId": owner, "items": [["chat": ["id": chat]]]] }
+        return ["botId": owner, "items": [], "nextCursor": "page2"]
+      }
+      let truncated = try? await AutomationResult.registrations(bot: owner) { _ in
+        ["botId": owner, "items": [], "truncated": true]
+      }
+      check(
+        candidates([:], all).isEmpty && truncated == nil,
+        "registered tasks on later pages stay out of manual replies")
+      let interviews = AutomationResult.candidates(
+        owner: owner, automations: [definition], runs: [history],
+        chats: [conversation], items: [], ledger: SlackLedger(), now: at + 1000,
+        interviewTimes: [at])
+      check(interviews.isEmpty, "numbered delivery stays with its queue")
+      let current = candidates()
+      check(
+        current.count == 1 && current.first?.message == nil,
+        "dedicated scheduled result is browsable without classifying any text")
+      check(
+        candidates(["status": "running"]).isEmpty && candidates(["trigger": "manual"]).isEmpty
+          && candidates(["chatSessionId": UUID().uuidString]).isEmpty
+          && candidates(bot: UUID().uuidString).isEmpty
+          && candidates([:], [["question": ["asked": ["actor": ["chatId": chat]]]]]).isEmpty,
+        "ignore other bots, non-final runs and previously registered decisions")
+      var ledger = SlackLedger()
+      let ref = "slack:T000:D123:1800000000.000001"
+      try ledger.apply(["link", "thread:" + chat, String(at), ref], now: at + 1000)
+      let linked = candidates([:], [], ledger)[0]
+      check(
+        linked.message == SlackMessage(ref) && linked.stamp == current[0].stamp,
+        "late receipt preserves the draft identity")
+      let name = "test.automation." + UUID().uuidString
+      let prefs = UserDefaults(suiteName: name)!
+      defer { prefs.removePersistentDomain(forName: name) }
+      let review = try QuestionRoute.Preview(target: .automation(linked), text: "確認しました")
+      let stale = try? await QuestionRoute.deliver(
+        review, token: review.token, defaults: prefs,
+        verify: { .automation(current[0]) }, send: { _ in fatalError("changed receipt") })
+      check(stale == nil, "an automation receipt change invalidates a review")
+      var sends = 0
+      for _ in 0..<2 {
+        _ = try await QuestionRoute.deliver(
+          review, token: review.token, defaults: prefs, verify: { .automation(linked) },
+          send: { args in
+            sends += 1
+            check(
+              args[2] == "orca_session_id:" + chat && args.last == review.message,
+              "run scoped reply")
+            return ["status": "accepted", "receipt": ["orcaSessionId": chat, "requestId": "test"]]
+          })
+      }
+      check(sends == 1, "only one send per verified automation result")
+      var changed = conversation
+      changed["lastActivityAt"] = at + 400
+      changed["lastTurn"] = ["at": at + 400, "state": "settled", "outcome": "success"] as [String: Any]
+      func reread(_ log: SlackLedger, _ source: [String: Any]) -> [AutomationResult] {
+        AutomationResult.candidates(
+          owner: owner, automations: [definition], runs: [source], chats: [changed],
+          items: [], ledger: log, now: at + 1000, defaults: prefs)
+      }
+      var issued = ledger
+      let exact = try SlackLedger.key(linked.thread, String(at))
+      try issued.requestResult(SlackResult(key: exact, message: linked.message, chat: chat,
+        request: ["run:" + run]), now: at + 1000)
+      prefs.set("uncertain", forKey: linked.key)
+      let historyRow = reread(issued, history).first
+      check(historyRow?.delivery == "uncertain" && historyRow?.threadResult == "requested"
+        && historyRow?.token == linked.token && historyRow?.stamp == linked.stamp,
+        "an uncertain send keeps the original thread open for inspection after a new turn")
+      let altered = history.merging(["outputSnapshot": [
+        "format": "plain_text", "content": "Edited report", "capturedAt": at + 80, "truncated": false,
+      ] as [String: Any]]) { _, value in value }
+      check(reread(issued, altered).isEmpty, "changed report cannot inherit a receipt")
+      current[0].remember(prefs)
+      prefs.set("responded", forKey: linked.key)
+      let orcaOnly = reread(SlackLedger(), history).first
+      check(orcaOnly?.delivery == "responded" && orcaOnly?.message == nil,
+        "an Orca-only reply survives the next turn without acquiring a Slack route")
+      prefs.removeObject(forKey: linked.key)
+      check(reread(issued, history).isEmpty, "a changed chat is never a fresh reply destination")
     }
     let requestID = UUID().uuidString
     for shared in [false, true] {

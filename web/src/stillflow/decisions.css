@@ -319,10 +319,10 @@
 .sf .sf-panel[data-pane="detail"] .sf-panelhead {
   margin-bottom: 10px;
 }
-@media (min-width: 791px) {
-  .sf .sf-layout:has(.sf-detail[data-reply="true"]) {
-    --rail: clamp(348px, 35vw, 550px);
-  }
+/* A reply uses the same column as activity so selecting it can't reflow the board. */
+.sf .sf-detail[data-reply="true"] :is(.kb-prompt, .sf-options, .sf-reply-path) {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 @media (max-height: 640px) {
   .sf .sf-panel[data-pane="detail"] .sf-panelhead {
@@ -349,6 +349,14 @@
   border-radius: 14px;
   padding: 16px;
   background: var(--bg);
+}
+.sf .sf-reply-subject {
+  display: grid;
+  gap: 5px;
+  background: var(--soft);
+  padding: 10px 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
 }
 .sf .sf-send-check:focus {
   outline: none;
@@ -583,4 +591,23 @@
 }
 .sf .sf-chosen-reply small {
   color: var(--quiet);
+}
+
+.sf .sf-automation {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 10px;
+}
+.sf .sf-automation > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  max-height: 35vh;
+  overflow-y: auto;
+  margin: 0;
+}
+.sf .sf-automation > small {
+  color: var(--quiet);
+  line-height: 1.5;
 }

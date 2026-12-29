@@ -78,6 +78,7 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
       slackAnswered: row.slackAnswered,
       sharedThread: row.sharedThread,
       delivery: row.delivery,
+      threadResult: row.threadResult,
       client: row.client,
       approval: row.approval === true,
       sources,

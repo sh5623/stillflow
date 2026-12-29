@@ -407,8 +407,8 @@ export function Onboarding(
                 </p>
                 <small>
                   {l(
-                    "봇의 모델과 권한은 그대로입니다. 기존 지식 폴더는 읽기 전용으로 열 수 있어요.",
-                    "Your bot keeps its model and permissions. You can open an existing knowledge folder read-only.",
+                    "내 차례에서 등록된 질문에 답하세요. Slack을 쓰는 봇은 연결 후 원문 연결을 따로 검토할 수 있어요. 기존 지식 폴더는 읽기 전용으로 열립니다.",
+                    "Answer registered questions in Your turn. If your bot uses Slack, you can review message linking after setup. Existing knowledge folders open read-only.",
                   )}
                 </small>
                 <button
@@ -445,7 +445,7 @@ export function Onboarding(
                 </p>
               </>
             )}
-            {mode === "board" && (
+            {mode !== "existing" && (
               <small>
                 {!selected.length
                   ? l(
@@ -456,12 +456,12 @@ export function Onboarding(
                       .map((t) =>
                         t === "claude"
                           ? l(
-                              "Claude Code는 대기 중인 창으로 안내합니다.",
-                              "Claude Code points you to the waiting window.",
+                              "Claude는 대기 중인 앱이나 터미널을 열어 그곳에서 답합니다.",
+                              "For Claude, open the waiting app or terminal to answer.",
                             )
                           : l(
-                              "Codex는 확인된 질문과 선택지도 보여줍니다.",
-                              "Codex can also show structured questions and choices.",
+                              "Codex는 질문과 선택지를 확인하고 원래 앱이나 터미널에서 답합니다.",
+                              "For Codex, review available questions and choices, then answer in the original app or terminal.",
                             ),
                       )
                       .join(" ")}
@@ -568,8 +568,8 @@ export function Ready({
       <p>
         {external
           ? l(
-              "원래 봇의 홈 대화와 기억을 사용합니다. 봇 설정은 그대로입니다.",
-              "Your original bot keeps its home chat, memory and settings.",
+              "등록된 질문은 내 차례에서 답하세요. 기존 봇의 기억, 위임, 인터뷰와 일정은 유지됩니다.",
+              "Reply to registered questions in Your turn. Your bot keeps its memory, delegation, interviews and schedule.",
             )
           : l(
               "역할과 검토 원칙을 만들었습니다. 자동 전달은 직접 켜기 전까지 꺼져 있습니다.",

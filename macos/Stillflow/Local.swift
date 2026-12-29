@@ -167,6 +167,12 @@ struct BotLabels: Sendable {
         return Self(names: names)
     }
 
+    func displayText(_ text: String) -> String {
+        guard let pattern else { return text }
+        return pattern.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "agent")
+    }
+
     func display(_ data: Data) throws -> String {
         let raw = String(decoding: data, as: UTF8.self)
         guard let pattern,
@@ -183,8 +189,7 @@ struct BotLabels: Sendable {
             guard let string = value as? String,
                   ["title", "threadContext", "project", "info", "request", "goal", "report", "agent", "agents", "unavailable", "body", "context", "appliedTo", "projects", "question", "answer", "recommended", "options"].contains(field)
             else { return value }
-            return pattern.stringByReplacingMatches(
-                in: string, range: NSRange(string.startIndex..., in: string), withTemplate: "agent")
+            return displayText(string)
         }
         let object = try JSONSerialization.jsonObject(with: data)
         let result = try JSONSerialization.data(withJSONObject: mask(object, field: ""))

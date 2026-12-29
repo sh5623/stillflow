@@ -1,5 +1,13 @@
 # Releases
 
+## [0.9.0](https://github.com/sh5623/stillflow/releases/tag/v0.9.0)
+
+- Review the exact Orca conversation and question before sending, including when several questions share a chat or the asking chat differs from the task.
+- Follow the bot’s result in the original Slack thread. When the DM has yet to be linked, a later thread report requires a separate choice in the preview.
+- Browse recent scheduled Slack DM reports under **Your turn**. Reports stay out of counts and alerts. Changed chats and already registered questions are excluded.
+- Hide accepted replies from the pending count while the bot works. If the question remains open after the turn or the check times out, inspect it without sending twice.
+- Show structured Codex questions in the desktop app and CLI. Keep secret prompts and permissions in the original window.
+
 ## [0.8.0](https://github.com/sh5623/stillflow/releases/tag/v0.8.0)
 
 - Try a sample decision and see how choosing Just once or saving a guideline changes the next session. The example makes no AI calls and saves no data.

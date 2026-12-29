@@ -1,3 +1,4 @@
+import { AutomationResults } from "./AutomationResults";
 import { InterviewRound, groupInterviews } from "./InterviewRound";
 import { NotificationSettings } from "./NotificationSettings";
 import { DecisionContext } from "./DecisionContext";
@@ -40,6 +41,7 @@ import { SourceBar } from "./SourceBar";
 import {
   AgentMark,
   OrcaContext,
+  SlackTracking,
   orcaKey,
   selectedAgent,
   useOrcaPresence,
@@ -68,6 +70,7 @@ import AgentDesk from "./AgentDesk";
 import { Onboarding } from "./Welcome";
 import { useStudio, pendingOf, type StartAgent } from "./continuity";
 import { Thread } from "./Thread";
+import { applyAcceptance, delivered, releaseRows, replyQueue, useReplyMotion } from "./replyMotion";
 import { groupReplies, indexKnowledge } from "./knowledge";
 import {
   Connections,
@@ -127,6 +130,7 @@ const englishSources: Record<string, string> = {
 };
 export default function Stillflow() {
   const [library, setBook] = useState<Book>();
+  const [firstBot, setFirstBot] = useState(false);
   const [initialDesk, begin] = useState<StartAgent | null>(null);
   const [sources, setSources] = useState<SourceSettings>();
   const [error, report] = useState(false);
@@ -200,6 +204,7 @@ export default function Stillflow() {
         }}
         apply={async (v, agent) => {
           begin(agent);
+          setFirstBot(!!v.useExisting);
           await configure(v);
         }}
       />
@@ -212,11 +217,13 @@ export default function Stillflow() {
       configure={configure}
       l={l}
       en={en}
+      firstBot={firstBot}
       initialDesk={initialDesk}
     />
   );
 }
 function Board({
+  firstBot,
   initialDesk,
   book,
   setBook,
@@ -225,6 +232,7 @@ function Board({
   l,
   en,
 }: {
+  firstBot: boolean;
   initialDesk: StartAgent | null;
   book: Book;
   setBook: (b: Book) => void;
@@ -239,6 +247,14 @@ function Board({
   const [desk, openDesk] = useState<StartAgent | null>(initialDesk);
   const presence = useOrcaPresence(sources, hub.state.profiles, !!desk);
   const manager = selectedAgent(hub.state.profiles, presence.identity);
+  const [reviewLink, offerReview] = useState(firstBot);
+  const offerTracking =
+    manager &&
+    sources?.orca &&
+    presence.identity.slack &&
+    !hub.error &&
+    !hub.state.managerHold &&
+    (!presence.identity.slackTracking || presence.identity.questionPolicyUpdate);
   const { contact, issue: managerIssue } = managerHeader(hub.state, presence.identity);
   const agentLabel = contact
     ? contact.name + l(" · 기준과 전달", " · Rules & delivery")
@@ -277,7 +293,6 @@ function Board({
   const [now, tick] = useState(Date.now),
     lock = useRef(false),
     before = useRef<HTMLButtonElement | null>(null);
-  const [release, untie] = useState("");
   const [remove, confirm] = useState(false);
   const [answer, reply] = useState("");
   const [msg, message] = useState("");
@@ -331,9 +346,12 @@ function Board({
   const [assigned, remember] = useState<Tones>(() => assignTones(new Map(), all));
   const tones = useMemo(() => assignTones(assigned, all), [assigned, all]);
   if (tones !== assigned) remember(tones);
-  const visible = all.filter(
-    (t) => (book.personal || t.space !== "personal") && (space === "all" || t.space === space),
-  );
+  const { releases, accept } = useReplyMotion(all, motion.paused);
+  const visible = all
+    .filter(
+      (t) => (book.personal || t.space !== "personal") && (space === "all" || t.space === space),
+    )
+    .map((t) => applyAcceptance(t, releases.get(t.id)));
   const filtered = filter ? visible.filter((t) => t.live?.sources.includes(filter)) : visible;
   const active = groupReplies(
     filtered
@@ -347,10 +365,11 @@ function Board({
     index,
   );
   const focus = visible.find((t) => t.id === selected && (pane !== "mine" || t.stage === "reply"));
-  const mine = groupReplies(
+  const questions = groupReplies(
     visible.filter((t) => t.stage === "reply" && t.source !== "memory").sort(priority),
     index,
   );
+  const mine = replyQueue(questions);
   const done = filtered.filter((t) => t.source !== "memory" && t.stage === "done").sort(newest);
   const reviewCount = space === "personal" ? 0 : learningCount + candidates.length;
   const replies = useRef<Drafts>(new Map());
@@ -380,7 +399,7 @@ function Board({
     (t) => !enabled || t.stage !== "waiting" || t.task || t.live?.stale,
   );
   const waiting = active.length - primary.length;
-  const rolling =
+  const liveRows =
     includeWaiting || !primary.length
       ? active.length
         ? active
@@ -388,6 +407,9 @@ function Board({
           ? filtered.slice(0, 4)
           : done.slice(0, 4)
       : primary;
+  const scope = JSON.stringify([space, filter, book.personal, sources?.profile, includeWaiting]);
+  const { rows: rolling, animating } = releaseRows(liveRows, releases, scope);
+  const accepted = (item: Item) => accept(item, rolling, scope);
   const vary = singleFlow(rolling);
   const pulse = live.data;
   const handled = [
@@ -402,7 +424,11 @@ function Board({
   const sync = live.dataUpdatedAt || query.data?.checked;
   const stats = filtered.filter((t) => t.live && t.stage === "running").length;
   const history =
-    pane !== "mine" && focus && rolling.some((t) => t.id === selected) ? rolling : list;
+    pane === "mine" && focus
+      ? replyQueue(questions, focus.id)
+      : focus && rolling.some((t) => t.id === selected)
+        ? rolling
+        : list;
   const pos = history.findIndex((t) => t.id === selected);
   const status: Record<Stage, string> = {
     running: l("진행 중", "In progress"),
@@ -413,12 +439,14 @@ function Board({
   };
   // Owner actions remain visible, but only an actual question is labelled a reply.
   const attentionLabel = (t: Item) => {
-    if (t.live?.approval) return l("승인 필요", "Approval needed");
+    if (t.live?.approval) return l("원래 창에서 확인", "Check original window");
     if (t.live?.slackAnswered) return l("Slack에서 답변 완료", "Answered in Slack");
-    if (t.live?.delivery)
-      return t.live.delivery === "uncertain"
-        ? l("접수 확인 필요", "Check delivery")
-        : l("답변 접수됨", "Reply accepted");
+    if (t.live?.delivery === "processingFailed") return l("봇 처리 실패", "Processing failed");
+    if (t.live?.delivery === "processingUnknown") return l("봇 처리 확인 필요", "Check bot status");
+    if (t.live?.delivery === "responded") return l("봇 응답 후 질문 열림", "Question still open");
+    if (t.live?.threadResult === "posted") return l("스레드에 결과 게시됨", "Result in Slack");
+    if (t.live?.delivery === "uncertain") return l("접수 확인 필요", "Check delivery");
+    if (delivered(t)) return l("답변 전달됨 · 처리 대기", "Reply sent · Pending");
     if (
       t.id.startsWith("job:") &&
       (!answerable(t, index.byId.get(t.id)) ||
@@ -551,11 +579,6 @@ function Board({
     };
   }, []);
   useEffect(() => {
-    if (!release) return;
-    const id = setTimeout(() => untie(""), 850);
-    return () => clearTimeout(id);
-  }, [release]);
-  useEffect(() => {
     if (!msg) return;
     const id = setTimeout(() => message(""), 3200);
     return () => clearTimeout(id);
@@ -658,7 +681,7 @@ function Board({
     void persist(
       { ...book, tasks: [updated, ...book.tasks.filter((t) => t.id !== task.id)] },
       () => {
-        if (answerGiven && !motion.paused) untie(task.id);
+        if (answerGiven && focus) accepted(focus);
         if (space !== "all" && task.space !== space) pickSpace(task.space);
         filterBy("");
         show("activity");
@@ -778,7 +801,7 @@ function Board({
         )}
         <div className="sf-people">
           {assignees(t)}
-          <span className={"sf-state " + t.stage}>
+          <span className={"sf-state " + (delivered(t) ? "running" : t.stage)}>
             {t.stage === "reply" ? attentionLabel(t) : status[t.stage]}
           </span>
         </div>
@@ -831,6 +854,8 @@ function Board({
             ])}
             drafts={replies.current}
             notify={message}
+            onAccepted={accepted}
+            onProgress={() => void live.refetch()}
             item={t}
             entry={entry}
             l={l}
@@ -840,6 +865,7 @@ function Board({
           !t.live?.stale &&
           t.live?.questionKey &&
           !t.live?.slackAnswered &&
+          !delivered(t) &&
           t.id.startsWith("job:") && (
             <button
               type="button"
@@ -1425,13 +1451,15 @@ function Board({
                           key={t.id}
                           data-task={t.id}
                           data-tone={vary ? tones.get(t.id) : undefined}
-                          className={`sf-entry ${t.stage} ${release === t.id ? "untie" : ""}`}
+                          className={`sf-entry ${delivered(t) ? "running" : t.stage} ${animating.has(t.id) ? "untie" : ""}`}
                           aria-pressed={selected === t.id}
                           data-linked={t.id === highlight}
                           onClick={() => open(t.id)}
                         >
                           <Thread
-                            stage={release === t.id ? "reply" : t.stage}
+                            stage={
+                              animating.has(t.id) ? "reply" : delivered(t) ? "running" : t.stage
+                            }
                             minutes={t.start === null ? null : (now - t.start) / 60000}
                           />
                           <span className="sf-text">
@@ -1442,7 +1470,9 @@ function Board({
                             <span className="sf-meta">
                               {t.agents.length || managerFor(t) ? assignees(t, true) : origin(t)}
                               <i>·</i>
-                              <span className={"sf-state " + t.stage}>{label(t)}</span>
+                              <span className={"sf-state " + (delivered(t) ? "running" : t.stage)}>
+                                {label(t)}
+                              </span>
                             </span>
                           </span>
                           <span className="sf-age">{relative(t.updated, now, en)}</span>
@@ -1547,6 +1577,17 @@ function Board({
                   </div>
                 )}
                 {pane === "activity" && step && !loading && <ProjectStep step={step} />}
+                {space !== "personal" &&
+                  manager &&
+                  offerTracking &&
+                  ((pane === "activity" && reviewLink) || pane === "mine") && (
+                    <SlackTracking
+                      p={manager}
+                      l={l}
+                      setupOnly
+                      {...(pane === "activity" ? { dismiss: () => offerReview(false) } : {})}
+                    />
+                  )}
                 {!list.length && !(pane === "activity" && step) && (
                   <p className="sf-note">
                     {pane === "mine"
@@ -1594,6 +1635,18 @@ function Board({
                     ))}
                   </div>
                 )}
+                {pane === "mine" &&
+                  space !== "personal" &&
+                  sources?.orca &&
+                  presence.identity.status === "connected" &&
+                  presence.identity.slack && (
+                    <AutomationResults
+                      l={l}
+                      en={en}
+                      key={sources.profile}
+                      drafts={replies.current}
+                    />
+                  )}
                 {pane === "mine" && space !== "personal" && handled.length > 0 && (
                   <details className="sf-review-later">
                     <summary>
@@ -1614,7 +1667,7 @@ function Board({
                             {q.title}
                             <small>
                               {q.automatic
-                                ? l("Slack · 봇이 답변 확인", "Slack · Confirmed by bot")
+                                ? l("Slack · 답변 확인", "Slack · Reply confirmed")
                                 : l("직접 표시", "Marked by you")}
                             </small>
                           </div>

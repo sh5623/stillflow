@@ -45,9 +45,11 @@ pub(super) struct Question {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pending {
+    #[serde(default)]
+    synchronous: bool,
     call: String,
     index: usize,
-    question: Question,
+    question: Option<Question>,
 }
 fn regular(path: &Path) -> io::Result<File> {
     let f = OpenOptions::new()
@@ -116,11 +118,13 @@ fn collect_files(
 // the later structured reply by both call and question index. Never retain
 // answer text, input messages, tool output or unrelated call arguments.
 const ASK: &str = "request_user_input_async";
+const SYNC_ASK: &str = "request_user_input";
 const REPLY: &str = "<send_user_message_question_reply>";
-fn async_input(c: &mut Cursor, p: &Value) {
+fn structured_input(c: &mut Cursor, p: &Value) {
     let call = p["call_id"].as_str().unwrap_or_default();
     match p["type"].as_str() {
-        Some("function_call") if p["name"] == ASK && valid_id(call) => {
+        Some("function_call") if (p["name"] == ASK || p["name"] == SYNC_ASK) && valid_id(call) => {
+            let synchronous = p["name"] == SYNC_ASK;
             let Ok(args) = serde_json::from_str::<Value>(p["arguments"].as_str().unwrap_or(""))
             else {
                 return;
@@ -128,31 +132,54 @@ fn async_input(c: &mut Cursor, p: &Value) {
             let Some(questions) = args["questions"].as_array() else {
                 return;
             };
+            // Do not display or cache a secret prompt. A synchronous call is
+            // answered by its tool result, unlike an async acknowledgement.
+            if questions
+                .iter()
+                .any(|q| q["isSecret"] == true || q["is_secret"] == true)
+            {
+                if c.pending.len() < 32 && !c.pending.iter().any(|x| x.call == call) {
+                    c.pending.push(Pending {
+                        synchronous,
+                        call: call.into(),
+                        index: 0,
+                        question: None,
+                    });
+                }
+                if c.state.is_empty() {
+                    c.state = "running".into();
+                }
+                return;
+            }
             for (index, q) in questions.iter().enumerate().take(16) {
                 if c.pending.len() >= 32
                     || c.pending.iter().any(|x| x.call == call && x.index == index)
                 {
                     continue;
                 }
-                let Some(title) = q["title"].as_str().filter(|x| !x.trim().is_empty()) else {
+                let Some(title) = q[if synchronous { "question" } else { "title" }]
+                    .as_str()
+                    .filter(|x| !x.trim().is_empty())
+                else {
                     continue;
                 };
                 let options = q["options"]
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(Value::as_str)
+                    .filter_map(|v| v.as_str().or_else(|| v["label"].as_str()))
                     .take(12)
                     .map(|x| x.chars().take(300).collect())
                     .collect();
                 c.pending.push(Pending {
+                    synchronous,
                     call: call.into(),
                     index,
-                    question: Question {
+                    question: Some(Question {
                         title: title.chars().take(1200).collect(),
                         options,
                         recommended: vec![],
-                    },
+                    }),
                 });
             }
             if c.state.is_empty() {
@@ -160,7 +187,13 @@ fn async_input(c: &mut Cursor, p: &Value) {
             }
         }
         Some("function_call_output") if c.pending.iter().any(|x| x.call == call) => {
-            if let Ok(result) = serde_json::from_str::<Value>(p["output"].as_str().unwrap_or(""))
+            if c.pending.iter().any(|x| x.call == call && x.synchronous) {
+                c.pending.retain(|x| x.call != call);
+                if c.state == "reply" && !c.approval {
+                    c.state = "running".into();
+                }
+            } else if let Ok(result) =
+                serde_json::from_str::<Value>(p["output"].as_str().unwrap_or(""))
                 && (result["accepted"] == false
                     || result.get("error").is_some_and(|e| !e.is_null()))
             {
@@ -189,7 +222,8 @@ fn async_input(c: &mut Cursor, p: &Value) {
                             serde_json::from_str::<(String, String, usize)>(raw)
                         && name == ASK
                     {
-                        c.pending.retain(|x| x.call != id || x.index != index);
+                        c.pending
+                            .retain(|x| x.synchronous || x.call != id || x.index != index);
                     }
                 }
             }
@@ -206,13 +240,13 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
     };
     let prefix = &line[..line.len().min(184)];
     if !prefix.windows(11).any(|s| s == br#""event_msg""#) {
-        if (raw.contains(ASK)
+        if (raw.contains(SYNC_ASK)
             || (!c.pending.is_empty()
                 && (raw.contains(REPLY) || raw.contains(r#""function_call_output""#))))
             && let Ok(v) = serde_json::from_slice::<Value>(line)
             && v["type"] == "response_item"
         {
-            async_input(c, &v["payload"]);
+            structured_input(c, &v["payload"]);
         }
         return;
     }
@@ -362,10 +396,15 @@ pub(super) fn scan(
             };
             out.push(Session {
                 client: c.client.clone(),
-                approval: c.approval && c.state == "reply",
+                approval: (c.approval && c.state == "reply")
+                    || c.pending.iter().any(|p| p.question.is_none()),
                 id: c.id.clone(),
                 provider: "codex".into(),
-                questions: c.pending.iter().map(|p| p.question.clone()).collect(),
+                questions: c
+                    .pending
+                    .iter()
+                    .filter_map(|p| p.question.clone())
+                    .collect(),
                 project: c.project.clone(),
                 title: names
                     .get(&c.id)
@@ -434,7 +473,10 @@ mod tests {
             1,
         );
         assert_eq!(cursor.pending.len(), 2);
-        assert_eq!(cursor.pending[0].question.options, ["Yes", "No"]);
+        assert_eq!(
+            cursor.pending[0].question.as_ref().unwrap().options,
+            ["Yes", "No"]
+        );
         response(&mut cursor, answer("other", 1));
         let mut not_user = answer("call_a", 1);
         not_user["role"] = json!("assistant");
@@ -465,6 +507,50 @@ mod tests {
         );
         assert!(cursor.pending.is_empty());
     }
+    #[test]
+    fn synchronous_app_and_cli_choices_end_only_with_the_matching_result() {
+        let root = std::env::temp_dir().join(format!("sf-sync-{}", std::process::id()));
+        let dir = root.join("sessions/2026/12/27");
+        fs::create_dir_all(&dir).unwrap();
+        let ask = json!({"type":"response_item","payload":{"type":"function_call","name":SYNC_ASK,"call_id":"call_a",
+            "arguments":json!({"questions":[{"question":"Choisir une option","options":[{"label":"Oui"},{"label":"Non"}]}]}).to_string()}});
+        let output = |id: &str| json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":"private answer"}});
+        let now = chrono::Utc::now().timestamp_millis();
+        for source in ["cli", "desktop"] {
+            let file = dir.join("rollout-x-safe.jsonl");
+            let head = json!({"type":"session_meta","payload":{"id":"safe","source":source,"originator":"Codex Desktop","cwd":"/tmp/project"}});
+            let prose = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Are you sure? request_user_input"}]}});
+            let events = format!("{head}\n{prose}\n{ask}\n{}\n", output("other"));
+            fs::write(&file, &events).unwrap();
+            let (rows, c) = scan(&root, vec![], now).unwrap();
+            assert_eq!(rows[0].state, "reply");
+            assert_eq!(rows[0].questions[0].options, ["Oui", "Non"]);
+            assert_eq!(rows[0].questions.len(), 1);
+            fs::write(&file, format!("{events}{}\n", output("call_a"))).unwrap();
+            let (rows, c) = scan(&root, c, now + 1000).unwrap();
+            assert_eq!(rows[0].state, "running");
+            assert!(rows[0].questions.is_empty());
+            let mut secret = ask.clone();
+            secret["payload"]["arguments"] = json!(
+                json!({"questions":[{"question":"private prompt","isSecret":true}]}).to_string()
+            );
+            fs::write(&file, format!("{head}\n{secret}\n")).unwrap();
+            let (restricted, hidden) = scan(&root, vec![], now + 1000).unwrap();
+            assert!(restricted[0].approval && restricted[0].questions.is_empty());
+            assert!(
+                !serde_json::to_string(&hidden)
+                    .unwrap()
+                    .contains("private prompt")
+            );
+            assert!(
+                !serde_json::to_string(&c)
+                    .unwrap()
+                    .contains("private answer")
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn lifecycle_and_incomplete_append() {
         let root = std::env::temp_dir().join(format!("sf-codex-{}", std::process::id()));

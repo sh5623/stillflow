@@ -137,14 +137,15 @@ fn to_session(meta: Meta, process_start: &str, now: i64) -> Option<Session> {
         _ => "waiting",
     };
     Some(Session {
-        // Without an explicit input prompt we cannot distinguish a menu or
-        // permission dialog. Only offer navigation in that case.
+        // Older clients identify input with an exact marker on a waiting
+        // session. Never infer a question from arbitrary dialog text.
         approval: state == "reply"
+            && meta.status.as_deref() != Some("needs_input")
             && !meta
                 .waiting_for
                 .as_ref()
-                .and_then(|x| x.as_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("input needed")),
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| s.eq_ignore_ascii_case("Input needed")),
         client: match meta.entrypoint.as_deref() {
             Some("cli") => Some("terminal".into()),
             Some("claude-desktop" | "claude-code-desktop" | "desktop") => Some("claude-app".into()),
@@ -279,6 +280,30 @@ mod tests {
             (out[0].title.as_str(), out[0].project.as_str()),
             ("수집기 구현", "stillflow")
         );
+    }
+
+    #[test]
+    fn app_and_cli_recognize_explicit_input_without_guessing_from_prose() {
+        for (origin, client) in [("claude-desktop", "claude-app"), ("cli", "terminal")] {
+            for (status, marker, state, approval) in [
+                ("busy", "", "running", false),
+                ("needs_input", "続行しますか？", "reply", false),
+                ("waiting", "Input needed", "reply", false),
+                ("blocked", "Input needed", "reply", false),
+                ("blocked", "Permission required", "reply", true),
+                ("waiting", "続行しますか？", "reply", true),
+                ("waiting", "Input needed for permission", "reply", true),
+            ] {
+                let mut raw = meta(123, "s-123", status);
+                raw["entrypoint"] = json!(origin);
+                raw["waitingFor"] = json!(marker);
+                let row = to_session(serde_json::from_value(raw).unwrap(), "", NOW).unwrap();
+                assert_eq!(row.client.as_deref(), Some(client));
+                assert_eq!(row.state, state);
+                assert_eq!(row.approval, approval);
+                assert!(row.questions.is_empty());
+            }
+        }
     }
 
     #[test]

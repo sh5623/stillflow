@@ -7,7 +7,8 @@ export type LiveRow = {
   slackOnly?: boolean;
   slackAnswered?: boolean;
   sharedThread?: boolean;
-  delivery?: "accepted" | "responded" | "uncertain";
+  delivery?: "accepted" | "responded" | "uncertain" | "processingFailed" | "processingUnknown";
+  threadResult?: "awaitingDM" | "requested" | "posting" | "posted" | "queued" | "uncertain";
   approval?: boolean;
   client?: "terminal" | "codex-app" | "claude-app";
   title: string;

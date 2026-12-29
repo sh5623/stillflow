@@ -4,6 +4,15 @@ import Darwin
 // Resolve the original thread from the selected bot. Preview and delivery
 // each verify the pending item. The bot's home chat is never a fallback.
 enum QuestionRoute {
+  // The wait handle is in memory only. An interrupted check must not keep
+  // suppressing an open question after a restart or a lost bridge response.
+  static func observed(_ status: String?, key: String, defaults: UserDefaults) -> String? {
+    guard status == "accepted" else { return status }
+    guard let start = defaults.object(forKey: key + ".checking") as? Date,
+      (0..<45).contains(Date().timeIntervalSince(start))
+    else { return "processingUnknown" }
+    return status
+  }
   static func questionChat(item: [String: Any], number: Int, expected: String, bot: String) throws
     -> String
   {
@@ -48,48 +57,44 @@ enum QuestionRoute {
   }
 
   struct VerifiedJob: Equatable {
-    let id: String
-    let bot: String
-    let event: String
-    let version: Int
+    let binding: SlackRouting.Binding
     let title: String
     let question: String
+    let conversation: String
     var slackRoute: String?
+    var original: SlackMessage?
+    var resultEnabled = false
+    var allowLateDM = false
+    var previousLink = false
+    var id: String { binding.chat }
+    var bot: String { binding.bot }
+    var event: String { binding.event }
+    var version: Int { binding.version }
     func key(_ number: Int) -> String {
       Receipt(bot: bot, number: number, event: event).digest
     }
   }
 
-  // agent send addresses a chat, not an item. Two independent pending items
-  // in one chat cannot be distinguished by a short answer like "yes".
-  static func uniquePending(_ result: [String: Any], number: Int, bot: String, chat: String)
-    throws
-  {
-    guard result["botId"] as? String == bot,
-      result["nextCursor"] as? String == nil, result["cursor"] as? String == nil,
-      result["truncated"] as? Bool != true, let rows = result["items"] as? [[String: Any]]
+  // The item chat is an input to verification, never a substitute for the
+  // asking chat. Only the selected bot's current item can name the recipient.
+  static func resolve(
+    item: [String: Any], chats: [[String: Any]], number: Int, bot: String,
+    expected: String, stamp: String?, now: Int
+  ) throws -> VerifiedJob {
+    let binding = try SlackRouting.Binding.current(
+      item, number: number, bot: bot, expected: expected, now: now)
+    let matches = chats.filter { $0["id"] as? String == binding.asker }
+    guard matches.count == 1, let chat = matches.first, chat["closed"] as? Bool == false
+    else { throw ContinuityError.unavailable }
+    guard binding.chat == binding.asker || stamp != nil,
+      stamp == nil || stamp == binding.stamp("job:" + String(number)),
+      let question = item["question"] as? [String: Any]
     else { throw ContinuityError.stale }
-    // A different item's question may have been asked from this chat.
-    // Filtering the CLI query by item owner chat alone would miss it.
-    var matched = false
-    for row in rows {
-      guard row["status"] as? String == "needs_you", let n = row["number"] as? Int,
-        let owner = (row["chat"] as? [String: Any])?["id"] as? String
-      else { throw ContinuityError.stale }
-      let q = row["question"] as? [String: Any]
-      let asked = q?["asked"] as? [String: Any]
-      let actor = asked?["actor"] as? [String: Any]
-      let asker = actor?["chatId"] as? String
-      if n == number {
-        guard !matched, owner == chat, asker == nil || asker == chat else {
-          throw ContinuityError.stale
-        }
-        matched = true
-      } else if owner == chat || asker == chat {
-        throw ContinuityError.stale
-      }
-    }
-    guard matched else { throw ContinuityError.stale }
+    let name = (chat["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return VerifiedJob(
+      binding: binding, title: item["title"] as? String ?? "",
+      question: question["text"] as? String ?? "",
+      conversation: name.isEmpty ? binding.asker : name)
   }
 
   enum NavigationError: String, Error { case unconfirmed, background, multiple }
@@ -210,7 +215,7 @@ enum QuestionRoute {
   }
 
   @MainActor static func verifyJob(
-    _ defaults: UserDefaults, number: Int, expected: String, forReply: Bool = false
+    _ defaults: UserDefaults, number: Int, expected: String, stamp: String?
   )
     async throws -> VerifiedJob
   {
@@ -223,35 +228,27 @@ enum QuestionRoute {
     let link = try await OrcaLink.selected(defaults)
     guard !link.paused else { throw ContinuityError.unavailable }
     let list = try await OrcaLink.command(["bot", "chats", "--bot", link.id])
-    guard let chats = list["chats"] as? [[String: Any]],
-      chats.filter({ $0["id"] as? String == expected && $0["closed"] as? Bool == false }).count == 1
-    else { throw forReply ? ContinuityError.unavailable : ContinuityError.stale }
-    if forReply {
-      let pending = try await OrcaLink.command([
-        "bot", "item", "list", "--bot", link.id, "--status", "needs-you", "--limit", "100",
-      ])
-      do { try uniquePending(pending, number: number, bot: link.id, chat: expected) } catch {
-        throw ContinuityError.unavailable
-      }
-    }
+    guard let chats = list["chats"] as? [[String: Any]] else { throw ContinuityError.stale }
     // Read the versioned question last, immediately before the local receipt check.
     let result = try await OrcaLink.command(["bot", "item", "show", String(number)])
     guard let item = result["item"] as? [String: Any],
       Preferences.load(defaults)?.sources.orca == true, try OrcaLink.base(defaults) == base,
       try OrcaLink.metadata(base)["id"] as? String == link.id
     else { throw ContinuityError.stale }
-    let id = try questionChat(item: item, number: number, expected: expected, bot: link.id)
-    let question = item["question"] as? [String: Any]
-    return VerifiedJob(
-      id: id, bot: link.id, event: question?["eventId"] as? String ?? "",
-      version: item["version"] as? Int ?? -1, title: item["title"] as? String ?? "",
-      question: question?["text"] as? String ?? "")
+    var job = try resolve(
+      item: item, chats: chats, number: number, bot: link.id, expected: expected,
+      stamp: stamp, now: SlackLedger.now)
+    if link.slack == true, let bridge = try? SlackBridge(home: base, id: link.id) {
+      job.resultEnabled = bridge.supportsResults
+      job.allowLateDM = bridge.supportsLateDM
+    }
+    return job
   }
 
   @MainActor static func verifyReply(
     _ defaults: UserDefaults, number: Int, expected: String, stamp: String?, route: String?
   ) async throws -> VerifiedJob {
-    var job = try await verifyJob(defaults, number: number, expected: expected, forReply: true)
+    var job = try await verifyJob(defaults, number: number, expected: expected, stamp: stamp)
     let directory = SlackLedger.directory(job.bot)
     let enabled = FileManager.default.fileExists(
       atPath: directory.appendingPathComponent("enabled").path)
@@ -259,14 +256,22 @@ enum QuestionRoute {
     let now = SlackLedger.now
     let identity = Receipt(bot: job.bot, number: number, event: job.event)
     let previousLink = defaults.string(forKey: identity.linkedKey)
-    guard previousLink != "answered", previousLink == nil || route != nil else {
+    guard previousLink != "answered" else {
       throw ContinuityError.stale
     }
     try checkReply(
       job, number: number, stamp: stamp, route: route, ledger: ledger,
       flags: AnswerFlags.read(defaults, now: now), now: now)
     if route != nil { identity.recordLink(defaults, answered: false) }
+    job.previousLink = previousLink == "linked" && route == nil
     job.slackRoute = route
+    if route != nil {
+      guard
+        let message = ledger.find(
+          try SlackLedger.key("job:" + String(number), job.event), now: now)?.message
+      else { throw ContinuityError.stale }
+      job.original = message
+    }
     return job
   }
 
@@ -276,25 +281,144 @@ enum QuestionRoute {
   ) throws {
     let id = "job:" + String(number)
     let key = try SlackLedger.key(id, job.event)
-    let actual = SlackRouting.jobStamp(job.bot, job.id, id, job.event)
+    let actual = job.binding.stamp(id)
     let receipt = ledger.find(key, now: now)
     // An undo reopens the card for inspection. It does not undo a Slack delivery.
     guard stamp == nil || stamp == actual,
       route == nil || stamp != nil,
-      (flags[actual] ?? 0) <= 0, receipt?.answered != true,
+      (flags[actual] ?? 0) <= 0, receipt?.answered != true, !ledger.posted(key),
+      ledger.resultState(key) == nil,
       receipt.map({ SlackRouting.token($0.message, stamp: actual) }) == route,
       receipt != nil || !ledger.records.contains(where: { $0.key == key })
     else { throw ContinuityError.stale }
   }
+  enum Destination: Equatable {
+    case item(Int, VerifiedJob)
+    case automation(AutomationResult)
+
+    var id: String {
+      switch self {
+      case .item(let n, _): return "job:" + String(n)
+      case .automation(let run): return run.id
+      }
+    }
+    var chat: String {
+      switch self {
+      case .item(_, let job): return job.binding.asker
+      case .automation(let run): return run.chat
+      }
+    }
+    var key: String {
+      switch self {
+      case .item(let n, let job): return "answer." + job.key(n)
+      case .automation(let run): return run.key
+      }
+    }
+    var bot: String {
+      switch self {
+      case .item(_, let job): return job.bot
+      case .automation(let run): return run.bot
+      }
+    }
+    var original: SlackMessage? {
+      switch self {
+      case .item(_, let job): return job.original
+      case .automation(let run): return run.message
+      }
+    }
+    var threadResult: SlackResult? {
+      switch self {
+      case .item(_, let job):
+        guard job.resultEnabled, original != nil || (job.allowLateDM && !job.previousLink),
+          let key = try? SlackLedger.key(id, job.event)
+        else { return nil }
+        return SlackResult(
+          key: key, message: original, chat: chat, request: [id, job.event, String(job.version)])
+      case .automation(let run):
+        guard run.resultEnabled, let message = original,
+          let key = try? SlackLedger.key(run.thread, String(run.at))
+        else {
+          return nil
+        }
+        return SlackResult(key: key, message: message, chat: chat, request: ["run:" + run.run])
+      }
+    }
+    @MainActor func recheck(_ defaults: UserDefaults) async throws -> Destination {
+      switch self {
+      case .item(let n, let job):
+        return .item(
+          n,
+          try await verifyReply(
+            defaults, number: n, expected: job.id, stamp: job.binding.stamp(id),
+            route: job.slackRoute))
+      case .automation(let run):
+        return .automation(try await AutomationResult.verify(defaults, id: id, stamp: run.stamp))
+      }
+    }
+  }
+
   struct Preview {
-    let number: Int
-    let job: VerifiedJob
+    let target: Destination
     let text: String
     let token = UUID().uuidString
     let expires = ContinuousClock.now.advanced(by: .seconds(300))
-    var key: String { "answer." + job.key(number) }
+    private var lateDM = false
+    var report: SlackResult? {
+      guard let request = target.threadResult, request.message != nil || lateDM else { return nil }
+      return request
+    }
+    func confirmingLateDM(_ enabled: Bool) -> Self {
+      var copy = self
+      copy.lateDM = enabled
+      return copy
+    }
+    // Orca delivers to a conversation. Always identify the specific decision,
+    // even if a second item arrives between review and delivery.
+    var subject: String {
+      let prefix = report == nil ? "" : "Stillflow · "
+      switch target {
+      case .item(let n, let job): return prefix + "Orca #\(n) · \(job.event) · v\(job.version)"
+      case .automation(let run): return prefix + run.subject
+      }
+    }
+    var message: String { subject + "\n" + text }
+    var key: String { target.key }
     func previous(_ defaults: UserDefaults) -> String? {
-      Receipt(bot: job.bot, number: number, event: job.event).previous(defaults, chat: job.id)
+      switch target {
+      case .item(let n, let job):
+        return Receipt(bot: job.bot, number: n, event: job.event).previous(defaults, chat: job.id)
+      case .automation: return defaults.string(forKey: key)
+      }
+    }
+    var review: [String: Any] {
+      var fields: [String: Any] = [
+        "ok": true, "token": token, "text": text, "subject": subject,
+      ]
+      switch target {
+      case .item(_, let job):
+        fields["title"] = job.title
+        fields["conversation"] = job.conversation
+        fields["previousLink"] = job.previousLink
+      case .automation(let run):
+        fields["title"] = run.title
+        fields["conversation"] = run.conversation
+      }
+      if let report = target.threadResult {
+        fields["report"] =
+          report.message.map { $0.channel.hasPrefix("D") ? "dm" : "shared" } ?? "awaitingDM"
+        if report.message == nil {
+          fields["lateSubject"] = confirmingLateDM(true).subject
+        }
+      }
+      return fields
+    }
+    init(target: Destination, text: String) throws {
+      let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !body.isEmpty, !body.contains("\0"), body.utf8.count <= 16000 else {
+        throw ContinuityError.invalid
+      }
+      self.target = target
+      self.text = body
     }
   }
 
@@ -302,20 +426,23 @@ enum QuestionRoute {
     number: Int, expected: String, event: String, text: String,
     verify: () async throws -> VerifiedJob
   ) async throws -> Preview {
-    let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard number > 0, UUID(uuidString: expected) != nil, !event.isEmpty,
-      !body.isEmpty, !body.contains("\0"), body.utf8.count <= 16000
+    guard number > 0, UUID(uuidString: expected) != nil, !event.isEmpty
     else { throw ContinuityError.invalid }
     let job = try await verify()
     guard job.id == expected, !job.event.isEmpty, job.version >= 0,
       job.event + "." + String(job.version) == event
     else { throw ContinuityError.stale }
-    return Preview(number: number, job: job, text: body)
+    return try Preview(target: .item(number, job), text: text)
   }
 
   @MainActor static func deliver(
     _ preview: Preview, token: String, defaults: UserDefaults,
-    verify: () async throws -> VerifiedJob,
+    verify: () async throws -> Destination,
+    reserve: (String, SlackResult) throws -> Void = { bot, target in
+      try SlackLedger.transaction(SlackLedger.directory(bot)) { ledger in
+        try ledger.requestResult(target, now: SlackLedger.now)
+      }
+    },
     send: ([String]) async throws -> [String: Any]
   ) async throws -> (status: String, request: String?) {
     guard ContinuousClock.now < preview.expires else { throw ContinuityError.expired }
@@ -323,28 +450,42 @@ enum QuestionRoute {
       throw ContinuityError.stale
     }
     if let saved = preview.previous(defaults) { return (saved, nil) }
-    guard try await verify() == preview.job else {
+    guard try await verify() == preview.target else {
       throw ContinuityError.stale
     }
     if let saved = preview.previous(defaults) { return (saved, nil) }
     guard ContinuousClock.now < preview.expires else { throw ContinuityError.expired }
-    // Bind the receipt locally. Nothing is appended to what the user reviewed.
+    // This binds the bot's one result to the original question. Only the
+    // verified asking chat can redeem it. Stillflow sends no Slack message.
+    if let report = preview.report {
+      try reserve(preview.target.bot, report)
+    }
+    // The read-only subject and editable body were both shown during review.
+    if case .automation(let run) = preview.target {
+      run.remember(defaults)
+    }
     defaults.set("uncertain", forKey: preview.key)
     guard defaults.synchronize() else { return ("uncertain", nil) }
     guard
       let receipt = try? await send([
-        "agent", "send", "orca_session_id:" + preview.job.id, "--text", preview.text,
+        "agent", "send", "orca_session_id:" + preview.target.chat, "--text", preview.message,
       ]),
       receipt["status"] as? String == "accepted", let data = receipt["receipt"] as? [String: Any],
-      data["orcaSessionId"] as? String == preview.job.id,
+      data["orcaSessionId"] as? String == preview.target.chat,
       let request = data["requestId"] as? String, !request.isEmpty
     else { return ("uncertain", nil) }
+    defaults.set(Date(), forKey: preview.key + ".checking")
     defaults.set("accepted", forKey: preview.key)
     return ("accepted", request)
   }
-  static func finished(_ wait: [String: Any], request: String) -> Bool {
-    wait["requestId"] as? String == request && wait["status"] as? String == "done"
-      && wait["outcome"] as? String == "success" && wait["turn"] as? String == "own"
+  // A timeout does not undo acceptance or prove the bot failed. Only a
+  // concluded, attributable turn can establish the outcome of this reply.
+  static func progress(_ wait: [String: Any]?, request: String) -> String {
+    guard let wait, wait["requestId"] as? String == request,
+      wait["status"] as? String == "done", wait["turn"] as? String == "own",
+      let outcome = wait["outcome"] as? String, !outcome.isEmpty
+    else { return "processingUnknown" }
+    return outcome == "success" ? "responded" : "processingFailed"
   }
   // The request carries item and chat IDs only. Resolve a single read-only
   // Markdown attachment under the desktop client's managed storage.
@@ -443,10 +584,21 @@ enum QuestionRoute {
     _ body: [String: Any], defaults: UserDefaults, sessions: SessionFeed?, current: () -> Bool
   ) async throws -> Bool {
     guard let id = body["id"] as? String else { throw ContinuityError.invalid }
-    if id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), let expected = body["chat"] as? String {
-      let job = try await verifyJob(defaults, number: n, expected: expected)
+    if id.hasPrefix("automation:") {
+      let run = try await AutomationResult.verify(
+        defaults, id: id, stamp: body["questionKey"] as? String, viewing: true)
+      guard current() else { throw ContinuityError.stale }
       return try await openChat(
-        job.id, bot: job.bot, current: current, select: { try await OrcaLink.command($0) },
+        run.chat, bot: run.bot, current: current, select: { try await OrcaLink.command($0) },
+        activate: OrcaActivation().focus)
+    }
+    if id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), let expected = body["chat"] as? String {
+      let job = try await verifyJob(
+        defaults, number: n, expected: expected, stamp: body["questionKey"] as? String)
+      guard body["event"] as? String == job.binding.revision else { throw ContinuityError.stale }
+      return try await openChat(
+        job.binding.asker, bot: job.bot, current: current,
+        select: { try await OrcaLink.command($0) },
         activate: OrcaActivation().focus)
     }
     guard let sessions, let project = body["project"] as? String else {

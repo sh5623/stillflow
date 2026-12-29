@@ -4,6 +4,7 @@ import { request } from "@/desktop/bridge";
 import type { Entry } from "@/lib/api/generated/Entry";
 import type { Item } from "./model";
 import type { Localize } from "./Forms";
+import { FindOriginal, useOrca } from "./OrcaStatus";
 
 export const canHandoff = (t: Item) =>
   t.space === "work" &&
@@ -12,6 +13,8 @@ export const canHandoff = (t: Item) =>
   t.stage !== "reply";
 export type Drafts = Map<string, { body: string; picks: Record<number, number>; result?: string }>;
 type Props = {
+  onAccepted?: (item: Item) => void;
+  onProgress?: () => void;
   notify?: (message: string) => void;
   drafts?: Drafts;
   item: Item;
@@ -27,8 +30,8 @@ export function SlackLinks({ item, l }: Props) {
   ));
 }
 // An item can be created in one bot chat and questioned in another.
-// A verified Slack receipt can open that question, never grant permission
-// to post to either chat. Reject joins across different polling generations.
+// A Slack receipt is independent of reply permission. Never join different
+// versions of a question from the live feed and the slower snapshot.
 export function linkedThread(t: Item, e?: Entry) {
   const live = t.live;
   return !!(
@@ -42,12 +45,23 @@ export function linkedThread(t: Item, e?: Entry) {
     live.questionRevision === (e.linkedEvent ?? e.replyEvent)
   );
 }
+function replyRevision(t: Item, e?: Entry) {
+  if (t.live?.slackOnly || t.live?.slackAnswered) return;
+  if (t.live?.slackRoute && !linkedThread(t, e)) return;
+  if (e?.replyEvent && !e.linkedEvent) return e.replyEvent;
+  if (
+    e?.linkedEvent &&
+    !e.replyEvent &&
+    t.live?.questionKey &&
+    t.live.questionRevision === e.linkedEvent
+  )
+    return e.linkedEvent;
+}
 export function answerable(t: Item, e?: Entry) {
   return !!(
     destination(t, e)?.kind === "job" &&
     !t.live?.slackAnswered &&
-    (!t.live?.slackRoute || linkedThread(t, e)) &&
-    (linkedThread(t, e) || (!t.live?.slackOnly && e?.replyEvent))
+    (linkedThread(t, e) || replyRevision(t, e))
   );
 }
 export function destination(t: Item, e?: Entry) {
@@ -62,6 +76,13 @@ export function destination(t: Item, e?: Entry) {
     const chats = e.links.filter((x) => x.startsWith("chat:"));
     if (chats.length === 1) return { kind: "job", chat: chats[0]!.slice(5) };
   }
+  if (
+    /^automation:[\da-f-]{36}$/i.test(t.id) &&
+    t.source === "orca" &&
+    t.live?.questionKey &&
+    t.live.sources.includes("agent")
+  )
+    return { kind: "automation" };
   if (/^claude:[\da-f-]{36}$/i.test(t.id) && t.live?.sources.includes("claude"))
     return { kind: "terminal" };
   if (/^codex:[\da-f-]{36}$/i.test(t.id) && t.live?.sources.includes("codex"))
@@ -88,13 +109,72 @@ export function replyBody(
 }
 type OpenIssue = "background" | "unconfirmed" | "multiple" | "stale";
 type OpenState = "slack" | "browser" | "ready" | "working" | "failed" | "opened" | OpenIssue;
-type Preview = { initial: string; token: string; title: string; text: string };
+type Preview = {
+  initial: string;
+  source: string;
+  token: string;
+  title: string;
+  text: string;
+  subject?: string | undefined;
+  lateSubject?: string | undefined;
+  allowLateDM?: boolean;
+  conversation?: string | undefined;
+  previousLink?: boolean | undefined;
+  report?: "dm" | "shared" | "awaitingDM" | undefined;
+};
 type Result = {
   ok: boolean;
   delivery?: string;
   error?: string;
   receipt?: string;
+  threadResult?: NonNullable<Item["live"]>["threadResult"];
 } & Partial<Preview>;
+function previewFailure(error?: string) {
+  return error === "stale" ? "stale" : "failed";
+}
+const processingStates = ["responded", "processingFailed", "processingUnknown"];
+const finalStates = ["accepted", "uncertain", ...processingStates];
+function resultLabel(result: Result["threadResult"], done: boolean, l: Localize) {
+  switch (done && result === "requested" ? "uncertain" : result) {
+    case "posted":
+      return l(
+        "봇이 Slack 원문 스레드에 처리 결과를 게시했습니다.",
+        "The bot posted the result in the original Slack thread.",
+      );
+    case "queued":
+      return l(
+        "봇이 스레드에 결과 게시를 요청했습니다. Slack 게시 확인을 기다리고 있어요.",
+        "The bot queued the result. Posting to Slack is not confirmed yet.",
+      );
+    case "posting":
+      return l(
+        "봇이 스레드에 결과 게시를 시도했습니다. 원문에서 확인하세요.",
+        "The bot attempted to post. Check the original thread.",
+      );
+    case "awaitingDM":
+      return done
+        ? l(
+            "원문을 확인하지 못해 스레드에 게시하지 않았어요. Orca에서 결과를 확인하세요.",
+            "No original DM confirmed. Check the outcome in Orca.",
+          )
+        : l(
+            "Slack DM 원문 확인 대기 중입니다. 답변을 다시 보내지 마세요.",
+            "Waiting for the original Slack DM. Do not resend your answer.",
+          );
+    case "requested":
+      return l(
+        "봇에 원문 스레드로 처리 결과를 요청했습니다.",
+        "Asked the bot to report the result in the original Slack thread.",
+      );
+    case "uncertain":
+      return l(
+        "스레드 게시 여부를 확인하지 못했어요. 원문을 확인하세요. 답변을 다시 보내지 않습니다.",
+        "Thread post unconfirmed. Check the original. Your reply won’t be resent.",
+      );
+    default:
+      return "";
+  }
+}
 export function draftKey(t: Item, e?: Entry) {
   const externalEvent = (e?.replyEvent ?? e?.linkedEvent)?.replace(/\.[0-9]+$/, "");
   return JSON.stringify([
@@ -104,31 +184,51 @@ export function draftKey(t: Item, e?: Entry) {
     t.live?.questions,
   ]);
 }
-export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
+export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, onProgress }: Props) {
   const key = draftKey(t, e);
   const cached = drafts?.get(key);
   const [localStatus, mark] = useState(cached?.result ?? "");
   const savedDelivery = t.live?.delivery;
-  const sent = localStatus === "sending" ? localStatus : (savedDelivery ?? localStatus);
+  // The board can still be showing the acceptance from before agent wait
+  // completed. Never let that provisional receipt hide a newer outcome.
+  const sent =
+    localStatus === "sending" ||
+    (processingStates.includes(localStatus) &&
+      (!savedDelivery || savedDelivery === "accepted" || savedDelivery === "uncertain"))
+      ? localStatus
+      : (savedDelivery ?? localStatus);
   const [picks, pick] = useState<Record<number, number>>(cached?.picks ?? {});
   const target = destination(t, e);
   const approval = t.live?.approval === true;
-  const slack = target?.kind === "job" && linkedThread(t, e);
-  const direct =
-    !approval &&
-    target?.kind === "job" &&
-    !!e?.replyEvent &&
-    !e.linkedEvent &&
-    !t.live?.slackOnly &&
-    (!t.live?.slackRoute || slack) &&
-    !t.live?.slackAnswered &&
-    !(slack && sent === "failed");
+  const automation = target?.kind === "automation";
+  const slack = automation ? !!t.live?.slackRoute : target?.kind === "job" && linkedThread(t, e);
+  const { identity } = useOrca();
+  const [resultState, setResultState] = useState<Result["threadResult"]>();
+  const result = resultLabel(
+    (t.live?.threadResult === "requested" || t.live?.threadResult === "awaitingDM") &&
+      resultState &&
+      resultState !== "awaitingDM"
+      ? resultState
+      : (t.live?.threadResult ?? resultState),
+    sent === "responded" || sent === "processingFailed",
+    l,
+  );
+  const revision = replyRevision(t, e);
+  const direct = !approval && (automation || (target?.kind === "job" && !!revision));
   const binding = {
     ...(t.live?.questionKey ? { questionKey: t.live.questionKey } : {}),
     ...(slack ? { slackRoute: t.live?.slackRoute } : {}),
   };
+  const source = JSON.stringify([
+    t.id,
+    target?.chat,
+    revision,
+    t.live?.questionKey,
+    t.live?.slackRoute,
+    t.live?.questionRevision,
+  ]);
   const [review, show] = useState<Preview>();
-  const [prior, wasSent] = useState(!!savedDelivery);
+  const [prior, wasSent] = useState(!!savedDelivery && !cached?.result);
   const panel = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
   const gate = useRef(false);
@@ -148,7 +248,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
       if (!gate.current) discard(review.token);
     };
   }, [review?.token]);
-  const finished = ["accepted", "uncertain", "responded"].includes(sent);
+  const finished = finalStates.includes(sent);
   const locked = finished || sent === "sending" || sent === "checking" || !!review;
   const prompts = t.live?.questions ?? [];
   const [state, set] = useState<OpenState>("ready");
@@ -167,8 +267,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   }
   function status(value: string) {
     if (mounted.current) mark(value);
-    if (["accepted", "responded", "uncertain"].includes(value))
-      drafts?.set(key, { body: draft, picks, result: value });
+    if (finalStates.includes(value)) drafts?.set(key, { body: draft, picks, result: value });
   }
   async function preview() {
     if (!direct || !answer || locked || gate.current || opening.current) return;
@@ -178,8 +277,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
       const result = await request<Result>("agent", {
         op: "previewReply",
         id: t.id,
-        chat: target?.chat,
-        event: e!.replyEvent,
+        ...(!automation ? { chat: target?.chat, event: revision } : {}),
         ...binding,
         answer,
       });
@@ -193,15 +291,21 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         return;
       }
       if (!result.ok || !result.token || result.text !== answer) {
-        status(result.error === "stale" ? "stale" : "failed");
+        status(previewFailure(result.error));
         return;
       }
       mark("");
       show({
         initial: result.text,
+        source,
         token: result.token,
         text: result.text,
         title: result.title || t.title,
+        subject: result.subject,
+        lateSubject: result.lateSubject,
+        conversation: result.conversation,
+        previousLink: result.previousLink,
+        report: result.report,
       });
     } catch {
       status("failed");
@@ -212,6 +316,11 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   async function send() {
     if (!direct || !review || !review.text.trim() || finished || gate.current || opening.current)
       return;
+    if (review.source !== source) {
+      status("stale");
+      show(undefined);
+      return;
+    }
     gate.current = true;
     mark("sending");
     let attempted = false;
@@ -224,8 +333,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         const fresh = await request<Result>("agent", {
           op: "previewReply",
           id: t.id,
-          chat: target?.chat,
-          event: e!.replyEvent,
+          ...(!automation ? { chat: target?.chat, event: revision } : {}),
           ...binding,
           answer: text,
         });
@@ -239,7 +347,18 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
           return;
         }
         if (!fresh.ok || !fresh.token || fresh.text !== text) {
-          status(fresh.error === "stale" ? "stale" : "failed");
+          status(previewFailure(fresh.error));
+          return;
+        }
+        if (
+          fresh.report !== review.report ||
+          fresh.subject !== review.subject ||
+          fresh.lateSubject !== review.lateSubject ||
+          fresh.conversation !== review.conversation ||
+          fresh.previousLink !== review.previousLink
+        ) {
+          discard(fresh.token);
+          status("stale");
           return;
         }
         token = fresh.token;
@@ -249,22 +368,35 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         op: "answer",
         id: t.id,
         token,
+        ...(review.report === "awaitingDM" && review.allowLateDM ? { allowLateDM: true } : {}),
       });
       const state = response.ok
         ? (response.delivery ?? "uncertain")
-        : response.error === "stale"
-          ? "stale"
-          : response.error === "expired"
-            ? "expired"
-            : "failed";
+        : response.error === "expired"
+          ? "expired"
+          : previewFailure(response.error);
       status(state);
+      if (response.ok && (state === "accepted" || state === "responded")) onAccepted?.(t);
+      if (mounted.current) setResultState(response.threadResult);
       if (state === "accepted" && response.receipt) {
         const receipt = response.receipt;
         void request<Result>("agent", { op: "replyProgress", receipt })
           .then((r) => {
-            if (r.ok && r.delivery === "responded") {
-              status("responded");
-              if (!mounted.current)
+            if (r.ok && r.threadResult) {
+              if (mounted.current) setResultState(r.threadResult);
+              else notify?.(resultLabel(r.threadResult, r.delivery === "responded", l));
+            }
+            if (r.ok && r.delivery && processingStates.includes(r.delivery)) {
+              status(r.delivery);
+              onProgress?.();
+              if (!mounted.current && r.delivery === "processingFailed")
+                notify?.(
+                  l(
+                    "봇 처리에 실패했습니다. Orca에서 확인하세요.",
+                    "Processing failed. Check the item in Orca.",
+                  ),
+                );
+              else if (!mounted.current && !r.threadResult && r.delivery === "responded")
                 notify?.(
                   l(
                     "Orca에서 보낸 답변에 대한 처리가 끝났습니다.",
@@ -319,7 +451,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   const hostName = hosts[host];
   const canOpen = !!target && (!terminal || !!hostName);
   const copyOnOpen = !finished && copy !== "ok" && canOpen && !direct && !approval && !!answer;
-  const orca = target?.kind === "job" || target?.kind === "orca";
+  const orca = target?.kind === "job" || target?.kind === "orca" || automation;
   const openTitle = slack
     ? direct || finished
       ? l("Slack 원문 보기", "View in Slack")
@@ -346,10 +478,13 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         id: t.id,
         chat: target?.chat ?? "",
         project: t.live?.project ?? "",
+        ...(target?.kind === "job"
+          ? { ...binding, event: e?.linkedEvent ?? e?.replyEvent }
+          : automation
+            ? binding
+            : {}),
         ...(slack
           ? {
-              ...binding,
-              event: e?.linkedEvent ?? e?.replyEvent,
               ...(copyOnOpen
                 ? { copyDraft: toCopy, ...(subject ? { sharedThread: true } : {}) }
                 : {}),
@@ -455,6 +590,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
           )}{" "}
           #{t.id.slice(4)}
         </small>
+        {!t.live?.stale && !e?.linkedEvent && <SlackLinks item={t} l={l} />}
       </section>
     );
   }
@@ -526,8 +662,72 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
               }
             }}
           >
-            <small>{l("받는 곳 · 원래 Orca 대화", "Destination · Original Orca thread")}</small>
-            <strong>{review.title}</strong>
+            <small>{l("답변을 받을 Orca 대화", "Destination in Orca")}</small>
+            <strong>{review.conversation || review.title}</strong>
+            {review.report && (
+              <div className="sf-reply-subject">
+                <small>
+                  {review.report === "awaitingDM"
+                    ? l(
+                        "아직 Slack 원문이 없습니다. DM 상대와 원문 확인은 봇이 맡습니다. 선택하지 않으면 스레드 게시를 요청하지 않습니다.",
+                        "No original linked yet. The bot must verify the DM recipient and original question. Leave unchecked to skip the thread report.",
+                      )
+                    : review.report === "dm"
+                      ? l(
+                          "봇이 아래 질문의 Slack DM 스레드에 처리 결과를 남깁니다.",
+                          "The bot will report the outcome in this question’s Slack DM thread.",
+                        )
+                      : l(
+                          "봇이 Slack 채널 또는 그룹의 원문 스레드에 처리 결과를 남깁니다. 다른 멤버도 볼 수 있어요.",
+                          "The bot will report the outcome in the original Slack channel or group thread. Other members can see it.",
+                        )}
+                </small>
+                {review.report === "awaitingDM" && review.lateSubject && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={sent === "sending"}
+                      checked={!!review.allowLateDM}
+                      onChange={(e) => show({ ...review, allowLateDM: e.target.checked })}
+                    />
+                    {l(
+                      "봇이 내 DM 원문을 확인하면 결과 게시 허용",
+                      "Allow a result if the bot verifies my original DM",
+                    )}
+                  </label>
+                )}
+                <b>{review.title}</b>
+                {slack && (
+                  <button
+                    type="button"
+                    className="sf-soft"
+                    disabled={sent === "sending" || state === "working"}
+                    onClick={() => void open()}
+                  >
+                    {l("Slack 원문 보기", "View in Slack")} <ArrowUpRight size={15} />
+                  </button>
+                )}
+                {navigation && (
+                  <small className="sf-navigation" role="status">
+                    {navigation}
+                  </small>
+                )}
+              </div>
+            )}
+            {review.subject && (
+              <div className="sf-reply-subject">
+                <small>{l("답변과 함께 보낼 첫 줄", "First line sent with your reply")}</small>
+                <b>{review.allowLateDM ? review.lateSubject : review.subject}</b>
+              </div>
+            )}
+            {review.previousLink && (
+              <small role="alert" className="sf-navigation">
+                {l(
+                  "이전 Slack 연결이 만료되거나 해제됐어요. Slack에서 이미 답했다면 보내지 마세요.",
+                  "The earlier Slack link expired or was removed. Only send if you haven’t already replied there.",
+                )}
+              </small>
+            )}
             <label className="sf-edit-final">
               {l("보낼 답변 · 직접 수정 가능", "Reply · edit before sending")}
               <textarea
@@ -552,10 +752,20 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
               </small>
             )}
             <small>
-              {l(
-                "봇이 답변을 받고 작업을 시작할 수 있습니다. Slack에는 봇의 연결 설정에 따라 ‘via Orca’로 표시될 수 있어요.",
-                "The bot may act on this reply. If shared to Slack, it appears with “via Orca” beside your name.",
-              )}
+              {review.report
+                ? l(
+                    "답변은 Orca에 한 번만 보냅니다. 대화의 자동 공유가 켜져 있으면 답변이 ‘via Orca’로도 표시될 수 있어요.",
+                    "Your reply goes to Orca once. Chat mirroring may also show it in Slack as “via Orca”.",
+                  )
+                : slack || identity.slack
+                  ? l(
+                      "Orca에 답변을 보냅니다. 이 질문은 스레드 결과 게시가 연결되지 않았습니다. Orca 설정에 따라 답변이 Slack에 표시될 수 있어요.",
+                      "Send via Orca. No thread report is linked for this question. Orca may mirror your answer in Slack.",
+                    )
+                  : l(
+                      "봇이 답변을 받고 작업을 시작할 수 있습니다.",
+                      "The bot may act on this reply.",
+                    )}
             </small>
             <div className="sf-reply-actions">
               <button
@@ -572,6 +782,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
                 disabled={
                   sent === "sending" ||
                   !review.text.trim() ||
+                  state === "working" ||
                   new TextEncoder().encode(review.text.trim()).length > 16000
                 }
                 onClick={() => void send()}
@@ -588,9 +799,13 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             <strong>
               {sent === "responded"
                 ? l("agent 응답 완료", "Agent responded")
-                : sent === "accepted"
-                  ? l("Orca 대화에 접수됨", "Accepted by Orca")
-                  : l("접수 확인 불가", "Delivery unconfirmed")}
+                : sent === "processingFailed"
+                  ? l("답변 접수됨 · 봇 처리 실패", "Reply accepted · Processing failed")
+                  : sent === "processingUnknown"
+                    ? l("답변 접수됨 · 처리 결과 미확인", "Reply accepted · Outcome unconfirmed")
+                    : sent === "accepted"
+                      ? l("답변 전달됨 · 봇 처리 대기", "Accepted by Orca · Awaiting processing")
+                      : l("접수 확인 불가", "Delivery unconfirmed")}
             </strong>
             <small>
               {sent === "uncertain"
@@ -598,18 +813,35 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
                     "다시 보내기 전에 원래 대화를 확인하세요.",
                     "Check the original conversation before sending again.",
                   )
-                : l(
-                    "업무 상태는 원본에서 처리되면 바뀝니다.",
-                    "Task status follows the original conversation.",
-                  )}
+                : sent === "processingFailed" || sent === "processingUnknown"
+                  ? l(
+                      "다시 보내지 말고 Orca에서 원래 업무와 대화를 확인하세요.",
+                      "Check the original task and chat in Orca. Do not resend your reply.",
+                    )
+                  : sent === "responded" && !automation && savedDelivery === "responded"
+                    ? l(
+                        "원래 질문이 아직 열려 있어요. 다시 보내지 말고 Orca에서 업무를 확인하세요.",
+                        "The original question is still open. Check the item in Orca without resending.",
+                      )
+                    : l(
+                        "업무 상태는 원본에서 처리되면 바뀝니다.",
+                        "Task status follows the original conversation.",
+                      )}
             </small>
-            {prior ? (
-              <small>
-                {l(
-                  "이 질문의 이전 전송 기록입니다. 지금 쓴 내용은 보내지 않았습니다.",
-                  "This is an earlier receipt. Your current draft was not sent.",
-                )}
+            {result && (
+              <small role="status" className="sf-navigation">
+                {result}
               </small>
+            )}
+            {prior ? (
+              answer ? (
+                <small>
+                  {l(
+                    "이 질문의 이전 전송 기록입니다. 지금 쓴 내용은 보내지 않았습니다.",
+                    "This is an earlier receipt. Your current draft was not sent.",
+                  )}
+                </small>
+              ) : null
             ) : (
               <p className="sf-message-preview">{answer}</p>
             )}
@@ -624,25 +856,30 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
                   : l("원래 대화에서 답하기", "Reply in the original conversation")}
             </strong>
             <small>
-              {direct
+              {automation
                 ? l(
-                    "원래 Orca 대화로 보냅니다. Slack 스레드에 직접 게시하지 않아요.",
-                    "Your reply goes to the original Orca chat. Stillflow does not post it to Slack.",
+                    "이 자동화의 Orca 대화로 보냅니다. 이미 다른 곳에서 답했다면 다시 보내지 마세요.",
+                    "Send to this run’s Orca chat. Don’t resend if you already replied elsewhere.",
                   )
-                : slack
-                  ? e?.linkedEvent
-                    ? l(
-                        "업무와 질문이 서로 다른 대화에 있어요. 답변을 복사한 뒤 원문 스레드에 붙여 넣고 보내세요.",
-                        "The question came from a different chat. Copy your reply, then paste and send it in the original Slack thread.",
-                      )
+                : direct
+                  ? l(
+                      "질문을 올린 Orca 대화로 보냅니다. 보내기 전에 받는 곳과 답변을 확인하세요.",
+                      "Review the destination and your reply before sending it to the Orca chat that asked.",
+                    )
+                  : slack
+                    ? e?.linkedEvent
+                      ? l(
+                          "업무와 질문이 서로 다른 대화에 있어요. 답변을 복사한 뒤 원문 스레드에 붙여 넣고 보내세요.",
+                          "The question came from a different chat. Copy your reply, then paste and send it in the original Slack thread.",
+                        )
+                      : l(
+                          "답변을 받을 대화를 특정할 수 없어요. Slack 원문 스레드에서 보내세요.",
+                          "We couldn’t verify a single recipient. Send your reply in the original Slack thread.",
+                        )
                     : l(
-                        "답변을 받을 대화를 특정할 수 없어요. Slack 원문 스레드에서 보내세요.",
-                        "We couldn’t verify a single recipient. Send your reply in the original Slack thread.",
-                      )
-                  : l(
-                      "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
-                      "Paste the reply or select an option in the original window. No keys are sent.",
-                    )}
+                        "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
+                        "Paste the reply or select an option in the original window. No keys are sent.",
+                      )}
             </small>
             {subject && (
               <div className="sf-chosen-reply">
@@ -707,10 +944,10 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
               </small>
             )}
             {sent === "failed" && (
-              <small role="alert">
+              <small className="sf-navigation" role="alert">
                 {l(
-                  "받는 대화를 확인하지 못했습니다. 원문을 확인하세요.",
-                  "Could not verify the destination. Check the source conversation.",
+                  "받는 대화를 확인하지 못해 답변을 보내지 않았어요. 원문을 열거나 새로 고침 후 다시 시도하세요.",
+                  "Reply not sent. Could not verify the destination. Open the source or refresh and try again.",
                 )}
               </small>
             )}
@@ -793,7 +1030,10 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             {navigation}
           </small>
         )}
-        {canOpen && !slack && !e?.linkedEvent && !t.live?.slackOnly && (
+        {!slack && !review && !finished && (target?.kind === "job" || automation) && (
+          <FindOriginal id={t.id} stamp={t.live?.questionKey} l={l} />
+        )}
+        {canOpen && !slack && !t.live?.slackOnly && (
           <button
             type="button"
             className={direct ? "sf-soft" : "sf-solid"}

@@ -54,6 +54,17 @@ import Foundation
       try sample(read(live, [agent, block]), 4) == (1, true),
       "related blocking decision counted once")
     check(try sample(read(live, [agent, block]), 7) == (1, false), "no duplicate on next refresh")
+    for delivery in ["accepted", "responded", "uncertain", "processingFailed", "processingUnknown"] {
+      let sent: [[String: Any]] = [
+        ["id": "job:10", "state": "reply", "delivery": delivery, "questionRevision": "question.1"]
+      ]
+      let group = try read(sent, [agent, block]).groups[.agent]!
+      let interviews = try read(sent, [agent, block]).groups[.interviews]!
+      check(
+        group.count == (delivery == "accepted" ? 0 : 1)
+          && interviews.count == 0,
+        "a still-open question returns for inspection when processing ends or is unknown")
+    }
     let asyncQ: [String: Any] = [
       "id": "codex:example", "state": "reply", "promptIDs": ["one", "two"],
     ]

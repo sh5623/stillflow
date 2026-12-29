@@ -351,6 +351,11 @@ pub(super) fn add_jobs(d: &mut Snapshot, items: &[V]) {
         }
         for l in array(&x["links"]) {
             let key = s(&l["ref"]);
+            // A linked channel or permalink is a reference only. The host
+            // resolves the original message independently from its receipt.
+            if job.status == "needs_you" && l["kind"] == "url" {
+                job.slack(key);
+            }
             if s(&l["kind"]) == "dispatch" {
                 let title = s(&l["title"]);
                 let mut w = row(
@@ -824,6 +829,14 @@ mod tests {
         assert_eq!(row.linked_event.as_deref(), Some("ask-2.8"));
         assert!(row.reply_event.is_none());
         assert_eq!(row.links, ["chat:work"]);
+        j["links"] =
+            json!([{"kind":"url","ref":"https://app.slack.com/client/T012/D987?private=redacted"}]);
+        let related = snapshot(&j);
+        assert_eq!(
+            related.slack_urls.unwrap(),
+            ["https://app.slack.com/client/T012/D987"]
+        );
+        assert!(related.reply_event.is_none());
         j["links"] = json!([{"kind":"automation","active":true,"ref":"remind","wakesAt":4000}]);
         assert_eq!(scheduled_wake(&j, 1), None);
         let binding = question_binding(&j, 1).unwrap();
