@@ -1,8 +1,13 @@
 export type LiveRow = {
   id: string;
+  next?: number;
   questionKey?: string;
   slackRoute?: string;
-  threadContext?: string;
+  questionRevision?: string;
+  slackOnly?: boolean;
+  slackAnswered?: boolean;
+  sharedThread?: boolean;
+  delivery?: "accepted" | "responded" | "uncertain";
   approval?: boolean;
   client?: "terminal" | "codex-app" | "claude-app";
   title: string;

@@ -3,7 +3,7 @@
 //! Every option here is listed in the tool's own help. Nothing the user typed is put on the
 //! command line, where other programs could read it.
 use super::run::{Output, Space};
-use super::{Failure, Provider, Request};
+use super::{Failure, Mode, Provider, Request};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -11,13 +11,14 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 pub(super) const SCHEMA: &str = r#"{"type":"object","properties":{"text":{"type":"string"},"candidate":{"type":"string"}},"required":["text","candidate"],"additionalProperties":false}"#;
+const LEARNING: &str = r#"{"type":"object","properties":{"kind":{"type":"string","enum":["none","suggest","interview","revise"]},"evidence":{"type":"string"},"rule":{"type":"string"},"question":{"type":"string"},"replaces":{"type":"string"}},"required":["kind","evidence","rule","question","replaces"],"additionalProperties":false}"#;
 const SHAPE: &str = "schema.json";
 const REPLY: &str = "reply.json";
 const REPLY_MAX: u64 = 1_000_000;
 
 // No tools, no connected servers, no project or personal instructions, no hooks, plugins or
 // skills, nothing saved, and nobody to approve a request for more.
-const CLAUDE: [&str; 17] = [
+const CLAUDE: [&str; 16] = [
     "--tools",
     "",
     "--strict-mcp-config",
@@ -34,7 +35,6 @@ const CLAUDE: [&str; 17] = [
     "--output-format",
     "json",
     "--json-schema",
-    SCHEMA,
 ];
 // Commands the model starts cannot write or reach the network, the user's configuration with its
 // connected servers is not loaded, and nothing is searched, remembered, delegated or saved.
@@ -98,6 +98,11 @@ pub(super) fn call(
     space: &Space,
 ) -> Option<(Vec<OsString>, Vec<u8>)> {
     let mut args: Vec<OsString>;
+    let schema = if request.mode == Mode::Learn {
+        LEARNING
+    } else {
+        SCHEMA
+    };
     let chosen = [("--model", &request.model), ("--effort", &request.effort)]
         .into_iter()
         .filter_map(|(flag, value)| Some([flag.into(), value.as_ref()?.into()]))
@@ -109,6 +114,7 @@ pub(super) fn call(
                 .chain(&CLAUDE)
                 .map(OsString::from)
                 .collect();
+            args.push(schema.into());
             args.extend(chosen);
             Some((args, data.into()))
         }
@@ -120,7 +126,7 @@ pub(super) fn call(
                 .mode(0o600)
                 .open(&shape)
                 .ok()?;
-            file.write_all(SCHEMA.as_bytes()).ok()?;
+            file.write_all(schema.as_bytes()).ok()?;
             args = CODEX.iter().map(OsString::from).collect();
             args.extend(chosen);
             args.extend([

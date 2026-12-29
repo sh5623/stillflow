@@ -32,13 +32,23 @@ struct KnowledgeVault: Sendable {
   private static let archive = state + "/archive"
 
   let root: URL
-  init(root: URL) { self.root = root }
+  let identity: String?
+  init(root: URL, identity: String? = nil) {
+    self.root = root
+    self.identity = identity
+  }
+
+  static func identity(of url: URL) throws -> String {
+    let files = try VaultFiles(url)
+    defer { files.close() }
+    return try files.identity()
+  }
 
   /// Adds what is missing. A file that already exists is never opened for writing.
   /// Without starters, a folder someone already uses gets no guide, templates or settings, and
   /// it has to exist: recreating one that was moved away would split the knowledge in two.
   func bootstrap(en: Bool, starters: Bool = true) throws {
-    let files = try VaultFiles(root, creating: starters)
+    let files = try VaultFiles(root, creating: starters && identity == nil, expected: identity)
     defer { files.close() }
     let hidden = [Self.state, Self.origin, Self.history, Self.archive]
     let visible = Self.categories + [Self.inbox] + (starters ? ["kit", "tools"] : [])
@@ -70,7 +80,7 @@ struct KnowledgeVault: Sendable {
     let path = "\(Self.inbox)/\(key).md"
     let origin = Self.origin(key)
 
-    let files = try VaultFiles(root)
+    let files = try VaultFiles(root, expected: identity)
     defer { files.close() }
     try files.lock()
     // The name comes from the evidence as first captured, so later edits do not hide a repeat.
@@ -99,7 +109,7 @@ struct KnowledgeVault: Sendable {
     guard dismissing || Self.categories.contains(action) else { throw KnowledgeVaultError.invalid }
     let content = dismissing ? nil : try Self.content(title: title, text: text)
 
-    let files = try VaultFiles(root)
+    let files = try VaultFiles(root, expected: identity)
     defer { files.close() }
     try files.lock()
     guard try files.exists(Self.origin(key)) else { throw KnowledgeVaultError.foreign }
@@ -161,7 +171,7 @@ struct KnowledgeVault: Sendable {
   /// `original` is the exact file, to hand back to `review` or to notice a later change.
   func inspect(id: String) throws -> [String: String] {
     let (folder, key) = try Self.locate(id)
-    let files = try VaultFiles(root)
+    let files = try VaultFiles(root, expected: identity)
     defer { files.close() }
     guard try files.exists(Self.origin(key)) else { throw KnowledgeVaultError.foreign }
     let data = try files.read("\(folder)/\(key).md")
@@ -300,7 +310,7 @@ private final class VaultFiles {
   private var folders: [String: Int32] = [:]
   private var held: Int32 = -1
 
-  init(_ url: URL, creating: Bool = false) throws(Failure) {
+  init(_ url: URL, creating: Bool = false, expected: String? = nil) throws(Failure) {
     path = url.path
     guard url.isFileURL, path.hasPrefix("/"), path != "/" else { throw .invalid }
     if creating {
@@ -313,6 +323,18 @@ private final class VaultFiles {
       let code = errno
       throw code == ENOENT ? (creating ? .unavailable : .unmanaged) : Self.failure(code)
     }
+    if let expected, (try? identity()) != expected {
+      Darwin.close(root)
+      throw .stale
+    }
+  }
+  // Compare the opened directory, including after a confirmation sheet or
+  // filesystem change. Subsequent operations are relative to this descriptor.
+  func identity() throws -> String {
+    var info = stat()
+    guard fstat(root, &info) == 0 else { throw Failure.unavailable }
+    return
+      "\(info.st_dev):\(info.st_ino):\(info.st_birthtimespec.tv_sec):\(info.st_birthtimespec.tv_nsec)"
   }
   func close() {
     for fd in folders.values { Darwin.close(fd) }
@@ -492,7 +514,8 @@ private enum VaultStarter {
       [
         (
           "목적과 범위", "주간 보고서를 만든다. 원본 데이터 수정은 포함하지 않는다.",
-          "Purpose and scope", "Produce the weekly report. Changing the source data is out of scope."
+          "Purpose and scope",
+          "Produce the weekly report. Changing the source data is out of scope."
         ),
         (
           "먼저 볼 곳", "입력 폴더, 집계 스크립트, 최근 보고서",
@@ -526,7 +549,8 @@ private enum VaultStarter {
       [
         (
           "확인한 사실", "명령이 오류 없이 끝나도 결과 파일이 비어 있을 수 있다.",
-          "What was confirmed", "A command can finish without an error and still write an empty file."
+          "What was confirmed",
+          "A command can finish without an error and still write an empty file."
         ),
         (
           "근거", "종료 코드는 0이었고 결과 파일은 0바이트였다.",
@@ -580,60 +604,60 @@ private enum VaultStarter {
 
   private static let guide = (
     ko: """
-      # 지식 안내
+    # 지식 안내
 
-      Stillflow가 관리하는 폴더입니다. 문서는 이 Mac에 암호화하지 않은 마크다운으로 저장합니다. 비밀번호, 토큰, 개인정보는 적지 마세요.
+    Stillflow가 관리하는 폴더입니다. 문서는 이 Mac에 암호화하지 않은 마크다운으로 저장합니다. 비밀번호, 토큰, 개인정보는 적지 마세요.
 
-      ## 지식이 쌓이는 순서
+    ## 지식이 쌓이는 순서
 
-      1. 업무에서 확인한 내용을 근거와 함께 후보로 담습니다.
-      2. 후보를 고쳐서 승인하거나 보관합니다. 승인하지 않은 후보는 기준이 아닙니다.
-      3. 승인한 문서를 다음 업무에서 참고합니다.
-      4. 실제와 어긋나면 문서를 고치고 다시 확인합니다.
+    1. 업무에서 확인한 내용을 근거와 함께 후보로 담습니다.
+    2. 후보를 고쳐서 승인하거나 보관합니다. 승인하지 않은 후보는 기준이 아닙니다.
+    3. 승인한 문서를 다음 업무에서 참고합니다.
+    4. 실제와 어긋나면 문서를 고치고 다시 확인합니다.
 
-      ## 폴더
+    ## 폴더
 
-      - `inbox`: 검토 전 후보
-      - `areas`: 업무 지도
-      - `loops`: 반복 절차
-      - `lessons`: 근거가 있는 교훈
-      - `judgment`: 판단 기준
-      - `evals`: 지식이 실제로 도움이 되는지 확인한 평가
-      - `kit`: 예시 템플릿. 자동으로 적용하지 않습니다.
-      - `tools`: 프로젝트와 업무 지도를 잇는 설정
+    - `inbox`: 검토 전 후보
+    - `areas`: 업무 지도
+    - `loops`: 반복 절차
+    - `lessons`: 근거가 있는 교훈
+    - `judgment`: 판단 기준
+    - `evals`: 지식이 실제로 도움이 되는지 확인한 평가
+    - `kit`: 예시 템플릿. 자동으로 적용하지 않습니다.
+    - `tools`: 프로젝트와 업무 지도를 잇는 설정
 
-      ## 수정과 복구
+    ## 수정과 복구
 
-      앱은 직접 만든 `sf-` 문서만 고칩니다. 다른 파일은 바꾸지 않습니다. 이전 버전은 숨김 폴더 `.stillflow/history`에, 보관한 후보는 `.stillflow/archive`에 남습니다.
+    앱은 직접 만든 `sf-` 문서만 고칩니다. 다른 파일은 바꾸지 않습니다. 이전 버전은 숨김 폴더 `.stillflow/history`에, 보관한 후보는 `.stillflow/archive`에 남습니다.
 
-      """,
+    """,
     en: """
-      # Knowledge guide
+    # Knowledge guide
 
-      Stillflow manages this folder. Pages are stored on this Mac as unencrypted Markdown. Keep passwords, tokens and personal details out of them.
+    Stillflow manages this folder. Pages are stored on this Mac as unencrypted Markdown. Keep passwords, tokens and personal details out of them.
 
-      ## How knowledge grows
+    ## How knowledge grows
 
-      1. Save something confirmed at work as a candidate, together with its evidence.
-      2. Edit and approve the candidate, or set it aside. A candidate is not a guideline until it is approved.
-      3. Use the approved page in later work.
-      4. When it no longer matches what happens, correct it and verify it again.
+    1. Save something confirmed at work as a candidate, together with its evidence.
+    2. Edit and approve the candidate, or set it aside. A candidate is not a guideline until it is approved.
+    3. Use the approved page in later work.
+    4. When it no longer matches what happens, correct it and verify it again.
 
-      ## Folders
+    ## Folders
 
-      - `inbox`: candidates waiting for review
-      - `areas`: maps of ongoing work
-      - `loops`: repeatable procedures
-      - `lessons`: lessons with evidence
-      - `judgment`: criteria for decisions
-      - `evals`: checks of whether the knowledge helps
-      - `kit`: example templates, never applied automatically
-      - `tools`: settings that connect projects to area maps
+    - `inbox`: candidates waiting for review
+    - `areas`: maps of ongoing work
+    - `loops`: repeatable procedures
+    - `lessons`: lessons with evidence
+    - `judgment`: criteria for decisions
+    - `evals`: checks of whether the knowledge helps
+    - `kit`: example templates, never applied automatically
+    - `tools`: settings that connect projects to area maps
 
-      ## Changes and recovery
+    ## Changes and recovery
 
-      The app edits only the `sf-` pages it created and leaves other files alone. Previous versions stay in the hidden folder `.stillflow/history`, and dismissed candidates in `.stillflow/archive`.
+    The app edits only the `sf-` pages it created and leaves other files alone. Previous versions stay in the hidden folder `.stillflow/history`, and dismissed candidates in `.stillflow/archive`.
 
-      """
+    """
   )
 }

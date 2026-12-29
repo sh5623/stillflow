@@ -1,9 +1,12 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { request } from "@/desktop/bridge";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import {
   appearance,
+  managerHeader,
   forProfile,
   OrcaContext,
   resolveIdentity,
@@ -14,6 +17,7 @@ import type { Profile } from "./continuity";
 import AgentDesk from "./AgentDesk";
 import { SourceBar } from "./SourceBar";
 
+vi.mock("@/desktop/bridge", () => ({ desktop: true, request: vi.fn() }));
 const l = (_: string, en: string) => en;
 const agent: Profile = {
   id: "unit",
@@ -82,8 +86,16 @@ it("shows connection proof without sending and never saves the external display 
   const node = document.createElement("div");
   const host = createRoot(node);
   const dispatch = vi.fn(async () => ({ ok: true }));
+  const client = new QueryClient();
+  vi.mocked(request).mockResolvedValue(raw);
   const hub = {
-    state: { profiles: [agent], installed: [], hooks: [], orca: true },
+    state: {
+      profiles: [{ ...agent, managerKey: "selected" }],
+      installed: [],
+      hooks: [],
+      orca: true,
+      bots: [{ key: "selected", name: "Studio" }],
+    },
     error: false,
     dispatch,
   };
@@ -92,19 +104,27 @@ it("shows connection proof without sending and never saves the external display 
   try {
     await act(async () =>
       host.render(
-        <OrcaContext.Provider value={presence}>
-          <AgentDesk l={l} hub={hub} start={{}} exit={() => {}} connect={() => {}} />
-        </OrcaContext.Provider>,
+        <QueryClientProvider client={client}>
+          <OrcaContext.Provider value={presence}>
+            <AgentDesk l={l} hub={hub} start={{}} exit={() => {}} connect={() => {}} />
+          </OrcaContext.Provider>
+        </QueryClientProvider>,
       ),
     );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
     expect(node.textContent).toContain("Slack connected");
     expect(node.textContent).not.toContain("Request Slack connection");
     expect(node.querySelector(".ag-heading img")?.getAttribute("src")).toBe(raw.picture);
     await click(".ag-refresh");
-    expect(presence.refresh).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith("agent", { op: "external", managerKey: "selected" });
     expect(node.textContent).not.toContain("Chat");
     expect(node.querySelector('[aria-label="Handoff"]')).toBeNull();
     await click(".ag-project button");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
     await click(".ag-mode button:last-child");
     expect(node.querySelector<HTMLInputElement>(".ag-setup input")!.value).toBe("agent");
     await click(".ag-mode button:first-child");
@@ -115,12 +135,21 @@ it("shows connection proof without sending and never saves the external display 
         .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ op: "save", followOrca: true, name: "agent", imageToken: "" }),
+      expect.objectContaining({
+        op: "save",
+        managerKey: "selected",
+        followOrca: true,
+        name: "agent",
+        imageToken: "",
+        model: "",
+        effort: "",
+      }),
     );
     expect(JSON.stringify(dispatch.mock.calls)).not.toContain("Studio");
     expect(JSON.stringify(dispatch.mock.calls)).not.toContain(raw.picture);
   } finally {
     await act(async () => host.unmount());
+    client.clear();
     vi.unstubAllGlobals();
   }
 });
@@ -167,4 +196,26 @@ it("separates All sources, individual filters, connection status and settings", 
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("does not replace the assigned manager or flag a disconnect when a different feed is shown", () => {
+  const studio = {
+    orca: true,
+    installed: [],
+    hooks: [],
+    profiles: [{ ...agent, managerKey: "bound" }],
+    bots: [
+      { key: "bound", name: "Pine" },
+      { key: "other", name: "Maple" },
+    ],
+  };
+  const feed = resolveIdentity({ ...raw, linkedProfiles: [], profileName: "Maple" });
+  expect(selectedAgent(studio.profiles, feed)).toBeUndefined();
+  for (const view of [feed, resolveIdentity(undefined)]) {
+    const { contact, issue } = managerHeader(studio, view);
+    expect(contact?.name).toBe("Pine");
+    expect(contact?.picture).toBeUndefined();
+    expect(issue).toBe(false);
+  }
+  expect(managerHeader({ ...studio, bots: [] }, feed).issue).toBe(true);
 });

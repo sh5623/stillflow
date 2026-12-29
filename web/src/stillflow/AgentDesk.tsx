@@ -35,7 +35,15 @@ import {
   type Command,
 } from "./continuity";
 import { Paths, Ready, Steps } from "./Welcome";
-import { useOrca, forProfile, appearance, Status } from "./OrcaStatus";
+import { ReviewerOptions, useReviewer, reviewLabel } from "./ReviewerOptions";
+import {
+  managerLabel,
+  ManagerPresence,
+  useOrca,
+  forProfile,
+  appearance,
+  Status,
+} from "./OrcaStatus";
 import { DeliveryStatus, RecordStatusBadge } from "./DeliveryStatus";
 import "./agent.css";
 
@@ -71,7 +79,44 @@ type ConfigProps = Omit<Props, "p"> & {
   saved: (id: string) => void;
   connect: () => void;
 };
-function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
+function Setup(props: ConfigProps) {
+  const { p, hub, route } = props;
+  const [provider, setProvider] = useState<Provider>(
+    p?.provider ?? (route === "existing" ? "orca" : (hub.state.installed[0] ?? "claude")),
+  );
+  const bots = hub.state.bots ?? [];
+  const [managerKey, selectManager] = useState(
+    p?.provider === "orca" ? (p.managerKey ?? "") : bots.length === 1 ? bots[0]!.key : "",
+  );
+  const reviewer = useReviewer(provider, p);
+  const content = (
+    <ProfileEditor {...props} {...{ provider, setProvider, managerKey, selectManager, reviewer }} />
+  );
+  return hub.state.bots?.length ? (
+    <ManagerPresence managerKey={provider === "orca" ? managerKey : ""}>{content}</ManagerPresence>
+  ) : (
+    content
+  );
+}
+function ProfileEditor({
+  p,
+  run,
+  l,
+  hub,
+  connect,
+  saved,
+  provider,
+  setProvider,
+  managerKey,
+  selectManager,
+  reviewer,
+}: ConfigProps & {
+  provider: Provider;
+  setProvider: (p: Provider) => void;
+  managerKey: string;
+  selectManager: (id: string) => void;
+  reviewer: ReturnType<typeof useReviewer>;
+}) {
   const templates = [
     [
       "coordinator",
@@ -115,16 +160,12 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
       setImageToken(result.imageToken);
     }
   }
-  const [provider, setProvider] = useState<Provider>(
-    p?.provider ?? (route === "existing" ? "orca" : (hub.state.installed[0] ?? "claude")),
-  );
   const [template, setTemplate] = useState(p?.template ?? (templates[0][0] as string));
   const [purpose, setPurpose] = useState(p?.purpose ?? templates[0][2]);
   const [supplement, addRole] = useState(p?.provider === "orca" && !!p.purpose);
   const [token, choose] = useState("");
   const [project, assign] = useState(p?.project ?? "");
-  const [model, pickModel] = useState(p?.model ?? "");
-  const [effort, pickEffort] = useState(p?.effort ?? "");
+  const { model, effort } = reviewer.options;
   const [models, setModels] = useState<NonNullable<Response["models"]>>([]);
   const { identity, refresh } = useOrca();
   const [requested, requestSent] = useState(false);
@@ -134,15 +175,13 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
   const signature = JSON.stringify([provider, model.trim(), effort]);
   const isOrca = provider === "orca";
   const syncing = isOrca && follow;
-  const live = syncing && connection.status === "connected" && !!connection.name;
+  const live = syncing && !!managerKey && connection.status === "connected" && !!connection.name;
   const displayName = (live ? connection.name : name) || "agent";
   const canSave = isOrca
-    ? hub.state.orca && (connection.status === "connected" || connection.status === "mismatch")
+    ? hub.state.orca &&
+      !!managerKey &&
+      (connection.status === "connected" || connection.status === "mismatch")
     : !!name.trim();
-  const available = models.find((m) => m.id === model)?.efforts;
-  const effortOptions = (
-    available?.length ? available : ["low", "medium", "high", "xhigh", "max"]
-  ).filter((k) => ["low", "medium", "high", "xhigh", "max"].includes(k));
   const missing = !p?.project && !token && !isOrca;
   return (
     <form
@@ -154,6 +193,7 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
             op: "save",
             id: p?.id ?? "",
             provider,
+            ...(isOrca ? { managerKey } : {}),
             template,
             model,
             effort,
@@ -185,20 +225,33 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
       </div>
       {isOrca && (
         <>
-          <Status
-            p={p}
-            l={l}
-            onLink={
-              p?.provider === "orca" && !requested
-                ? () =>
-                    void run({ op: "slack", id: p.id }, () => {
-                      requestSent(true);
-                      refresh();
-                    })
-                : undefined
-            }
-          />
-          {p?.provider === "orca" && <SlackTracking p={p} l={l} />}
+          <label>
+            {l("담당 봇", "Assigned bot")}
+            <select value={managerKey} onChange={(e) => selectManager(e.target.value)}>
+              <option value="">{l("봇 선택", "Select a bot")}</option>
+              {hub.state.bots?.map((b) => (
+                <option key={b.key} value={b.key}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          {managerKey && (
+            <Status
+              p={p}
+              l={l}
+              onLink={
+                p?.provider === "orca" && !requested
+                  ? () =>
+                      void run({ op: "slack", id: p.id }, () => {
+                        requestSent(true);
+                        refresh();
+                      })
+                  : undefined
+              }
+            />
+          )}
+          {managerKey && p?.provider === "orca" && <SlackTracking p={p} l={l} />}
           {requested && connection.status === "connected" && connection.slack === false && (
             <small>
               {l(
@@ -313,8 +366,8 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
       <small>
         {isOrca
           ? l(
-              "초안 작성은 폴더 없이 가능합니다. 새 세션에 자동으로 전달하려면 폴더를 선택하세요.",
-              "You can draft without a folder. Choose one for automatic session delivery.",
+              "폴더를 비우면 모든 프로젝트를 맡습니다. 특정 폴더만 맡기려면 선택하세요.",
+              "Leave blank for all projects or choose a folder to limit the bot’s scope.",
             )
           : l(
               "폴더 하나에 담당자 한 명을 연결합니다. 선택한 프로젝트 안에 파일을 만들지 않습니다.",
@@ -333,8 +386,6 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
               onClick={() => {
                 if (key === provider) return;
                 setProvider(key);
-                pickModel("");
-                pickEffort("");
                 setModels([]);
                 testedWith("");
               }}
@@ -347,30 +398,30 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
         <div className="ag-call">
           <p>
             {l(
-              "기존 봇의 홈 대화와 기억을 사용합니다. 모델과 Slack 프로필은 Orca에서 관리합니다.",
-              "Use the bot’s existing home chat and memory. Manage its model and Slack identity in Orca.",
+              "모델과 effort는 Orca에서 관리합니다. 예약 업무마다 별도 설정을 쓸 수 있습니다. 표시할 업무를 바꿔도 담당 봇은 유지됩니다.",
+              "Orca controls the model and effort. Individual automations can override them. Changing visible activity keeps this assignment.",
             )}
           </p>
           {!hub.state.orca && (
             <button className="sf-soft" type="button" onClick={connect}>
-              {l("출처에서 프로필 연결", "Connect a profile in Sources")}
+              {l("연결 상태 확인", "Check connection")}
             </button>
           )}
           {connection.status === "mismatch" && (
             <p className="sf-danger">
               {l(
-                "출처에서 다른 봇을 선택했습니다. 저장할 때 연결 대상 변경을 확인하세요.",
-                "A different bot was selected in Sources. Confirm the change when saving.",
+                "다른 담당 봇을 선택했습니다. 저장할 때 변경을 확인하세요.",
+                "A different manager is selected. Confirm the change when saving.",
               )}
             </p>
           )}
-          {!syncing && connection.status === "connected" && (
+          {!syncing && managerKey && connection.status === "connected" && (
             <button
               type="button"
               className="sf-soft"
               onClick={() =>
                 void run(
-                  { op: "importProfile" },
+                  { op: "importProfile", managerKey },
                   upload,
                   l(
                     "저장 전 가져온 프로필을 검토하세요.",
@@ -436,79 +487,24 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
               )}
             </p>
           )}
-          <details className="ag-advanced" open={!!p?.model || !!p?.effort}>
-            <summary>
-              {l("모델과 Effort", "Model and effort")} · {model || l("CLI 기본값", "CLI default")}
-              {effort && " / " + effort}
-            </summary>
-            <div className="ag-pair">
-              <label>
-                {l("모델", "Model")}
-                <input
-                  maxLength={80}
-                  list="ag-models"
-                  value={model}
-                  placeholder={l("CLI 기본값", "CLI default")}
-                  onChange={(e) => {
-                    pickModel(e.target.value);
-                    pickEffort("");
-                  }}
-                />
-              </label>
-              <datalist id="ag-models">
-                {models.map((m) => (
-                  <option key={m.id} value={m.id} />
-                ))}
-              </datalist>
-              <label>
-                Effort
-                <select value={effort} onChange={(e) => pickEffort(e.target.value)}>
-                  <option value="">{l("기본값", "Default")}</option>
-                  {effortOptions.map((level) => (
-                    <option key={level} value={level}>
-                      {level}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+          <ReviewerOptions
+            key={provider}
+            {...reviewer}
+            l={l}
+            models={models}
+            expanded={!!p?.model || !!p?.effort}
+          >
             {hub.state.orca && (
-              <div className="ag-row">
-                <button
-                  className="sf-soft"
-                  type="button"
-                  onClick={() =>
-                    void run({ op: "models", provider }, (r) => {
-                      setModels(r.models ?? []);
-                      if (r.models?.length) pickEffort("");
-                    })
-                  }
-                >
-                  {l("Orca에서 모델 목록 확인", "List models from Orca")}
-                </button>
-                {models.length > 0 && (
-                  <select
-                    aria-label={l("모델 선택", "Select a model")}
-                    value={model}
-                    onChange={(e) => {
-                      pickModel(e.target.value);
-                      pickEffort("");
-                    }}
-                  >
-                    <option value="">{l("기본값", "Default")}</option>
-                    {models.map((m) => (
-                      <option key={m.id}>{m.id}</option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            )}{" "}
-            <small>
-              {l(
-                "모델 ID를 직접 적거나 비워 두세요. 지원하는 effort는 모델마다 다릅니다.",
-                "Enter a model ID or leave it blank. Effort support varies by model.",
-              )}
-            </small>
+              <button
+                className="sf-soft"
+                type="button"
+                onClick={() =>
+                  void run({ op: "models", provider }, (r) => setModels(r.models ?? []))
+                }
+              >
+                {l("Orca에서 모델 목록 확인", "List models from Orca")}
+              </button>
+            )}
             <button
               type="button"
               className="sf-soft"
@@ -530,7 +526,7 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
                 {l("시험 응답 확인", "Test response received")}
               </span>
             )}
-          </details>
+          </ReviewerOptions>
           <label>{l("역할 템플릿", "Role template")}</label>
           <div className="ag-choices">
             {templates.map(([key, title, value]) => (
@@ -583,28 +579,38 @@ function Setup({ p, run, l, hub, connect, saved, route }: ConfigProps) {
           </summary>
           <p>
             {l(
-              "저장한 설정으로 Orca 봇 생성 카드를 요청할 수 있습니다. 기존 봇이 없다면 Orca에서 첫 봇을 만드세요. 사진은 프로필 폴더의 avatar.png를 선택합니다. Orca에서 생성과 Slack 연결을 승인한 후 출처 설정에서 새 봇을 선택해 이 프로필에 연결하세요. 프로필에서 Slack 질문 연결 안내를 검토하세요.",
-              "Request an Orca bot creation card with saved settings. If needed, create your first bot in Orca. Choose avatar.png in the profile folder and approve the Slack connection there. Select that bot in Sources and switch this profile to it. Review Slack question tracking in Profile.",
+              "저장한 설정으로 Orca 봇 생성 카드를 요청할 수 있습니다. 기존 봇이 없다면 Orca에서 첫 봇을 만드세요. 사진은 프로필 폴더의 avatar.png를 선택합니다. Orca에서 생성과 Slack 연결을 승인한 후 프로필에서 새 담당 봇을 선택하세요. 프로필에서 Slack 질문 연결 안내를 검토하세요.",
+              "Request an Orca bot creation card with saved settings. If needed, create your first bot in Orca. Choose avatar.png in the profile folder and approve the Slack connection there. Choose that bot in this profile. Review Slack question tracking in Profile.",
             )}
           </p>
-          {hub.state.orca && (
-            <button
-              type="button"
-              className="sf-soft"
-              onClick={() =>
-                void run(
-                  { op: "offer", id: p.id },
-                  undefined,
-                  l(
-                    "Orca 홈 대화에서 생성 카드를 확인하세요.",
-                    "Check the Orca home chat for the creation card.",
-                  ),
-                )
-              }
-            >
-              {l("저장한 프로필로 생성 요청", "Request creation with saved profile")}
-            </button>
-          )}
+          <label>
+            {l("생성 카드를 요청할 봇", "Ask this bot for a creation card")}
+            <select value={managerKey} onChange={(e) => selectManager(e.target.value)}>
+              <option value="">{l("봇 선택", "Select a bot")}</option>
+              {hub.state.bots?.map((b) => (
+                <option key={b.key} value={b.key}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="sf-soft"
+            disabled={!managerKey}
+            onClick={() =>
+              void run(
+                { op: "offer", id: p.id, managerKey },
+                undefined,
+                l(
+                  "Orca 홈 대화에서 생성 카드를 확인하세요.",
+                  "Check the Orca home chat for the creation card.",
+                ),
+              )
+            }
+          >
+            {l("저장한 프로필로 생성 요청", "Request creation with saved profile")}
+          </button>
         </details>
       )}
       <div className="ag-actions ag-save">
@@ -686,6 +692,139 @@ function Delivery({ p, run, hub, l }: { p: Profile; run: Run; hub: Hub; l: Local
   );
 }
 
+function ProjectReview({ p, run, l, hub }: Props) {
+  const [inputs, selectInputs] = useState<Target[]>(() =>
+    hub.state.installed.filter((t) => t === p.provider),
+  );
+  const installed = hub.state.installed.includes(p.provider as Target);
+  const cfg = p.learning;
+  const label = providerName(p.provider);
+  const status = cfg?.state;
+  const notes: Record<string, string> = {
+    ready: l(
+      "새 세션을 시작하세요. 도구의 /hooks에서 최초 신뢰 확인이 필요할 수 있어요.",
+      "Start a new session. Your CLI may need trust confirmation in /hooks.",
+    ),
+    disconnected: l("세션 훅 연결을 확인하세요.", "Check session hook registration."),
+    reviewing: l(
+      "결과와 기존 기준을 대조하고 있어요.",
+      "Checking the result against existing rules.",
+    ),
+    none: l("최근 검토에서 새로 남길 기준이 없었어요.", "No new guideline in the last review."),
+    duplicate: l(
+      "이미 검토한 내용이라 다시 묻지 않았어요.",
+      "Already reviewed. No duplicate suggestion.",
+    ),
+    proposed: l("검토할 기준을 제안했어요.", "A proposal is ready for review."),
+    auth: l(
+      "검토 도구에서 로그인한 뒤 다시 연결하세요.",
+      "Sign in with the reviewing tool, then reconnect.",
+    ),
+    failed: l(
+      "검토를 마치지 못했어요. 이전 결과를 다시 전송하지 않습니다.",
+      "Review did not finish. The previous result won’t be resent.",
+    ),
+  };
+  return (
+    <div className="ag-call sf-project-review">
+      <div className="ag-row">
+        <strong>{l("프로젝트 학습", "Project learning")}</strong>
+        <small>{cfg && !p.botManaged ? label + " · " + cfg.today + "/3" : l("꺼짐", "Off")}</small>
+      </div>
+      <p>
+        {p.botManaged
+          ? l(
+              "기존 봇이 담당하고 있어 별도 학습은 멈춰 있어요.",
+              "Your bot owns this work. Local review is paused.",
+            )
+          : cfg
+            ? cfg.queued
+              ? l(
+                  "새 결과를 받았습니다. 2분 동안 추가 결과가 없으면 검토합니다.",
+                  "A result is ready. Review starts after two quiet minutes.",
+                )
+              : notes[status ?? "ready"]
+            : l(
+                "연결한 도구에서 이 폴더의 결과를 검토하고 다음 일에 쓸 기준만 제안합니다.",
+                "Review results from this folder and suggest reusable rules.",
+              )}
+      </p>
+      {!p.botManaged && (
+        <small>
+          {label} · {reviewLabel(p, l)}
+        </small>
+      )}
+      {!cfg && !p.botManaged && (
+        <>
+          {p.sharingPaused && (
+            <small>
+              {l(
+                "이전 자동 연결을 껐어요. 검토할 도구를 다시 선택하세요.",
+                "Previous sharing is off. Choose which tools to review.",
+              )}
+            </small>
+          )}
+          {!installed ? (
+            <small>
+              {l("검토 도구가 설치되어 있지 않아요.", "The reviewer CLI is unavailable.")}
+            </small>
+          ) : (
+            <div className="ag-choices">
+              {hub.state.installed.map((tool) => (
+                <button
+                  key={tool}
+                  type="button"
+                  aria-pressed={inputs.includes(tool)}
+                  onClick={() =>
+                    selectInputs((prev) =>
+                      prev.includes(tool) ? prev.filter((t) => t !== tool) : [...prev, tool],
+                    )
+                  }
+                >
+                  {providerName(tool)} {l("결과", "results")}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {cfg && (
+        <small>
+          {cfg.tools.map(providerName).join(" · ")}
+          {cfg.checked > 0 && " · " + new Date(cfg.checked * 1000).toLocaleString()}
+        </small>
+      )}
+      <div className="ag-actions">
+        {cfg?.queued && !p.botManaged && (
+          <button className="sf-solid" onClick={() => void run({ op: "reviewNow", id: p.id })}>
+            {l("지금 검토", "Review now")}
+          </button>
+        )}
+        {(!p.botManaged || cfg) && (
+          <button
+            className="sf-soft"
+            disabled={!cfg && (!installed || !inputs.length)}
+            onClick={() =>
+              void run(
+                { op: "learning", id: p.id, enable: !cfg, inputs },
+                undefined,
+                cfg
+                  ? l(
+                      "학습을 껐어요. 이전에 연결한 세션과 기록은 유지됩니다.",
+                      "Learning stopped. Earlier connections and records remain.",
+                    )
+                  : l("학습 연결을 설정했어요.", "Learning configured."),
+              )
+            }
+          >
+            {cfg ? l("자동 학습 끄기", "Stop learning") : l("학습 켜기", "Enable learning")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run: Run }) {
   const [edit, setEdit] = useState(false);
   const [value, write] = useState(r.text);
@@ -704,6 +843,28 @@ function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run:
         </strong>
         <small>{new Date(r.created * 1000).toLocaleDateString()}</small>
       </div>
+      {r.status === "candidate" && r.evidence && (
+        <div className="sf-review-proof">
+          <small>
+            {r.sourceTool && providerName(r.sourceTool)} ·{" "}
+            {l("결과에서 확인한 근거", "Evidence from the result")}
+          </small>
+          <p>{r.evidence}</p>
+          {r.replaces && (
+            <>
+              <small>{l("기존 기준", "Current guideline")}</small>
+              <p>{p.records.find((it) => it.id === r.replaces)?.text ?? l("변경됨", "Changed")}</p>
+            </>
+          )}
+          <h4>{r.question ?? l("이 기준을 다음에도 적용할까요?", "Use this on future tasks?")}</h4>
+        </div>
+      )}
+      {r.status === "rule" && r.evidence && (
+        <details>
+          <summary>{l("처음 제안한 근거", "Original evidence")}</summary>
+          <p>{r.evidence}</p>
+        </details>
+      )}
       {edit ? (
         <textarea rows={3} maxLength={400} value={value} onChange={(e) => write(e.target.value)} />
       ) : (
@@ -733,10 +894,12 @@ function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run:
                 )
               }
             >
-              {l("프로젝트 기준으로 저장", "Save as guideline")}
+              {r.replaces
+                ? l("기준 변경 승인", "Approve revision")
+                : l("프로젝트 기준으로 저장", "Save as guideline")}
             </button>
             <button className="sf-soft" onClick={() => void decide("skip")}>
-              {l("이번만", "Just once")}
+              {r.replaces ? l("기존 기준 유지", "Keep existing") : l("이번만", "Just once")}
             </button>
           </>
         )}
@@ -752,8 +915,15 @@ function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run:
               write(r.text);
             }}
           >
-            {edit ? l("수정 취소", "Cancel") : l("수정", "Edit")}
+            {edit
+              ? l("수정 취소", "Cancel")
+              : r.status === "candidate" && r.question
+                ? l("내 답변으로 수정", "Answer in my words")
+                : l("수정", "Edit")}
           </button>
+        )}
+        {r.status === "rule" && Date.now() / 1000 - (r.reviewedAt ?? r.created) >= 30 * 86400 && (
+          <button onClick={() => void decide("keep")}>{l("계속 사용", "Keep using")}</button>
         )}
         {r.status === "rule" && (
           <button onClick={() => void decide("revoke")}>{l("기준 철회", "Revoke")}</button>
@@ -802,8 +972,9 @@ export function Review({
   record,
   profile,
 }: Props & { record?: string | undefined; profile?: () => void }) {
+  p = appearance(p, useOrca().identity);
   const focus = p.records.find(
-    (r) => r.id === record && (p.provider !== "orca" || r.kind === "handoff"),
+    (r) => r.id === record && ((!p.botManaged && p.provider !== "orca") || r.kind === "handoff"),
   );
   const [text, setText] = useState("");
   const history = p.records.filter(
@@ -849,47 +1020,55 @@ export function Review({
           <Status p={p} l={l} />
           <SlackTracking p={p} l={l} />
           {l(
-            "기존 봇의 인터뷰는 내 차례의 나중에 검토에서 보세요. 답변은 원래 대화에서 합니다. 남은 일은 업무 상세의 더보기에서 메모로 남길 수 있습니다.",
+            "기억과 인터뷰는 기존 봇이 관리합니다. Stillflow는 자동으로 같은 일을 다시 검토하지 않아요.",
             "The bot manages interviews and guidelines. Open Your turn and reply in the original conversation. Open More actions on a task to prepare a note for later.",
           )}
         </div>
       ) : (
         <>
-          <h3>{l("다음에도 이 기준을 쓸까요?", "Use this next time?")}</h3>
-          <p>
-            {l(
-              "여러 번 확인된 사실이나 직접 정한 기준만 남기세요. 이번 일의 승인이나 권한은 따로 관리합니다.",
-              "Keep verified facts and intentional preferences. Approvals and permissions do not carry over.",
-            )}
-          </p>
-          {group(l("확인할 후보", "Review candidates"), pendingOf(p))}
-          <div className="ag-compose">
-            <textarea
-              placeholder={l("재사용할 기준을 직접 제안해도 돼요.", "Suggest a reusable guideline")}
-              aria-label={l("기준 제안", "Suggest a guideline")}
-              maxLength={400}
-              rows={2}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
-            <button
-              className="sf-soft"
-              disabled={!text.trim()}
-              onClick={() =>
-                void run(
-                  { op: "record", id: p.id, kind: "candidate", text },
-                  () => setText(""),
-                  l(
-                    "후보를 확인하세요. 같은 제안은 중복 저장하지 않습니다.",
-                    "Review the proposal. Duplicates are not stored.",
-                  ),
-                )
-              }
-            >
-              {l("후보 추가", "Add candidate")}
-            </button>
-          </div>
-          {group(l("프로젝트 기준", "Project guidelines"), rulesOf(p))}
+          <ProjectReview p={p} run={run} l={l} hub={hub} />
+          {!p.botManaged && (
+            <>
+              <h3>{l("다음에도 이 기준을 쓸까요?", "Use this next time?")}</h3>
+              <p>
+                {l(
+                  "여러 번 확인된 사실이나 직접 정한 기준만 남기세요. 이번 일의 승인이나 권한은 따로 관리합니다.",
+                  "Keep verified facts and intentional preferences. Approvals and permissions do not carry over.",
+                )}
+              </p>
+              {group(l("확인할 후보", "Review candidates"), pendingOf(p))}
+              <div className="ag-compose">
+                <textarea
+                  placeholder={l(
+                    "재사용할 기준을 직접 제안해도 돼요.",
+                    "Suggest a reusable guideline",
+                  )}
+                  aria-label={l("기준 제안", "Suggest a guideline")}
+                  maxLength={400}
+                  rows={2}
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                <button
+                  className="sf-soft"
+                  disabled={!text.trim()}
+                  onClick={() =>
+                    void run(
+                      { op: "record", id: p.id, kind: "candidate", text },
+                      () => setText(""),
+                      l(
+                        "후보를 확인하세요. 같은 제안은 중복 저장하지 않습니다.",
+                        "Review the proposal. Duplicates are not stored.",
+                      ),
+                    )
+                  }
+                >
+                  {l("후보 추가", "Add candidate")}
+                </button>
+              </div>
+            </>
+          )}
+          {!p.botManaged && group(l("프로젝트 기준", "Project guidelines"), rulesOf(p))}
           {!!p.pins?.length && (
             <section>
               <h3>{l("이 프로젝트에 연결한 기억", "Knowledge linked to this project")}</h3>
@@ -935,26 +1114,26 @@ export function Review({
         l("인계 대기", "Waiting for handoff"),
         p.records.filter((r) => r.status === "queued"),
       )}
-      {p.project ? (
-        <Delivery {...{ p, run, l, hub }} />
-      ) : (
+      {p.provider === "orca" ? (
         <section className="ag-call ag-project">
           <div>
-            <h3>{l("새 세션에 자동 전달", "Automatic context")}</h3>
+            <h3>{p.project || l("모든 프로젝트", "All projects")}</h3>
             <p>
               {l(
-                "프로젝트 폴더를 선택하면 그 폴더에서 시작하는 세션에 인계를 전달할 수 있습니다.",
-                "Choose a project folder to deliver handoffs to new sessions started there.",
+                "모델과 effort는 Orca가 관리합니다. 예약 업무에는 개별 설정이 적용될 수 있어요.",
+                "Orca manages model and effort. Scheduled work can have its own settings.",
               )}
             </p>
           </div>
           {profile && (
             <button type="button" className="sf-soft" onClick={profile}>
-              <FolderOpen />
+              <Settings2 />
               {l("프로필 열기", "Open profile")}
             </button>
           )}
         </section>
+      ) : (
+        !p.botManaged && <Delivery {...{ p, run, l, hub }} />
       )}
       {group(l("이전 기록", "History"), history)}
     </div>
@@ -979,7 +1158,12 @@ function Handoff({
   const connection = forProfile(useOrca().identity, p);
   const canSend = !external || connection.status === "connected";
   const enabled =
-    !!target && !hub.error && p.enabled.includes(target) && hub.state.hooks.includes(target);
+    !!target &&
+    !p.botManaged &&
+    !external &&
+    !hub.error &&
+    p.enabled.includes(target) &&
+    hub.state.hooks.includes(target);
   const name = target ? providerName(target) : l("AI", "AI");
   const oversized = new TextEncoder().encode(input.trim()).length > 5400;
   const deliver = (copyNow: boolean) =>
@@ -1117,72 +1301,74 @@ function Handoff({
           "Copied and queued notes appear in this task’s handoff history.",
         )}
       </small>
-      <details className="ag-advanced">
-        <summary>
-          {l(
-            "선택 사항 · " + p.name + "에게 메모 정리 요청",
-            "Optional · ask " + p.name + " to refine the note",
-          )}
-        </summary>
-        {external ? (
-          <>
-            <Status p={p} l={l} />
+      {(external || !p.botManaged) && (
+        <details className="ag-advanced">
+          <summary>
+            {l(
+              "선택 사항 · " + p.name + "에게 메모 정리 요청",
+              "Optional · ask " + p.name + " to refine the note",
+            )}
+          </summary>
+          {external ? (
+            <>
+              <Status p={p} l={l} />
+              <p>
+                {l(
+                  "확인 후 기존 봇의 홈 대화에 보냅니다. 봇은 기존 권한으로 동작할 수 있습니다.",
+                  "Confirm before sending to the existing home chat. The bot can act with its permissions.",
+                )}
+              </p>
+            </>
+          ) : (
             <p>
               {l(
-                "확인 후 기존 봇의 홈 대화에 보냅니다. 봇은 기존 권한으로 동작할 수 있습니다.",
-                "Confirm before sending to the existing home chat. The bot can act with its permissions.",
+                "이 내용과 아래 역할, 승인한 기준을 로그인한 CLI에 보냅니다. 사용량이 발생할 수 있습니다.",
+                "Sends this text, role and approved guidance to your signed-in CLI. Usage charges may apply.",
               )}
             </p>
-          </>
-        ) : (
-          <p>
-            {l(
-              "이 내용과 아래 역할, 승인한 기준을 로그인한 CLI에 보냅니다. 사용량이 발생할 수 있습니다.",
-              "Sends this text, role and approved guidance to your signed-in CLI. Usage charges may apply.",
-            )}
-          </p>
-        )}
-        <p>{p.purpose}</p>
-        {rulesOf(p).map((r) => (
-          <p key={r.id}>{r.text}</p>
-        ))}
-        {p.pins
-          ?.filter((pin) => pin.current)
-          .map((pin) => (
-            <p key={pin.id}>{pin.text}</p>
-          ))}
-        <button
-          type="button"
-          className="sf-soft"
-          disabled={!input.trim() || !canSend || queued}
-          onClick={() => void draft()}
-        >
-          {l(
-            providerName(p.provider) + "에 초안 요청",
-            "Request draft from " + providerName(p.provider),
           )}
-        </button>
-        {previous && (
+          <p>{p.purpose}</p>
+          {rulesOf(p).map((r) => (
+            <p key={r.id}>{r.text}</p>
+          ))}
+          {p.pins
+            ?.filter((pin) => pin.current)
+            .map((pin) => (
+              <p key={pin.id}>{pin.text}</p>
+            ))}
           <button
-            onClick={() => {
-              setInput(previous);
-              undo(undefined);
-              setCandidate("");
-            }}
+            type="button"
+            className="sf-soft"
+            disabled={!input.trim() || !canSend || queued}
+            onClick={() => void draft()}
           >
-            {l("이전 메모로 복원", "Restore previous note")}
-          </button>
-        )}
-        {queued && (
-          <small>
             {l(
-              "요청이 접수되었습니다. Orca에서 확인하세요.",
-              "Request accepted. Check the reply in Orca.",
+              providerName(p.provider) + "에 초안 요청",
+              "Request draft from " + providerName(p.provider),
             )}
-          </small>
-        )}
-      </details>
-      {candidate && !external && (
+          </button>
+          {previous && (
+            <button
+              onClick={() => {
+                setInput(previous);
+                undo(undefined);
+                setCandidate("");
+              }}
+            >
+              {l("이전 메모로 복원", "Restore previous note")}
+            </button>
+          )}
+          {queued && (
+            <small>
+              {l(
+                "요청이 접수되었습니다. Orca에서 확인하세요.",
+                "Request accepted. Check the reply in Orca.",
+              )}
+            </small>
+          )}
+        </details>
+      )}
+      {candidate && !external && !p.botManaged && (
         <div className="ag-compose">
           <h3>{l("다음에도 쓸 수 있는 기준", "Suggested guideline")}</h3>
           <small>
@@ -1224,6 +1410,19 @@ function Handoff({
   );
 }
 
+function BoundManager({
+  managerKey,
+  children,
+}: {
+  managerKey: string | undefined;
+  children: React.ReactNode;
+}) {
+  return managerKey ? (
+    <ManagerPresence managerKey={managerKey}>{children}</ManagerPresence>
+  ) : (
+    children
+  );
+}
 export default function AgentDesk({
   hub,
   start,
@@ -1238,7 +1437,7 @@ export default function AgentDesk({
   connect: () => void;
 }) {
   const orca = useOrca();
-  const profiles = hub.state.profiles.map((p) => appearance(p, orca.identity));
+  const profiles = hub.state.profiles.map((p) => managerLabel(p, hub.state, orca.identity));
   const initial = initialProfile(profiles, start);
   const [selected, setSelected] = useState(initial?.id ?? "");
   const [route, setRoute] = useState(start.setupRoute);
@@ -1392,68 +1591,70 @@ export default function AgentDesk({
                 (hub.error ? l("프로필을 읽지 못했습니다.", "Unable to read profiles.") : "")}
           </div>
         )}
-        <fieldset disabled={busy} className="ag-body" key={(p?.id ?? "new") + tab}>
-          {chooseFirst ? (
-            <div className="ag-content">
-              <h2>
-                {l("어느 프로젝트에 인계할까요?", "Which project should receive this handoff?")}
-              </h2>
-              <p>
-                {l(
-                  "프로필을 선택한 뒤 내용을 검토하세요. 전송 전까지 AI에게 공유하지 않습니다.",
-                  "Select a profile and review the text. Nothing is shared with an AI until you send it.",
-                )}
-              </p>
-              {profiles.map((a) => (
-                <button className="sf-soft" key={a.id} onClick={() => pick(a.id)}>
-                  {a.name} · {a.project || "Orca"}
-                  <ArrowRight />
-                </button>
-              ))}
-            </div>
-          ) : !ready && !route ? (
-            <div className="ag-content">
-              <Steps step={0} l={l} />
-              <h2>{l("담당 agent를 정해 보세요", "Choose a manager")}</h2>
-              <Paths
-                available={hub.state.orca}
+        <BoundManager managerKey={tab === "setup" && !justCreated ? undefined : p?.managerKey}>
+          <fieldset disabled={busy} className="ag-body" key={(p?.id ?? "new") + tab}>
+            {chooseFirst ? (
+              <div className="ag-content">
+                <h2>
+                  {l("어느 프로젝트에 인계할까요?", "Which project should receive this handoff?")}
+                </h2>
+                <p>
+                  {l(
+                    "프로필을 선택한 뒤 내용을 검토하세요. 전송 전까지 AI에게 공유하지 않습니다.",
+                    "Select a profile and review the text. Nothing is shared with an AI until you send it.",
+                  )}
+                </p>
+                {profiles.map((a) => (
+                  <button className="sf-soft" key={a.id} onClick={() => pick(a.id)}>
+                    {a.name} · {a.project || "Orca"}
+                    <ArrowRight />
+                  </button>
+                ))}
+              </div>
+            ) : !ready && !route ? (
+              <div className="ag-content">
+                <Steps step={0} l={l} />
+                <h2>{l("담당 agent를 정해 보세요", "Choose a manager")}</h2>
+                <Paths
+                  available={hub.state.orca}
+                  l={l}
+                  choose={(choice) => {
+                    if (choice === "board") exit();
+                    else setRoute(choice);
+                  }}
+                />
+              </div>
+            ) : ready && justCreated ? (
+              <Ready
+                title={ready.p.name}
+                external={ready.p.provider === "orca"}
+                profile={ready.p}
                 l={l}
-                choose={(choice) => {
-                  if (choice === "board") exit();
-                  else setRoute(choice);
+                start={exit}
+                delivery={() => jump("review")}
+              />
+            ) : !ready || tab === "setup" ? (
+              <Setup
+                route={route}
+                p={hub.state.profiles.find((profile) => profile.id === selected)}
+                l={l}
+                hub={hub}
+                run={run}
+                connect={connect}
+                saved={(id) => {
+                  created(!p && !!id && carried.tab !== "handoff");
+                  if (!id) setRoute(undefined);
+                  setSelected(id);
+                  setTab(id ? (carried.tab === "handoff" ? "handoff" : "review") : "setup");
                 }}
               />
-            </div>
-          ) : ready && justCreated ? (
-            <Ready
-              title={ready.p.name}
-              external={ready.p.provider === "orca"}
-              profile={ready.p}
-              l={l}
-              start={exit}
-              delivery={() => jump("review")}
-            />
-          ) : !ready || tab === "setup" ? (
-            <Setup
-              route={route}
-              p={hub.state.profiles.find((profile) => profile.id === selected)}
-              l={l}
-              hub={hub}
-              run={run}
-              connect={connect}
-              saved={(id) => {
-                created(!p && !!id && carried.tab !== "handoff");
-                if (!id) setRoute(undefined);
-                setSelected(id);
-                setTab(id ? (carried.tab === "handoff" ? "handoff" : "review") : "setup");
-              }}
-            />
-          ) : tab === "review" ? (
-            <Review {...ready} record={carried.record} profile={() => jump("setup")} />
-          ) : (
-            <Handoff {...ready} start={carried} jump={(key) => setTab(key)} />
-          )}
-        </fieldset>
+            ) : tab === "review" ? (
+              <Review {...ready} record={carried.record} profile={() => jump("setup")} />
+            ) : (
+              <Handoff {...ready} start={carried} jump={(key) => setTab(key)} />
+            )}
+          </fieldset>
+        </BoundManager>
       </div>
     </section>
   );

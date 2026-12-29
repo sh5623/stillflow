@@ -73,15 +73,22 @@ struct SlackLedger: Codable, Sendable {
   func find(_ key: String, now: Int) -> (message: SlackMessage, answered: Bool)? {
     let matches = records.filter { $0.key == key }
     guard matches.count == 1, let r = matches.first, let m = SlackMessage(r.reference),
-      records.filter({ $0.reference == r.reference }).count == 1,
+      records.filter({ SlackMessage($0.reference) == m }).count == 1,
       m.millis <= now + 60_000, m.millis > now - Self.lifetime
     else { return nil }
-    return (
-      m,
-      r.answer.flatMap(SlackMessage.init).map {
-        $0.millis <= now + 60_000 && $0.isLaterReply(to: m)
-      } == true
-    )
+    guard let answer = r.answer else { return (m, false) }
+    guard let reply = SlackMessage(answer), reply.millis <= now + 60_000, reply.isLaterReply(to: m)
+    else { return nil }
+    return (m, true)
+  }
+  func sharedThread(_ message: SlackMessage, now: Int) -> Bool {
+    records.contains { record in
+      guard record.answer == nil, let other = SlackMessage(record.reference),
+        other != message, other.millis > now - Self.lifetime
+      else { return false }
+      return other.team == message.team && other.channel == message.channel
+        && other.root == message.root
+    }
   }
   mutating func apply(_ args: [String], now: Int) throws {
     guard let op = args.first else { throw Failure.invalid }

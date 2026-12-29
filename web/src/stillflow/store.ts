@@ -6,7 +6,7 @@ export const storeKey = "stillflow.library.v1";
 export async function readBook() {
   const raw = desktop ? await request<string | null>("library") : localStorage.getItem(storeKey);
   const book = parseBook(raw);
-  if (raw === null) book.language = "en";
+  if (raw === null) book.language = navigator.language.toLowerCase().startsWith("ko") ? "ko" : "en";
   return book;
 }
 export async function writeBook(book: Book) {
@@ -16,6 +16,16 @@ export async function writeBook(book: Book) {
 }
 
 export type SourceSettings = {
+  installed?: ("claude" | "codex")[];
+  botNames?: Record<string, string>;
+  learningSetup?: {
+    token: string;
+    provider: "claude" | "codex";
+    inputs: ("claude" | "codex")[];
+    model: string;
+    effort: string;
+  };
+  useExisting?: boolean;
   claude: boolean;
   codex: boolean;
   orcaAgents: boolean;
@@ -25,6 +35,8 @@ export type SourceSettings = {
   ledgers: boolean;
   folder: string;
   manage?: boolean;
+  fresh?: boolean;
+  writeLocked?: boolean;
   profiles: string[];
   configured: boolean;
   cli: boolean;

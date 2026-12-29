@@ -89,10 +89,10 @@ export function SourceForm({
         {l(
           existing
             ? "봇의 기억과 자동화는 유지됩니다. 인터뷰 기록은 해당 기능이 있는 봇만 켜세요."
-            : "읽을 출처를 선택하세요. 선택하지 않고 시작해도 됩니다.",
+            : "표시할 업무를 선택하세요. 담당자와 자동 학습은 ‘기준과 전달’에서 따로 설정합니다.",
           existing
             ? "Your bot keeps its memory and automations. Enable interview history only if the bot has a queue."
-            : "Select records to read or continue without connecting a source.",
+            : "Choose what to show. Manage reviewers and learning separately in Rules & delivery.",
         )}
       </p>
       <div className="sf-feed-options">
@@ -164,7 +164,7 @@ export function SourceForm({
             />
             {l("인터뷰 질문과 답변", "Interview questions and answers")}
           </label>
-          {value.orca && value.profile && (
+          {value.orca && value.profile && value.ledgers && (
             <>
               <label className="sf-switch">
                 <input
@@ -173,12 +173,12 @@ export function SourceForm({
                   checked={!!value.threadChecks}
                   onChange={(e) => set({ ...value, threadChecks: e.target.checked })}
                 />
-                {l("일반 대화에서 답변 요청 찾기", "Detect requests in bot conversations")}
+                {l("인터뷰의 Slack 원문 연결", "Link interviews to Slack")}
               </label>
               <small>
                 {l(
-                  "선택한 봇의 최근 24시간 대화에서 마지막 답변만 확인합니다. 명시적인 요청은 내 차례에 표시하고, 지식에는 저장하지 않습니다. 다른 사람이 참여한 대화가 포함될 수 있습니다.",
-                  "Checks only the latest reply in recent conversations of the selected bot (24 hours). Requests appear in Your turn without being saved to Memory. Shared threads may be included.",
+                  "등록된 인터뷰와 Slack 전송 기록이 일치하는지 확인할 때만 최근 대화의 마지막 답변을 대조해요. 일반 대화를 질문으로 분류하지 않아요.",
+                  "Checks the latest reply only to match a registered interview to a recent Slack receipt. Ordinary messages never create a question.",
                 )}
               </small>
             </>
@@ -212,8 +212,8 @@ export function SourceForm({
         {value.folder === "builtin" ? (
           <small>
             {l(
-              "폴더 준비 없이 시작합니다. 업무에서 남긴 후보를 검토한 뒤 다음 일에 재사용하세요.",
-              "Start without a folder. Review what you learned, then reuse it on your next task.",
+              "직접 저장하는 메모의 위치입니다. 프로젝트별 학습 기준은 담당자 프로필에 보관합니다.",
+              "This folder holds manual notes. Project guidelines are stored in manager profiles.",
             )}
           </small>
         ) : (
@@ -228,28 +228,33 @@ export function SourceForm({
               <summary>{l("인식하는 폴더", "Supported folders")}</summary>
               <small>areas · loops · lessons · judgment · inbox · evals · kit</small>
             </details>
-            <label className="sf-switch">
-              <input
-                type="checkbox"
-                checked={!!value.manage}
-                disabled={busy}
-                onChange={(e) => set({ ...value, manage: e.target.checked })}
-              />
-              {l("새 지식도 이 폴더에 저장", "Save new knowledge here too")}
-            </label>
-            <small>
-              {value.manage
-                ? l(
-                    "필요한 분류와 .stillflow 폴더를 추가합니다. 다른 자동화가 inbox 파일을 실행하는 폴더라면 읽기 전용으로 두세요.",
-                    "Adds missing sections and .stillflow. Keep read-only access if another tool acts on files in inbox.",
-                  )
-                : l(
-                    "읽기 전용 · 기존 봇이나 다른 앱이 계속 관리합니다.",
-                    "Read only · your existing bot or editor keeps managing the files.",
-                  )}
-            </small>
           </>
         )}
+        <label className="sf-switch">
+          <input
+            type="checkbox"
+            checked={!value.writeLocked && !!value.manage}
+            disabled={busy || value.writeLocked}
+            onChange={(e) => set({ ...value, manage: e.target.checked })}
+          />
+          {l("이 폴더에 메모 쓰기 허용", "Allow writing notes here")}
+        </label>
+        <small>
+          {value.writeLocked
+            ? l(
+                "모든 프로젝트를 담당하는 봇이 있거나 담당자를 확인할 수 없어 읽기 전용입니다.",
+                "Read only while a bot manages all projects or ownership is unresolved.",
+              )
+            : value.manage
+              ? l(
+                  "필요한 분류와 .stillflow 폴더를 추가합니다. 다른 자동화가 inbox 파일을 실행하는 폴더라면 읽기 전용으로 두세요.",
+                  "Adds missing sections and .stillflow. Keep read-only access if another tool acts on files in inbox.",
+                )
+              : l(
+                  "읽기 전용 · 기존 문서와 연결한 메모는 계속 읽을 수 있어요.",
+                  "Read only · documents and linked notes remain available.",
+                )}
+        </small>
         <div className="sf-actions">
           <button
             type="button"
@@ -270,7 +275,7 @@ export function SourceForm({
             <button
               type="button"
               disabled={busy}
-              onClick={() => set({ ...value, folder: "builtin", manage: true })}
+              onClick={() => set({ ...value, folder: "builtin", manage: false })}
             >
               {l("내장 기억 사용", "Use built-in memory")}
             </button>

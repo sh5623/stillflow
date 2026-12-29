@@ -51,6 +51,8 @@ struct Preferences: Codable {
     var sources: Sources
     var landing: String
     var writeFolder: String?
+    var writeIdentity: String?
+    static let independentManagers = "independentProjectManagersV1"
 
     static func load(_ store: UserDefaults) -> Preferences? {
         guard let data = store.data(forKey: "dashboard") else { return nil }
@@ -188,4 +190,18 @@ struct BotLabels: Sendable {
         let result = try JSONSerialization.data(withJSONObject: mask(object, field: ""))
         return String(decoding: result, as: UTF8.self)
     }
+}
+
+struct LiveSources: Codable, Sendable {
+  var claude = false
+  var codex = false
+  var orcaAgents = false
+  var threadChecks: String?
+
+  static func load(_ store: UserDefaults) -> Self {
+    guard let saved = store.data(forKey: "liveSources"),
+      let selection = try? JSONDecoder().decode(Self.self, from: saved)
+    else { return Self() }
+    return selection
+  }
 }

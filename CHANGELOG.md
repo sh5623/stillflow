@@ -1,5 +1,13 @@
 # Releases
 
+## [0.7.0](https://github.com/sh5623/stillflow/releases/tag/v0.7.0)
+
+- Choose a project reviewer, keep an existing Orca bot, or start in view-only mode. Set local model and effort options per tool. Existing bots keep their own settings.
+- Opt in to reviewing final results from selected CLI sessions. Check the evidence, edit or decline proposals, and share approved guidelines with future sessions.
+- Choose what to display independently of project assignments. Existing knowledge folders open read-only. Review write access in Source settings after upgrading.
+- Track registered bot decisions and numbered interviews. Ordinary chat wording no longer creates a pending reply. Review Slack question tracking in the bot profile if you previously enabled conversation detection.
+- Send a reviewed reply to a verified Orca conversation. If the destination is ambiguous, prepare the reply in Stillflow and open the verified Slack thread to send it yourself. Keep delivery receipts across restarts.
+
 ## [0.6.4](https://github.com/sh5623/stillflow/releases/tag/v0.6.4)
 
 - Detect explicit Korean choices and reply instructions without a question mark.

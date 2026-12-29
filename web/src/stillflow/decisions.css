@@ -489,12 +489,17 @@
   background: var(--bg);
 }
 .sf .sf-recent-answers > div {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 14px 0;
   border-bottom: 1px solid var(--line);
+}
+.sf .sf-recent-answers > div > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .sf .sf-recent-answers button {
   flex-shrink: 0;
@@ -565,4 +570,17 @@
   background: var(--bg);
   border-radius: 9px;
   padding: 14px;
+}
+
+.sf .sf-chosen-reply {
+  display: grid;
+  gap: 4px;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--bg);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.sf .sf-chosen-reply small {
+  color: var(--quiet);
 }

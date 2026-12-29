@@ -3,7 +3,7 @@ set -eu
 cd "${0:A:h}"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-swiftc -swift-version 6 -parse-as-library Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,Playbook,ContextHooks,AgentPicture,OrcaLink,SlackLedger,SlackBridge,InterviewBatches,ThreadQuestions,SessionFeed,SessionWindow,QuestionRoute}.swift Tests/ContinuityCheck.swift -o "$stage/check"
+swiftc -swift-version 6 -parse-as-library Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook,ContextHooks,AgentPicture,OrcaLink,SlackLedger,SlackBridge,InterviewBatches,SessionFeed,SessionWindow,QuestionRoute}.swift Tests/ContinuityCheck.swift -o "$stage/check"
 "$stage/check"
 swiftc -swift-version 6 -parse-as-library Stillflow/KnowledgeVault.swift Tests/VaultCheck.swift -o "$stage/vault-check"
 "$stage/vault-check"
@@ -11,3 +11,6 @@ swiftc -swift-version 6 -parse-as-library Stillflow/AttentionLedger.swift Tests/
 "$stage/ledger"
 swiftc -swift-version 6 -parse-as-library Stillflow/{AttentionLedger,PendingWork}.swift Tests/PendingWorkCheck.swift -o "$stage/pending"
 "$stage/pending"
+swiftc -swift-version 6 -parse-as-library Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook,LearningRunner,ContextHooks}.swift Tests/LearningCheck.swift -o "$stage/learning"
+swiftc -swift-version 6 -parse-as-library -D ISOLATED_HOOK_CHECK Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook}.swift Context/Main.swift -o "$stage/context"
+"$stage/learning" "$stage/context"

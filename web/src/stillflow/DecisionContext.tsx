@@ -92,7 +92,6 @@ export function DecisionContext({ item, entry, index, l, open }: Props) {
   const trace = index.traces.get(item.id);
   const structured = !!item.live?.questions?.length;
   const lead =
-    item.live?.threadContext?.trim() ||
     entry?.context?.trim() ||
     (!structured ? entry?.question?.trim() : undefined) ||
     trace?.request ||
@@ -105,7 +104,9 @@ export function DecisionContext({ item, entry, index, l, open }: Props) {
       /검수|완료.{0,8}(확인|승인|처리)|acceptance|mark.{0,10}complete|sign off/i.test(q.title),
     );
   const hasFile =
-    !!entry?.links.includes("attachment:markdown") && !!destination(item, entry)?.chat;
+    !!entry?.replyEvent &&
+    !!entry.links.includes("attachment:markdown") &&
+    !!destination(item, entry)?.chat;
   const seen = new Set([lead?.trim(), item.title]);
   const fields: [string, string][] = [];
   function field(name: string, value?: string | null) {
@@ -123,22 +124,6 @@ export function DecisionContext({ item, entry, index, l, open }: Props) {
   for (const t of item.details) field(l("업무 기록", "Task record"), t);
   for (const b of trace?.branches ?? []) field(l("작업 보고", "Worker report"), b.report);
   if (structured && entry?.question) field(l("질문 원문", "Original question"), entry.question);
-  if (item.id.startsWith("thread:")) {
-    const text = item.live?.threadContext ?? "";
-    const [first, ...more] = text.split("\n");
-    return (
-      <section className="sf-context sf-thread-request">
-        <strong>{l("봇 대화에서 발견한 요청", "Request detected in a bot conversation")}</strong>
-        {first && <p>{first}</p>}
-        {more.length > 0 && (
-          <details>
-            <summary>{l("앞선 설명 보기", "Show context")}</summary>
-            <p>{more.join("\n")}</p>
-          </details>
-        )}
-      </section>
-    );
-  }
   return (
     <section className="sf-context">
       {lead && lead !== item.title ? (

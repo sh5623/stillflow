@@ -79,28 +79,33 @@ it("keeps open session prompts out of memory and clears them with the live reply
   ).toBeUndefined();
 });
 
-it("keeps conversation prompts in the live view only and clears them on a later read", () => {
-  const sample = {
-    ...pulse,
-    rows: [
-      {
-        ...pulse.rows[0]!,
-        id: "thread:example",
-        agents: ["agent"],
-        sources: ["agent"],
-        threadContext: "An earlier finding",
-        questions: [{ title: "Do you want to proceed?", options: [] }],
-        state: "reply",
-        questionKey: "first",
-      },
-    ],
-  };
-  const items = overlay([], sample);
-  expect(items[0]).toMatchObject({
-    source: "live",
-    stage: "reply",
-    live: { threadContext: "An earlier finding", questionKey: "first" },
-  });
-  expect(overlay([], { ...sample, unavailable: ["threads"] })[0]?.live?.stale).toBe(true);
-  expect(overlay([], { ...sample, rows: [] })).toEqual([]);
+it("never promotes chat wording or legacy inferred rows to pending work", () => {
+  for (const text of [
+    "결정 필요: 계속할까요?",
+    "원하면 «진행»이라고 답해 주세요.",
+    "Please reply yes.",
+    "確認してください",
+    "ابدأ؟",
+  ]) {
+    const row = {
+      ...pulse.rows[0]!,
+      id: "thread:old",
+      state: "reply",
+      questions: [{ title: text, options: [] }],
+    };
+    expect(overlay([], { rows: [row], unavailable: [] })).toEqual([]);
+    const message = { ...row, id: "orca:example", state: "done", title: text };
+    expect(overlay([], { rows: [message], unavailable: [] })[0]?.stage).toBe("done");
+    const registered = { ...row, id: "job:1", sources: ["agent"] };
+    expect(overlay([], { rows: [registered], unavailable: [] })[0]?.stage).toBe("reply");
+  }
+});
+
+it("keeps a linked wake out of replies and drops the time when the item wakes", () => {
+  const row = { ...pulse.rows[0]!, id: "job:18", sources: ["agent"], state: "waiting", next: 500 };
+  const items = overlay([], { rows: [row], unavailable: [] });
+  expect(items[0]).toMatchObject({ stage: "waiting", nextCheck: 500 });
+  const open = overlay(items, { rows: [{ ...row, state: "reply" }], unavailable: [] });
+  expect(open[0]?.stage).toBe("reply");
+  expect(open[0]?.nextCheck).toBeUndefined();
 });

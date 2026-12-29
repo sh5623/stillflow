@@ -2,36 +2,17 @@ import Foundation
 
 // No session paths, commands, profile selectors or read offsets are accepted from web content.
 // A new feed is constructed whenever a source is changed.
-struct LiveSources: Codable, Sendable {
-  var claude = false
-  var codex = false
-  var orcaAgents = false
-  var threadChecks: String?
-
-  static func load(_ store: UserDefaults) -> Self {
-    guard let saved = store.data(forKey: "liveSources"),
-      let selection = try? JSONDecoder().decode(Self.self, from: saved)
-    else { return Self() }
-    return selection
-  }
-}
-
 actor SessionFeed {
   private let options: LiveSources
   private let sources: Sources
   private var state = Data("{}".utf8)
-  private var inFlight: Task<(String, Data, ThreadQuestions), Error>?
-  private var threads = ThreadQuestions()
-  private var interviews = [String: Int]()
-  func registerInterviews(_ values: [Int: InterviewBatches.Match]) {
-    for value in values.values { interviews[value.chat] = value.at }
-    interviews = interviews.filter { $0.value > SlackLedger.now - SlackLedger.lifetime }
-  }
+  private var inFlight: Task<(String, Data), Error>?
+
   func markQuestion(id: String, stamp: String, handled: Bool) async throws {
     let json = try await read()
     let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
     let list = pulse?[handled ? "rows" : "handled"] as? [[String: Any]] ?? []
-    guard id.hasPrefix("thread:") || id.hasPrefix("job:"),
+    guard id.hasPrefix("job:"),
       list.contains(where: {
         $0["id"] as? String == id && $0[handled ? "questionKey" : "stamp"] as? String == stamp
           && (!handled || $0["state"] as? String == "reply")
@@ -53,10 +34,7 @@ actor SessionFeed {
   func read() async throws -> String {
     if let inFlight { return try await inFlight.value.0 }
     let task = Task {
-      [state, sources, options, tool, threads, interviews] () throws -> (
-        String, Data, ThreadQuestions
-      )
-      in
+      [state, sources, options, tool] () throws -> (String, Data) in
       var selection: [String: Any] = [
         "claude": options.claude, "codex": options.codex, "orca": options.orcaAgents,
         "agent": sources.orca && sources.profile != nil,
@@ -73,38 +51,14 @@ actor SessionFeed {
         let cache = result["cache"] as? [String: Any],
         var pulse = result["pulse"] as? [String: Any]
       else { throw URLError(.cannotParseResponse) }
-      var nextThreads = threads
-      let registered = Set(result["waitingChats"] as? [String] ?? [])
+      // A bot report is never a second source of decisions. Keep the collector's
+      // registered items and the native provider prompts, regardless of wording.
       let failed = (pulse["unavailable"] as? [String] ?? []).contains("agent")
-      if options.threadChecks != nil && !failed {
-        do {
-          nextThreads = try await ThreadQuestions.refresh(
-            previous: threads, sources: sources, options: options, excluding: registered,
-            now: Int(Date().timeIntervalSince1970 * 1000))
-        } catch {
-          pulse["unavailable"] = (pulse["unavailable"] as? [String] ?? []) + ["threads"]
-        }
-      }
       if var rows = pulse["rows"] as? [[String: Any]] {
-        if !failed {
-          let requests = nextThreads.questions(excluding: registered, hidden: []).filter {
-            interviews[$0.chat] != $0.at
-          }
-          for question in requests {
-            let id = "orca:" + question.chat
-            if let existing = rows.first(where: { $0["id"] as? String == id }),
-              existing["state"] as? String != "done"
-            {
-              continue
-            }
-            rows.removeAll { $0["id"] as? String == id }
-            rows.append(question.row)
-          }
-          if var routes = SlackRouting.load(sources, now: SlackLedger.now) {
-            pulse["handled"] = routes.decorate(
-              rows: &rows, threads: requests,
-              jobs: result["waitingEvents"] as? [String: String] ?? [:])
-          }
+        rows.removeAll { ($0["id"] as? String)?.hasPrefix("thread:") == true }
+        if !failed, let routes = SlackRouting.load(sources, now: SlackLedger.now) {
+          pulse["handled"] = routes.decorate(
+            rows: &rows, jobs: result["waitingEvents"] as? [String: [String: Any]] ?? [:])
         }
         let sessions = cursors.compactMap { $0 as? [String: Any] }
         for i in rows.indices where rows[i]["state"] as? String == "reply" {
@@ -128,14 +82,12 @@ actor SessionFeed {
       }
       return (
         String(decoding: try JSONSerialization.data(withJSONObject: pulse), as: UTF8.self),
-        try JSONSerialization.data(withJSONObject: ["cursors": cursors, "cache": cache]),
-        nextThreads
+        try JSONSerialization.data(withJSONObject: ["cursors": cursors, "cache": cache])
       )
     }
     inFlight = task
     defer { inFlight = nil }
-    let (json, next, nextThreads) = try await task.value
-    threads = nextThreads
+    let (json, next) = try await task.value
     state = next
     return json
   }

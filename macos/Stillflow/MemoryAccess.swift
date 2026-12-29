@@ -4,31 +4,13 @@ import Foundation
 // Only app-managed documents are editable. A selected reference folder is read-only.
 struct MemoryAccess: Sendable {
   let root: URL
+  var identity: String?
+  var readOnly = false
   static let standard = MemoryAccess(
     root: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       ".stillflow/knowledge", isDirectory: true))
-  var vault: KnowledgeVault { KnowledgeVault(root: root) }
+  var vault: KnowledgeVault { KnowledgeVault(root: root, identity: identity) }
   func matches(_ path: String?) -> Bool { path == root.path }
-  func prepare(en: Bool) throws {
-    let fm = FileManager.default
-    let parent = root.deletingLastPathComponent()
-    if !fm.fileExists(atPath: parent.path) {
-      try fm.createDirectory(
-        at: parent, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-    }
-    try verifyDirectory(parent)
-    if fm.fileExists(atPath: root.path) {
-      try verifyDirectory(root)
-      // A collection adopted from an existing writer is complete in its own right.
-      if fm.fileExists(atPath: root.appendingPathComponent("README.md").path)
-        && fm.fileExists(atPath: root.appendingPathComponent("inbox").path)
-      {
-        try enableInPlace()
-        return
-      }
-    }
-    try vault.bootstrap(en: en)
-  }
   private func verifyDirectory(_ url: URL) throws {
     let v = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
     guard v.isDirectory == true, v.isSymbolicLink == false else { throw ContinuityError.invalid }
@@ -55,6 +37,7 @@ struct MemoryAccess: Sendable {
     let op = input["op"] as? String
     let id = input["id"] as? String ?? ""
     if op == "inspect" { return try note(id) }
+    guard !readOnly else { throw ContinuityError.unavailable }
     guard let title = input["title"] as? String, let text = input["text"] as? String else {
       throw ContinuityError.invalid
     }
@@ -106,14 +89,48 @@ struct MemoryAccess: Sendable {
 extension MemoryAccess {
   static func selected(_ saved: Preferences?) -> MemoryAccess? {
     guard let saved, let path = saved.sources.folder else { return nil }
-    if standard.matches(path) { return standard }
-    guard saved.writeFolder == path else { return nil }
-    return MemoryAccess(root: URL(fileURLWithPath: path, isDirectory: true))
+    return MemoryAccess(root: URL(fileURLWithPath: path, isDirectory: true), readOnly: true)
+  }
+
+  static func writable(_ saved: Preferences?, book: ContinuityBook) -> MemoryAccess? {
+    guard let saved, let memory = selected(saved), let identity = saved.writeIdentity,
+      saved.writeFolder == memory.root.path, saved.sources.folder == saved.writeFolder,
+      let verified = try? memory.authorized(book: book), verified.identity == identity
+    else { return nil }
+    return verified
+  }
+
+  func authorized(book: ContinuityBook) throws -> MemoryAccess {
+    try check()
+    guard book.unreadable == 0, !book.botOwns(root.resolvingSymlinksInPath().path),
+      root.path != "/", root.resolvingSymlinksInPath().path != Sources.home.path
+    else { throw ContinuityError.invalid }
+    return MemoryAccess(root: root, identity: try KnowledgeVault.identity(of: root))
+  }
+
+  // Exclusive creation distinguishes a new app-owned folder from an existing
+  // collection at the same conventional path. Never adopt on launch.
+  func createNew(en: Bool, book: ContinuityBook) throws -> MemoryAccess {
+    guard !readOnly, book.unreadable == 0, !book.botOwns(root.resolvingSymlinksInPath().path)
+    else { throw ContinuityError.invalid }
+    let parent = root.deletingLastPathComponent()
+    let fm = FileManager.default
+    if !fm.fileExists(atPath: parent.path) {
+      try fm.createDirectory(
+        at: parent, withIntermediateDirectories: false,
+        attributes: [.posixPermissions: 0o700])
+    }
+    try verifyDirectory(parent)
+    guard mkdir(root.path, 0o700) == 0 else { throw ContinuityError.stale }
+    let grant = try authorized(book: book)
+    try grant.vault.bootstrap(en: en)
+    return grant
   }
 
   // Only create the working directories after explicit confirmation. In particular
   // never add a README, templates or executable configuration to a linked folder.
   func enableInPlace() throws {
+    guard !readOnly else { throw ContinuityError.invalid }
     try check()
     guard root.path != "/", root.standardizedFileURL.path != Sources.home.path else {
       throw ContinuityError.invalid

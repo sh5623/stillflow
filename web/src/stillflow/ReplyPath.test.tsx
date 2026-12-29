@@ -63,7 +63,9 @@ it("separates clipboard preparation and navigation, and leaves the reply pending
   const root = createRoot(node);
   const mocked = vi.mocked(request).mockResolvedValue(true);
   try {
-    await act(async () => root.render(<ReplyPath item={job} entry={entry} l={l} />));
+    await act(async () =>
+      root.render(<ReplyPath item={job} entry={{ ...entry, replyEvent: "v.1" }} l={l} />),
+    );
     expect(mocked).not.toHaveBeenCalled();
     const el = node.querySelector("textarea")!;
     await act(async () => {
@@ -78,7 +80,9 @@ it("separates clipboard preparation and navigation, and leaves the reply pending
       text: "Monday",
     });
     expect(node.textContent).toContain("Nothing has been sent");
-    await act(async () => node.querySelector<HTMLButtonElement>(".sf-solid")!.click());
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-reply-path > button:last-of-type")!.click(),
+    );
     expect(mocked).toHaveBeenCalledWith("openQuestion", {
       id: "job:1",
       project: "Studio",
@@ -288,30 +292,16 @@ it("sends only the version edited directly in the preview, after rechecking the 
   }
 });
 
-it("requires an explicit reply in the source for inferred conversation questions", async () => {
+it("keeps unverified owner actions visible without a dead reply or open control", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const node = document.createElement("div");
   const root = createRoot(node);
-  const mocked = vi.mocked(request).mockReset().mockResolvedValue(true);
-  const question = {
-    ...job,
-    id: "thread:" + "a".repeat(36),
-    live: { ...job.live!, questionKey: "generation" },
-  };
+  const mocked = vi.mocked(request).mockReset();
   try {
-    await act(async () => root.render(<ReplyPath l={l} item={question} />));
-    expect(node.textContent).not.toContain("Send via Orca");
+    await act(async () => root.render(<ReplyPath l={l} item={job} entry={entry} />));
+    expect(node.textContent).toContain("Check the original item");
+    expect(node.querySelector("textarea,button")).toBeNull();
     expect(mocked).not.toHaveBeenCalled();
-    await act(async () =>
-      node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!.click(),
-    );
-    expect(mocked).toHaveBeenCalledTimes(1);
-    expect(mocked).toHaveBeenCalledWith(
-      "openQuestion",
-      expect.objectContaining({ id: question.id, questionKey: "generation" }),
-    );
-    expect(node.querySelector('[role="status"]')?.textContent).toContain("Orca is now in front");
-    expect(destination({ ...question, live: { ...question.live, stale: true } })).toBeUndefined();
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
@@ -325,13 +315,13 @@ it("explains navigation failures, guards repeated clicks and supports retry with
   const mocked = vi.mocked(request).mockReset();
   const question = {
     ...job,
-    id: "thread:" + "a".repeat(36),
-    live: { ...job.live!, questionKey: "generation" },
+    id: "orca:" + "a".repeat(36),
+    live: { ...job.live!, sources: ["orca"], questionKey: "generation" },
   };
   try {
     await act(async () => root.render(<ReplyPath l={l} item={question} />));
     const button = node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!;
-    expect(button.textContent).toContain("Open original conversation in Orca");
+    expect(button.textContent).toContain("Open session in Orca");
     let finish!: (result: string) => void;
     mocked.mockReturnValueOnce(
       new Promise<string>((resolve) => {
@@ -378,14 +368,20 @@ it("opens a confirmed Slack origin without asking Orca to send or reading an arb
     const item = {
       ...job,
       links: ["https://example.slack.com/archives/C123/p11"],
-      live: { ...job.live!, questionKey: "turn", slackRoute: "opaque" },
+      live: {
+        ...job.live!,
+        questionKey: "turn",
+        slackRoute: "opaque",
+        questionRevision: "event.1",
+      },
     };
     await act(async () =>
       root.render(<ReplyPath l={l} item={item} entry={{ ...entry, replyEvent: "event.1" }} />),
     );
-    expect(node.textContent).toContain("Open thread in Slack");
-    expect(node.textContent).not.toContain("Review reply");
-    expect(node.textContent).toContain("Open related Slack conversation");
+    expect(node.textContent).toContain("View in Slack");
+    expect(node.textContent).toContain("Review reply");
+    await act(async () => node.querySelector<HTMLButtonElement>(".sf-options button")!.click());
+    expect(node.textContent).not.toContain("Open related Slack conversation");
     await act(async () =>
       node.querySelector<HTMLButtonElement>(".sf-slack-source button")!.click(),
     );
@@ -397,16 +393,314 @@ it("opens a confirmed Slack origin without asking Orca to send or reading an arb
           chat: "example",
           project: "Studio",
           questionKey: "turn",
+          event: "event.1",
           slackRoute: "opaque",
         },
       ],
     ]);
-    expect(node.querySelector('[role="status"]')?.textContent).toContain("Send your reply there");
+    expect(node.querySelector('[role="status"]')?.textContent).toContain(
+      "Requested the original Slack thread",
+    );
     mocked.mockResolvedValueOnce("stale");
     await act(async () =>
       node.querySelector<HTMLButtonElement>(".sf-slack-source button")!.click(),
     );
     expect(node.querySelector('[role="alert"]')?.textContent).toContain("changed");
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("sends a reviewed Slack-linked question to its registered bot once, even on a double click", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const mocked = vi
+    .mocked(request)
+    .mockReset()
+    .mockImplementation(async (_, args) => {
+      if (args?.["op"] === "previewReply")
+        return { ok: true, token: "preview", text: args["answer"] };
+      if (args?.["op"] === "answer") return { ok: true, delivery: "accepted" };
+      return true;
+    });
+  try {
+    const t = {
+      ...job,
+      live: { ...job.live!, questionKey: "key", slackRoute: "route", questionRevision: "ask.3" },
+    };
+    const question = { ...entry, replyEvent: "ask.3" };
+    await act(async () => root.render(<ReplyPath item={t} entry={question} l={l} />));
+    const button = (sel: string) => node.querySelector<HTMLButtonElement>(sel)!;
+    await act(async () => button(".sf-options button").click());
+    await act(async () => button(".sf-form .sf-solid").click());
+    expect(mocked).toHaveBeenCalledWith("agent", {
+      op: "previewReply",
+      id: "job:1",
+      chat: "example",
+      event: "ask.3",
+      answer: "Sunday",
+      questionKey: "key",
+      slackRoute: "route",
+    });
+    expect(node.querySelector(".sf-slack-source")).toBeNull();
+    const edit = node.querySelector(".sf-edit-final textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+        edit,
+        "Monday",
+      );
+      edit.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      const send = button(".sf-send-check .sf-solid");
+      send.click();
+      send.click();
+    });
+    expect(mocked.mock.calls.filter(([, args]) => args?.["op"] === "answer")).toHaveLength(1);
+    expect(mocked.mock.calls.map(([cmd, args]) => [cmd, args?.["op"]])).toEqual([
+      ["agent", "previewReply"],
+      ["agent", "previewReply"],
+      ["agent", "answer"],
+      ["agent", "discardReply"],
+    ]);
+    expect(mocked.mock.calls[1]![1]).toMatchObject({
+      slackRoute: "route",
+      questionKey: "key",
+      answer: "Monday",
+    });
+    expect(node.querySelector(".sf-form .sf-solid")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("ignores legacy text-inferred cards even with a receipt", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset();
+  try {
+    const t = {
+      ...job,
+      id: "thread:" + "a".repeat(36),
+      live: { ...job.live!, questionKey: "key", slackRoute: "route" },
+    };
+    await act(async () => root.render(<ReplyPath item={t} l={l} />));
+    expect(node.textContent).toBe("");
+    expect(destination(t)).toBeUndefined();
+    expect(mocked).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("lets the owner draft a cross-chat reply and open only the matching Slack thread once", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset().mockResolvedValue("slack");
+  const row = {
+    ...job,
+    links: ["https://example.slack.com/archives/C123/p11"],
+    live: {
+      ...job.live!,
+      questionKey: "key",
+      slackRoute: "receipt",
+      questionRevision: "event.7",
+      slackOnly: true,
+    },
+  };
+  const linked = { ...entry, linkedEvent: "event.7" };
+  try {
+    await act(async () => root.render(<ReplyPath item={row} entry={linked} l={l} />));
+    const open = () => node.querySelector<HTMLButtonElement>(".sf-slack-source button")!;
+    expect(open().textContent).toContain("Open thread in Slack");
+    expect(node.querySelector("a")).toBeNull();
+    expect(node.textContent).not.toContain("Review reply");
+    expect(node.textContent).not.toContain("Send via Orca");
+    expect(mocked).not.toHaveBeenCalled();
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-options button:last-child")!.click(),
+    );
+    expect(open().textContent).toContain("Copy and open thread in Slack");
+    expect(node.querySelector(".sf-chosen-reply")?.textContent).toContain("Monday");
+    await act(async () => {
+      open().click();
+      open().click();
+    });
+    expect(mocked.mock.calls).toEqual([
+      [
+        "openQuestion",
+        {
+          id: "job:1",
+          chat: "example",
+          project: "Studio",
+          event: "event.7",
+          questionKey: "key",
+          slackRoute: "receipt",
+          copyDraft: "Monday",
+        },
+      ],
+    ]);
+    expect(node.textContent).toContain("Nothing has been sent");
+    expect(row.stage).toBe("reply");
+    await act(async () =>
+      root.render(
+        <ReplyPath key="new" item={row} entry={{ ...linked, status: "waiting" }} l={l} />,
+      ),
+    );
+    expect(open()).not.toBeNull();
+    mocked.mockResolvedValueOnce("stale");
+    await act(async () => open().click());
+    expect(node.textContent).toContain("changed");
+    expect(mocked.mock.calls[1]?.[1]).not.toHaveProperty("copyDraft");
+    expect(mocked.mock.calls.every(([cmd]) => cmd === "openQuestion")).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("never treats receipt-less, stale or answered cross-chat items as directly sendable", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset();
+  const linked = { ...entry, linkedEvent: "a.9" };
+  try {
+    for (const change of [
+      { stale: true },
+      { slackRoute: undefined },
+      { questionKey: undefined },
+      { questionRevision: "b.9" },
+      { slackAnswered: true },
+    ]) {
+      const row = {
+        ...job,
+        links: ["https://example.slack.com/archives/C123/p11"],
+        live: {
+          ...job.live!,
+          questionRevision: "a.9",
+          questionKey: "one",
+          slackRoute: "two",
+          ...change,
+        },
+      };
+      await act(async () => root.render(<ReplyPath l={l} item={row} entry={linked} />));
+      expect(node.querySelector("textarea,button,a")).toBeNull();
+    }
+    expect(mocked).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps a Slack route when another pending item makes the original chat ambiguous", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset();
+  const row = {
+    ...job,
+    live: {
+      ...job.live!,
+      questionKey: "one",
+      questionRevision: "ask.2",
+      slackRoute: "route",
+      slackOnly: true,
+    },
+  };
+  try {
+    await act(async () =>
+      root.render(<ReplyPath l={l} item={row} entry={{ ...entry, replyEvent: "ask.2" }} />),
+    );
+    expect(node.textContent).toContain("Open thread in Slack");
+    expect(node.textContent).not.toContain("Review reply");
+    expect(mocked).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("never offers to copy or send a recorded Orca reply after the route changes", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset().mockResolvedValue("slack");
+  try {
+    for (const delivery of ["accepted", "responded", "uncertain"] as const) {
+      const row = {
+        ...job,
+        live: {
+          ...job.live!,
+          questionKey: "key",
+          questionRevision: "original.5",
+          slackRoute: "verified",
+          slackOnly: true,
+          delivery,
+        },
+      };
+      await act(async () =>
+        root.render(
+          <ReplyPath
+            key={delivery}
+            l={l}
+            item={row}
+            entry={{ ...entry, linkedEvent: "original.5" }}
+          />,
+        ),
+      );
+      expect(node.querySelector(".sf-copy-reply,textarea,.sf-send-check")).toBeNull();
+      expect(node.textContent).toContain("View in Slack");
+      await act(async () =>
+        node.querySelector<HTMLButtonElement>(".sf-slack-source button")!.click(),
+      );
+    }
+    expect(mocked.mock.calls).toHaveLength(3);
+    expect(
+      mocked.mock.calls.every(([op, args]) => op === "openQuestion" && !args?.["copyDraft"]),
+    ).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("shows the exact disambiguating heading before copying into a shared Slack thread", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  const mocked = vi.mocked(request).mockReset().mockResolvedValue("slack");
+  const row = {
+    ...job,
+    live: {
+      ...job.live!,
+      questionKey: "key",
+      questionRevision: "q.8",
+      slackRoute: "verified",
+      sharedThread: true,
+      slackOnly: true,
+    },
+  };
+  try {
+    await act(async () =>
+      root.render(<ReplyPath item={row} l={l} entry={{ ...entry, linkedEvent: "q.8" }} />),
+    );
+    expect(node.textContent).toContain("#1 · Proposal");
+    await act(async () => node.querySelector<HTMLButtonElement>(".sf-options button")!.click());
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-slack-source button")!.click(),
+    );
+    expect(mocked).toHaveBeenCalledWith(
+      "openQuestion",
+      expect.objectContaining({ sharedThread: true, copyDraft: "#1 · Proposal\nSunday" }),
+    );
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

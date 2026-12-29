@@ -93,7 +93,9 @@ export function LearningDialog({
   const [message, say] = useState("");
   const [project, choose] = useState("");
   const ref = useRef<HTMLDialogElement>(null);
-  const locals = hub.state.profiles.filter((p) => p.provider !== "orca" && p.project);
+  const locals = hub.state.profiles.filter(
+    (p) => p.provider !== "orca" && !p.botManaged && p.project,
+  );
   const selected = locals.find((p) => p.id === project);
   const linked = selected?.pins?.find((p) => p.id === entry?.id);
   useEffect(() => {

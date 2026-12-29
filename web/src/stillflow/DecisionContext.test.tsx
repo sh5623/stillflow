@@ -7,6 +7,7 @@ import type { Entry } from "@/lib/api/generated/Entry";
 const entry: Entry = {
   id: "job:4",
   status: "needs_you",
+  replyEvent: "ask.7",
   title: "Sample",
   kind: "job",
   context: "A short summary",
@@ -16,7 +17,8 @@ const entry: Entry = {
   next: null,
   at: 1,
 };
-function render(title: string) {
+function render(title: string, verified = true) {
+  const { replyEvent: _event, ...unverified } = entry;
   const index = indexKnowledge({
     entries: [entry],
     traces: [
@@ -51,7 +53,13 @@ function render(title: string) {
     start: 0,
   };
   return renderToStaticMarkup(
-    <DecisionContext entry={entry} item={item} index={index} l={(_, en) => en} open={() => {}} />,
+    <DecisionContext
+      entry={verified ? entry : unverified}
+      item={item}
+      index={index}
+      l={(_, en) => en}
+      open={() => {}}
+    />,
   );
 }
 it("makes the summary and attachment easy to find, with one copy of each supporting field", () => {
@@ -65,4 +73,10 @@ it("promotes the completion criterion when the question is about acceptance", ()
   const html = render("Ready to sign off?");
   expect(html.split("<details>")[0]).toContain("Test on Mac");
   expect(html.match(/Test on Mac/g)?.length).toBe(1);
+});
+
+it("keeps the summary but hides an attachment from an unverified conversation", () => {
+  const html = render("A question", false);
+  expect(html).toContain("A short summary");
+  expect(html).not.toContain("View attached report");
 });

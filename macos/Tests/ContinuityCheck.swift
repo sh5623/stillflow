@@ -74,6 +74,11 @@ import UniformTypeIdentifiers
       let bridge = try SlackBridge(
         home: temp, id: link.id, root: temp.appendingPathComponent("tools"),
         source: temp.appendingPathComponent("bot.json"))
+      check(bridge.matchesV3(bridge.instructions), "shipped policy fingerprint")
+      check(
+        !bridge.matchesV3(
+          bridge.instructions.replacingOccurrences(
+            of: "Owner decisions", with: "Personal decisions")), "custom policy is not managed")
       let rev = try bridge.revision()
       try bridge.configure(enable: true, expected: rev)
       check(bridge.installed, "optional receipt helper installed")
@@ -86,6 +91,35 @@ import UniformTypeIdentifiers
         try String(contentsOf: role, encoding: .utf8) == original,
         "remove just the managed instructions")
       check(!bridge.installed, "disable receipt helper")
+      let legacy = original + "\n\n" + bridge.previousInstructions + "\n"
+      try Data(legacy.utf8).write(to: role)
+      try bridge.configure(enable: true, expected: bridge.revision())
+      let upgraded = try String(contentsOf: role, encoding: .utf8)
+      check(
+        upgraded == original + "\n\n" + bridge.instructions + "\n"
+          && bridge.installed && !bridge.needsUpdate, "upgrade only the original managed block")
+      let files = Playbook.files()
+      check(
+        files["skills/slack/SKILL.md"]?.contains(Playbook.registration) == true
+          && files["AGENTS.md"]?.contains(Playbook.decisionRule) == true
+          && bridge.instructions.contains(Playbook.registration)
+          && Playbook.registration.contains(Playbook.decisionRule), "shared owner decision policy")
+      try bridge.configure(enable: true, expected: bridge.revision())
+      check(
+        try String(contentsOf: role, encoding: .utf8) == upgraded,
+        "reapply without duplicate policy")
+      try bridge.configure(enable: false, expected: bridge.revision())
+      check(
+        try String(contentsOf: role, encoding: .utf8) == original, "remove upgraded policy exactly")
+      let modified = legacy.replacingOccurrences(of: "## Stillflow", with: "## Custom")
+      for text in [modified, legacy + legacy] {
+        try Data(text.utf8).write(to: role)
+        let unchanged = try bridge.revision()
+        check(
+          (try? bridge.configure(enable: true, expected: unchanged)) == nil,
+          "do not overwrite edited or duplicate instructions")
+        check(try bridge.revision() == unchanged, "rejected upgrade preserves bytes")
+      }
       let now = 1_800_000_020_000
       let ref = "slack:T000:D123:1800000000.000001"
       let owner = ref + ":1800000001.000002"
@@ -127,26 +161,171 @@ import UniformTypeIdentifiers
         "never recycle a delivery for another question")
       let active: [String: Any] = ["id": job, "title": "Sample", "state": "reply"]
       var items = [active]
-      var routing = SlackRouting(bot: link.id, ledger: ledger, dir: nil, now: now, flags: [:])
-      let jobs = [job: link.id + "|" + homeID + "|" + ev]
-      let cleared = routing.decorate(rows: &items, threads: [], jobs: jobs)
+      let routing = SlackRouting(bot: link.id, ledger: ledger, dir: nil, now: now, flags: [:])
+      func binding(_ event: String, asker: String = homeID) -> [String: [String: Any]] {
+        [job: ["bot": link.id, "chat": homeID, "asker": asker, "event": event, "version": 7]]
+      }
+      let jobs = binding(ev)
+      let cleared = routing.decorate(rows: &items, jobs: jobs)
       check(
         cleared.count == 1 && items.first?["state"] as? String == "waiting",
         "hide the answered question without completing the job")
       items = [active]
       check(
-        routing.decorate(rows: &items, threads: [], jobs: [job: link.id + "|" + homeID + "|ask-2"])
+        routing.decorate(rows: &items, jobs: binding("ask-2"))
           .isEmpty && items.first?["slackRoute"] == nil, "new event stays pending")
+      let other = UUID().uuidString
+      let alternate = binding(ev, asker: other)
+      var pending = SlackLedger()
+      try pending.apply(["link", job, ev, ref], now: now)
+      let route = SlackRouting(bot: link.id, ledger: pending, dir: nil, now: now, flags: [:])
+      items = [active]
+      _ = route.decorate(rows: &items, jobs: alternate)
+      let stamp = items[0]["questionKey"] as! String
+      let token = items[0]["slackRoute"] as! String
+      check(
+        items[0]["slackOnly"] as? Bool == true && stamp != cleared[0]["stamp"] as? String,
+        "both chats bind the cross-chat receipt without enabling direct delivery")
+      let payload: [String: Any] = [
+        "id": job, "chat": homeID, "questionKey": stamp, "slackRoute": token, "event": ev + ".7",
+      ]
+      let num = Int(job.dropFirst(4))!
+      let question: [String: Any] = [
+        "eventId": ev, "asked": ["actor": ["botId": link.id, "chatId": other]],
+      ]
+      let raw: [String: Any] = [
+        "number": num, "version": 7, "owner": ["botId": link.id], "chat": ["id": homeID],
+        "status": "needs_you", "question": question,
+      ]
+      let found = try route.verifiedMessage(payload, item: raw)
+      check(
+        found == SlackMessage(ref)
+          && found.appURL.absoluteString.contains("thread_ts=" + found.root),
+        "exact Slack message and thread survive an unrelated owning chat")
+      check(
+        (try? QuestionRoute.questionChat(item: raw, number: num, expected: homeID, bot: link.id))
+          == nil,
+        "cross-chat receipt cannot authorize app delivery or attachments")
+      check(
+        (try? QuestionRoute.questionChat(item: raw, number: num, expected: other, bot: link.id))
+          == nil,
+        "no substitution of asking chat")
+      for patch: [String: Any] in [
+        ["status": "in_progress"], ["version": 8], ["number": num + 1],
+        ["snoozedUntil": now + 10000], ["owner": ["botId": UUID().uuidString]],
+        ["chat": ["id": other]],
+        ["question": question.merging(["eventId": "new"]) { _, v in v }],
+        [
+          "question": [
+            "eventId": ev, "asked": ["actor": ["chatId": other, "botId": UUID().uuidString]],
+          ]
+        ],
+        [
+          "question": [
+            "eventId": ev, "asked": ["actor": ["chatId": UUID().uuidString, "botId": link.id]],
+          ]
+        ],
+      ] {
+        check(
+          (try? route.verifiedMessage(payload, item: raw.merging(patch) { _, v in v })) == nil,
+          "recheck changed item, version, chat, bot, snooze or generation before navigation")
+      }
+      for k in ["chat", "id", "slackRoute", "event", "questionKey"] {
+        var forged = payload
+        forged[k] = "untrusted"
+        check(
+          (try? route.verifiedMessage(forged, item: raw)) == nil,
+          "never trust a stale or forged " + k)
+      }
+      let flagged = SlackRouting(
+        bot: link.id, ledger: pending, dir: nil, now: now, flags: [stamp: now])
+      let expired = SlackRouting(
+        bot: link.id, ledger: pending, dir: nil, now: now + SlackLedger.lifetime, flags: [:])
+      for source in [flagged, expired, routing] {
+        check(
+          (try? source.verifiedMessage(payload, item: raw)) == nil,
+          "no opening or copying when an answer wins or receipt expires")
+      }
+      items = [active]
+      check(
+        routing.decorate(rows: &items, jobs: alternate).count == 1
+          && items[0]["state"] as? String == "waiting",
+        "owner Slack reply clears only this crossed question")
+      items = [["id": job, "state": "waiting", "next": now + 3600]]
+      _ = route.decorate(rows: &items, jobs: alternate)
+      check(
+        items[0]["state"] as? String == "reply" && items[0]["next"] == nil,
+        "linked free-form question takes priority over a reminder")
+      items = [["id": job, "state": "waiting", "next": now + 3600]]
+      _ = route.decorate(rows: &items, jobs: binding("new", asker: other))
+      check(items[0]["state"] as? String == "waiting", "a reminder alone does not ask for a reply")
+      items = [active]
+      var collision = jobs
+      collision["job:999"] = [
+        "bot": link.id, "chat": other, "event": "other", "asker": homeID, "version": 2,
+      ]
+      _ = route.decorate(rows: &items, jobs: collision)
+      check(items[0]["slackOnly"] as? Bool == true, "multiple requests to one chat use Slack only")
       let flag = cleared[0]["stamp"] as! String
       let suite = "test.slack." + UUID().uuidString
       let prefs = UserDefaults(suiteName: suite)!
       defer { prefs.removePersistentDomain(forName: suite) }
+      var persistent = route
+      persistent.store = prefs
+      var duplicate = payload
+      duplicate["copyDraft"] = "Choice"
+      var shared = persistent
+      try shared.ledger.apply(["link", "job:8", "other", ref + ":1800000002.000003"], now: now)
+      items = [active]
+      _ = shared.decorate(rows: &items, jobs: alternate)
+      check(
+        items[0]["sharedThread"] as? Bool == true,
+        "two pending messages in one Slack thread require context")
+      check(
+        (try? shared.verifiedMessage(duplicate, item: raw)) == nil,
+        "a newly shared thread invalidates a context-free draft")
+      duplicate["sharedThread"] = true
+      check(
+        try shared.verifiedMessage(duplicate, item: raw) == msg,
+        "reviewed shared thread opens at the selected message")
+      let memo = QuestionRoute.Receipt(bot: link.id, number: num, event: ev)
+      for status in ["uncertain", "accepted", "responded"] {
+        prefs.set(status, forKey: memo.key)
+        items = [active]
+        _ = persistent.decorate(rows: &items, jobs: alternate)
+        check(
+          items[0]["delivery"] as? String == status
+            && (try? persistent.verifiedMessage(duplicate, item: raw)) == nil,
+          "no Slack copying across a recorded Orca delivery: " + status)
+        check(
+          try persistent.verifiedMessage(payload, item: raw) == msg,
+          "recorded delivery allows viewing the source")
+      }
+      prefs.removeObject(forKey: memo.key)
+      var remembered = routing
+      remembered.store = prefs
+      items = [active]
+      _ = remembered.decorate(rows: &items, jobs: alternate)
+      let pruned = SlackRouting(
+        bot: link.id, ledger: SlackLedger(), dir: nil, now: now + SlackLedger.lifetime, flags: [:],
+        store: prefs)
+      items = [active]
+      check(
+        pruned.decorate(rows: &items, jobs: jobs).count == 1 && items[0]["slackRoute"] == nil,
+        "confirmed answers stay suppressed even after chat moves and raw receipt expiry")
+      check(
+        prefs.string(forKey: memo.linkedKey) == "answered", "only a digest and answer state survive"
+      )
+      items = [active]
+      check(
+        pruned.decorate(rows: &items, jobs: binding("different")).isEmpty
+          && items[0]["state"] as? String == "reply", "another question on the job remains open")
       AnswerFlags.set(flag, handled: false, defaults: prefs, now: now)
-      var undone = SlackRouting(
+      let undone = SlackRouting(
         bot: link.id, ledger: ledger, dir: nil, now: now, flags: AnswerFlags.read(prefs, now: now))
       items = [active]
       check(
-        undone.decorate(rows: &items, threads: [], jobs: jobs).isEmpty
+        undone.decorate(rows: &items, jobs: jobs).isEmpty
           && items.first?["slackRoute"] != nil, "undo restores the exact original question")
       check(AnswerFlags.read(prefs, now: now + SlackLedger.lifetime).isEmpty, "manual marks expire")
       var offer = SlackLedger()
@@ -336,6 +515,122 @@ import UniformTypeIdentifiers
       check(
         first == "accepted" && repeatSend == "accepted" && sends == 1,
         "one receipt per confirmed prompt")
+      let task: [String: Any] = ["number": 4, "chat": ["id": homeID], "status": "needs_you"]
+      func unique(_ items: [[String: Any]]) -> Bool {
+        (try? QuestionRoute.uniquePending(
+          ["botId": link.id, "items": items],
+          number: 4, bot: link.id, chat: homeID)) != nil
+      }
+      check(
+        unique([task]) && !unique([]) && !unique([task, task]),
+        "plain text requires one pending job in that chat")
+      let elsewhere = UUID().uuidString
+      var alternate: [String: Any] = [
+        "number": 5, "status": "needs_you", "chat": ["id": elsewhere],
+      ]
+      check(
+        unique([task, alternate]), "separate concurrent projects do not block a clear recipient")
+      alternate["question"] = ["asked": ["actor": ["botId": link.id, "chatId": homeID]]]
+      check(
+        !unique([task, alternate]),
+        "an ask originating in the target chat blocks ambiguous plain text")
+      check(
+        (try? QuestionRoute.uniquePending(
+          ["botId": link.id, "items": [task], "nextCursor": "next"], number: 4, bot: link.id,
+          chat: homeID)) == nil, "a partial pending list cannot prove uniqueness")
+      let moved = QuestionRoute.VerifiedJob(
+        id: elsewhere, bot: link.id, event: original.event, version: 5, title: original.title,
+        question: original.question)
+      check(
+        moved.key(4) == original.key(4), "deduplication follows the same question across chat moves"
+      )
+      let oldKey =
+        "answer."
+        + MemoryAccess.version([link.id, homeID, "70", original.event].joined(separator: "|"))
+      preferences.set("uncertain", forKey: oldKey)
+      let oldPreview = QuestionRoute.Preview(number: 70, job: original, text: "Review")
+      check(
+        oldPreview.previous(preferences) == "uncertain"
+          && preferences.string(forKey: oldPreview.key) == "uncertain",
+        "preserve uncertain receipts across upgrade")
+      let now = 1_800_000_020_000
+      let source = "slack:T000:D123:1800000000.000001"
+      var ledger = SlackLedger()
+      let stamp = SlackRouting.jobStamp(link.id, homeID, "job:4", original.event)
+      let route = SlackRouting.token(SlackMessage(source)!, stamp: stamp)
+      func checkSource(_ token: String?, mark: Int = 0, key: String? = nil) throws {
+        try QuestionRoute.checkReply(
+          original, number: 4, stamp: key ?? stamp, route: token,
+          ledger: ledger, flags: [stamp: mark], now: now)
+      }
+      try checkSource(nil)
+      try ledger.apply(["link", "job:4", original.event, source], now: now)
+      try checkSource(route)
+      check(
+        (try? checkSource(nil)) == nil && (try? checkSource("wrong")) == nil
+          && (try? checkSource(route, key: "old")) == nil,
+        "changed or missing Slack binding stops delivery")
+      check(
+        (try? checkSource(route, mark: now)) == nil,
+        "manual acknowledgement blocks a pending review")
+      let reviewed = try await QuestionRoute.prepare(
+        number: 4, expected: homeID, event: "ask.4", text: "Use the draft"
+      ) {
+        try checkSource(route)
+        return original
+      }
+      let secondSuite = "test.linked-replies." + UUID().uuidString
+      let isolated = UserDefaults(suiteName: secondSuite)!
+      defer { isolated.removePersistentDomain(forName: secondSuite) }
+      var linkedJob = original
+      linkedJob.slackRoute = route
+      let linkedPreview = try await QuestionRoute.prepare(
+        number: 4, expected: homeID, event: "ask.4", text: "Use the draft"
+      ) { linkedJob }
+      var attempted = 0
+      let linkedDelivery = try await QuestionRoute.deliver(
+        linkedPreview, token: linkedPreview.token, defaults: isolated,
+        verify: {
+          try checkSource(route)
+          return linkedJob
+        },
+        send: { args in
+          attempted += 1
+          check(
+            args == ["agent", "send", "orca_session_id:" + homeID, "--text", "Use the draft"],
+            "one linked delivery to the original conversation, no Slack payload")
+          let other = try await QuestionRoute.deliver(
+            linkedPreview, token: linkedPreview.token, defaults: isolated,
+            verify: { linkedJob }, send: { _ in fatalError("parallel duplicate") })
+          check(other.status == "uncertain", "in-flight reply reserved before invoking the sender")
+          return [
+            "status": "accepted",
+            "receipt": ["orcaSessionId": homeID, "requestId": "mock-response"],
+          ]
+        })
+      let replay = try await QuestionRoute.deliver(
+        linkedPreview, token: linkedPreview.token, defaults: UserDefaults(suiteName: secondSuite)!,
+        verify: { linkedJob }, send: { _ in fatalError("repeat after reload") })
+      check(
+        linkedDelivery.status == "accepted" && replay.status == "accepted" && attempted == 1,
+        "linked question delivery deduplicates through a new preferences instance")
+      try ledger.apply(["answered", source, source + ":1800000001.000002"], now: now)
+      let closed = try? await QuestionRoute.deliver(
+        reviewed, token: reviewed.token, defaults: preferences,
+        verify: {
+          try checkSource(route)
+          return original
+        },
+        send: { _ in fatalError("Slack answered before send") })
+      check(
+        closed == nil && (try? checkSource(route, mark: -now)) == nil,
+        "Slack answer wins even when the card was manually reopened")
+      let next = QuestionRoute.VerifiedJob(
+        id: homeID, bot: link.id, event: "second", version: 5,
+        title: "Another decision", question: "Ready?")
+      try QuestionRoute.checkReply(
+        next, number: 4, stamp: nil, route: nil, ledger: ledger, flags: [stamp: now], now: now)
+      check(next.key(4) != original.key(4), "different event on same job is not blocked")
       let uncertain = try await submit(2, ack: false)
       let blocked = try await submit(2)
       check(
@@ -436,109 +731,25 @@ import UniformTypeIdentifiers
       "Claude prompts isolated")
     do {
       let at = 1_800_000_000_000
-      let lead = String(repeating: "The review has finished. ", count: 22)
-      let tail = "두 가지 안을 적용할까요? «예»나 «아니»로 답해 주세요."
-      let original = lead + "\n\n" + tail
       var info: [String: Any] = [
-        "id": homeID, "title": "Sample approval", "lastActivityAt": at,
+        "id": homeID, "lastActivityAt": at,
         "lastTurn": ["at": at, "state": "settled", "outcome": "success"],
-        "lastSaid": String(original.prefix(200)), "closed": false, "self": false,
+        "lastSaid": "Open invitation", "closed": false, "self": false,
       ]
-      let chat = ThreadQuestions.Chat(info, now: at)!
-      func extract(_ speaker: String, _ session: String = homeID, _ msg: String? = nil)
-        -> ThreadQuestions.Request?
-      {
-        ThreadQuestions.extract(
-          chat: chat,
-          response: [
-            "orcaSessionId": session,
-            "entries": [["kind": "message", "role": speaker, "text": msg ?? original]],
-          ], owner: link.id)
-      }
       check(
-        ThreadQuestions.actionable(String(original.prefix(200))) == nil,
-        "a clipped listing alone cannot prove a question")
-      let row = extract("assistant")!
+        InterviewBatches.Chat(info, now: at)?.id == homeID,
+        "a settled chat may verify an existing numbered interview")
       check(
-        row.choices == ["예", "아니"], "preserve only the options explicitly offered in the request")
-      check(
-        row.question == tail && row.context.hasPrefix("The review")
-          && row.row["state"] as? String == "reply",
-        "find the explicit request after 200 characters")
-      check(
-        extract("user") == nil && extract("assistant", UUID().uuidString) == nil,
-        "a user reply and a different conversation never qualify")
-      check(
-        extract("assistant", homeID, "Please reply yes or no.") == nil,
-        "reject incompatible listing and response")
-      check(ThreadQuestions.Chat(info, now: at + 86_400_001) == nil, "ignore older conversations")
+        InterviewBatches.Chat(info, now: at + 86_400_001) == nil, "ignore older interview sources")
       info["closed"] = true
-      check(ThreadQuestions.Chat(info, now: at) == nil, "ignore closed conversations")
+      check(InterviewBatches.Chat(info, now: at) == nil, "ignore closed interview sources")
       info["closed"] = false
       info["lastActivityAt"] = at + 1
+      check(InterviewBatches.Chat(info, now: at + 1) == nil, "ignore later unrelated activity")
       check(
-        ThreadQuestions.Chat(info, now: at + 1) == nil,
-        "ignore activity after the last settled turn")
-      for sample in [
-        "지금 적용할까요?", "1번과 2번 중 하나를 골라 답해 주세요.", "Reply yes to publish or no to wait.",
-        "Should I apply the change?",
-        "If there is no response, this expires. Reply stop to keep it.",
-      ] {
-        check(ThreadQuestions.actionable(sample) != nil, "direct decision request")
-      }
-      for prompt in [
-        "작업을 먼저 시작할지, 자료를 더 기다릴지 정해 주세요.",
-        "등록 여부를 결정해 주세요.", "둘 중 하나를 골라 주세요.",
-        "가이드에 맞춰 고쳤어요. 어느 쪽으로 할지 정해 주세요.",
-        "어느 쪽으로 할지 정해 주시면 준비할게요.",
-        "«행사 안내»라고 답해 주시면 전달할게요.",
-        "«사진 인쇄»라고 답하면 출력해 드릴게요.",
-        "출력 여부를 선택해 주세요.\n1. 출력\n2. 보류",
-        "확정하려면 «금요일 예약»이라고 답해 주세요.",
-        "👉 «초대장 인쇄»라고 답하면 인쇄를 시작해요(표지만이면 «표지 인쇄»).",
-        "“사진 교체”라고 답장하시면 변경할게요.",
-      ] {
-        let body =
-          "초대장 일정\n" + String(repeating: "초안 검토 중입니다. ", count: 180) + "\n마감 전 확인\n" + prompt
-        let result = ThreadQuestions.actionable(body)
-        check(
-          result?.question == prompt && result?.context.hasPrefix("초대장 일정") == true
-            && result?.context.hasSuffix("마감 전 확인") == true && (result?.context.count ?? 0) <= 1600,
-          "decision without punctuation keeps the report context")
-      }
-      for sample in [
-        "예시로 «예약»이라고 답하면 접수됩니다.",
-        "도움말에 «예약»이라고 답하면 접수됩니다라는 문구를 써요.",
-        "답변은 필요 없어요. «예약»이라고 답하면 접수됩니다.",
-        "이미 «예약»이라고 답했습니다.",
-        "«책자 인쇄»라고 답하면 어떤 일이 일어나나요?",
-        "문장 예시: 진행 여부를 정해 주세요.",
-        "홍보팀 담당자님, 제작 여부를 정해 주세요.",
-        "> 지금 준비할지 정해 주세요.",
-        "제작 여부를 정했습니다.",
-        "고객이 «예약»이라고 답하면 확정됩니다.",
-        "예시 문구\n여부를 결정해 주세요.",
-        "이미지 선택해 주세요.",
-        "화면에 «일정 정해 주세요»를 넣었습니다.",
-        "일정이 정해지면 «초대장 준비»라고 답해 주세요.",
-        "추가 자료가 준비되면 ‘다시 검토’라고 답하시면 됩니다.",
-        "보고서를 정리해 주세요.",
-        "이 항목은 «초안»이라고 표시됩니다.",
-      ] {
-        check(
-          ThreadQuestions.actionable(sample) == nil,
-          "ignore examples and completed or unrelated instructions")
-      }
-      for sample in [
-        "보고서를 보냈습니다.", "어떻게 동작하나요?", "> 지금 적용할까요?", "예시: 지금 적용할까요?",
-        "\u{60}\u{60}\u{60}\n지금 적용할까요?\n\u{60}\u{60}\u{60}", "답변이 필요 없습니다. 지금 적용할까요?",
-        "안내문에 '예로 답해 주세요'라는 문장을 넣었습니다.", "필요하시면 답변 주세요.", "디자인 담당자님, 어느 쪽으로 진행할까요?",
-        "No reply is needed. Should I apply it?", "Want help with anything else?",
-      ] {
-        check(
-          ThreadQuestions.actionable(sample) == nil, "ignore quoted, optional or informational text"
-        )
-      }
+        Playbook.registration.contains("--ask") && Playbook.registration.contains("Needs you")
+          && !Playbook.registration.contains("Decision needed:"),
+        "register questions through events without a language convention")
     }
     let requestID = UUID().uuidString
     for shared in [false, true] {
@@ -770,6 +981,25 @@ import UniformTypeIdentifiers
       check(
         final.isEqual(try JSONSerialization.jsonObject(with: original)),
         "other hooks unchanged " + provider)
+      let paired =
+        #"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"begin"}]}],"Stop":[{"hooks":[{"type":"command","command":"other"}]}]}}"#
+      try Data(paired.utf8).write(to: cfg)
+      try hooks.register(provider, add: true, learning: true)
+      try hooks.register(provider, add: true, learning: true)
+      let combined = try String(contentsOf: cfg, encoding: .utf8)
+      check(
+        hooks.installed(provider, event: "Stop") && hooks.installed(provider)
+          && combined.components(separatedBy: "StillflowContext").count == 3,
+        "both learning hooks installed once")
+      try hooks.register(provider, add: true, learning: false)
+      check(
+        !hooks.installed(provider, event: "Stop") && hooks.installed(provider),
+        "stop observation without detaching delivery")
+      try hooks.register(provider, add: false)
+      check(
+        (try JSONSerialization.jsonObject(with: Data(contentsOf: cfg)) as! NSDictionary)
+          .isEqual(try JSONSerialization.jsonObject(with: Data(paired.utf8))),
+        "preserve third-party start and stop hooks")
       try Data("{broken".utf8).write(to: cfg)
       do {
         try hooks.register(provider, add: true)
@@ -781,9 +1011,9 @@ import UniformTypeIdentifiers
     }
     check(try fm.contentsOfDirectory(atPath: path).isEmpty, "no project source writes")
     do {
-      let memory = MemoryAccess(root: root.appendingPathComponent("Knowledge"))
-      try memory.prepare(en: true)
-      try memory.prepare(en: false)
+      let memory = try MemoryAccess(root: root.appendingPathComponent("Knowledge")).createNew(
+        en: true, book: ContinuityBook())
+      try memory.enableInPlace()
       let paths = try fm.contentsOfDirectory(atPath: memory.root.path)
       check(
         ["README.md", "areas", "loops", "lessons", "evals", "judgment", "inbox", "tools", "kit"]
@@ -856,12 +1086,53 @@ import UniformTypeIdentifiers
       var preferences = Preferences(
         sources: Sources(orca: false, ledgers: false, folder: outside.root.path, profile: nil),
         landing: "flow")
-      check(MemoryAccess.selected(preferences) == nil, "old source stays read only")
-      try outside.enableInPlace()
+      check(MemoryAccess.writable(preferences, book: book) == nil, "old source stays read only")
+      check(
+        (try? MemoryAccess.selected(preferences)?.handle(create, en: true)) == nil,
+        "reader cannot capture")
       preferences.writeFolder = outside.root.path
       check(
-        try MemoryAccess.selected(preferences)?.handle(create, en: true)["id"] != nil,
+        MemoryAccess.writable(preferences, book: book) == nil, "legacy path alone is not a grant")
+      let confirmed = try outside.authorized(book: book)
+      try confirmed.enableInPlace()
+      preferences.writeIdentity = confirmed.identity
+      check(
+        try MemoryAccess.writable(preferences, book: book)?.handle(create, en: true)["id"] != nil,
         "explicit in-place opt-in")
+      var global = book
+      global.profiles.append(
+        ProjectAgent(root: "", name: "agent", icon: "cat", provider: "orca", purpose: ""))
+      check(
+        MemoryAccess.writable(preferences, book: global) == nil,
+        "bot ownership blocks a previous grant")
+      check(
+        (try? outside.createNew(en: true, book: book)) == nil,
+        "never automatically adopt existing memory")
+      let fresh = MemoryAccess(root: root.appendingPathComponent("Fresh"))
+      let created = try fresh.createNew(en: true, book: book)
+      check(
+        created.identity != nil
+          && fm.fileExists(atPath: fresh.root.appendingPathComponent("lessons").path),
+        "fresh knowledge is ready without a bot")
+      let alias = root.appendingPathComponent("Alias")
+      try fm.createSymbolicLink(at: alias, withDestinationURL: outside.root)
+      var other = preferences
+      other.sources.folder = alias.path
+      other.writeFolder = alias.path
+      check(MemoryAccess.writable(other, book: book) == nil, "alias never acquires write access")
+      other.sources.folder = memory.root.path
+      other.writeFolder = nil
+      check(
+        (try? MemoryAccess.selected(other)?.note(accepted)) != nil,
+        "revoking writes retains reviewed note access")
+      try fm.moveItem(at: outside.root, to: root.appendingPathComponent("Moved"))
+      try fm.createDirectory(at: outside.root, withIntermediateDirectories: false)
+      check(
+        MemoryAccess.writable(preferences, book: book) == nil, "same path, replacement directory")
+      check((try? confirmed.enableInPlace()) == nil, "stale open descriptor identity refused")
+      check(try fm.contentsOfDirectory(atPath: outside.root.path).isEmpty, "replacement untouched")
+      try fm.removeItem(at: outside.root)
+      try fm.moveItem(at: root.appendingPathComponent("Moved"), to: outside.root)
       check(
         try String(contentsOf: existing, encoding: .utf8) == "untouched"
           && !fm.fileExists(atPath: outside.root.appendingPathComponent("tools").path),

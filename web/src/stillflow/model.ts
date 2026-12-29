@@ -34,10 +34,15 @@ export type Item = {
   stage: Stage;
   start: number | null;
   updated: number | null;
+  nextCheck?: number | undefined;
   live?: {
-    threadContext?: string | undefined;
     questionKey?: string | undefined;
     slackRoute?: string | undefined;
+    questionRevision?: string | undefined;
+    slackOnly?: boolean | undefined;
+    slackAnswered?: boolean | undefined;
+    sharedThread?: boolean | undefined;
+    delivery?: "accepted" | "responded" | "uncertain" | undefined;
     approval?: boolean;
     client?: LiveRow["client"];
     sources: string[];
@@ -162,6 +167,7 @@ export function collect(data: Snapshot | undefined): Item[] {
       stage,
       start: trace?.created ?? null,
       updated: e.at,
+      nextCheck: e.kind === "job" && e.status === "waiting" ? (e.next ?? undefined) : undefined,
       source: memory ? "memory" : query ? "question" : personal ? "record" : "orca",
       details: [
         ...new Set(

@@ -11,6 +11,7 @@ export type Entry = {
   context?: string;
   question?: string;
   replyEvent?: string;
+  linkedEvent?: string;
   interview?: {
     batch: number;
     number: number;

@@ -46,6 +46,24 @@ struct OrcaLink {
     return Sources.bots.appendingPathComponent(key)
   }
 
+  // The bot assigned to a project is independent of the selected activity feed.
+  // Resolve by exact identity, including after the directory has been renamed.
+  static func home(for id: String) throws -> URL {
+    guard UUID(uuidString: id) != nil else { throw ContinuityError.stale }
+    let homes = Sources.profiles.map { Sources.bots.appendingPathComponent($0) }
+      .filter { (try? metadata($0)["id"] as? String) == id }
+    guard homes.count == 1, let home = homes.first else { throw ContinuityError.unavailable }
+    return home
+  }
+
+  @MainActor static func manager(_ id: String) async throws -> (Self, URL) {
+    let home = try self.home(for: id)
+    guard let bots = try await command(["bot", "list"])["bots"] as? [[String: Any]],
+      try self.home(for: id) == home
+    else { throw ContinuityError.stale }
+    return (try matched(id: id, bots: bots), home)
+  }
+
   static func matched(id: String, bots: [[String: Any]]) throws -> Self {
     let matches = bots.filter { $0["id"] as? String == id }
     guard matches.count == 1, let bot = matches.first, let paused = bot["paused"] as? Bool else {

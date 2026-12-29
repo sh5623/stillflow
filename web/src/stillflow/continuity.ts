@@ -23,6 +23,11 @@ export type Recall = {
   target?: Target;
   sessions: string[];
   usedAt?: number;
+  reviewedAt?: number;
+  sourceTool?: Target;
+  evidence?: string;
+  question?: string;
+  replaces?: string;
 };
 export type Profile = {
   id: string;
@@ -39,6 +44,11 @@ export type Profile = {
   template: string;
   enabled: Target[];
   records: Recall[];
+  botManaged?: boolean;
+  managerKey?: string;
+  savedOptions?: Partial<Record<Target, { model: string; effort: string }>>;
+  sharingPaused?: boolean;
+  learning?: { tools: Target[]; state: string; today: number; queued: boolean; checked: number };
   pins?: {
     id: string;
     current: boolean;
@@ -54,6 +64,11 @@ export type Studio = {
   installed: Target[];
   hooks: Target[];
   orca: boolean;
+  bots?: { key: string; name: string }[];
+  writeLocked?: boolean;
+  managerHold?: boolean;
+  reviewWrites?: boolean;
+  writable?: boolean;
 };
 export type StartAgent = {
   setupRoute?: "existing" | "local";
@@ -82,6 +97,7 @@ export type Response = {
   models?: { id: string; efforts: string[] }[];
   slack?: boolean;
   slackTracking?: boolean;
+  questionPolicyUpdate?: boolean;
   threadChecks?: boolean;
   paused?: boolean;
   bound?: boolean;
@@ -97,7 +113,7 @@ const empty: Studio = { profiles: [], installed: [], hooks: [], orca: false };
 export const rulesOf = (p: Profile) =>
   p.provider === "orca" ? [] : p.records.filter((r) => r.status === "rule");
 export const pendingOf = (p: Profile) =>
-  p.provider === "orca" ? [] : p.records.filter((r) => r.status === "candidate");
+  p.provider === "orca" || p.botManaged ? [] : p.records.filter((r) => r.status === "candidate");
 export function initialProfile(profiles: Profile[], start: StartAgent) {
   if (start.id) return profiles.find((p) => p.id === start.id);
   if (start.project) {
@@ -156,6 +172,8 @@ export function useStudio() {
   const dispatch = useCallback(async (args: Command): Promise<Response> => {
     if (args.op === "state" && mutating.current > 0) return { ok: true };
     const mutation = [
+      "learning",
+      "reviewNow",
       "save",
       "record",
       "decide",

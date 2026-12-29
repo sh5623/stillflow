@@ -1,4 +1,3 @@
-import { FindOriginal } from "./OrcaStatus";
 import { ArrowUpRight, Copy, Send, Check } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { request } from "@/desktop/bridge";
@@ -27,15 +26,39 @@ export function SlackLinks({ item, l }: Props) {
     </a>
   ));
 }
+// An item can be created in one bot chat and questioned in another.
+// A verified Slack receipt can open that question, never grant permission
+// to post to either chat. Reject joins across different polling generations.
+export function linkedThread(t: Item, e?: Entry) {
+  const live = t.live;
+  return !!(
+    e?.kind === "job" &&
+    e.id === t.id &&
+    t.stage === "reply" &&
+    !live?.stale &&
+    live?.questionKey &&
+    live.slackRoute &&
+    live.questionRevision &&
+    live.questionRevision === (e.linkedEvent ?? e.replyEvent)
+  );
+}
+export function answerable(t: Item, e?: Entry) {
+  return !!(
+    destination(t, e)?.kind === "job" &&
+    !t.live?.slackAnswered &&
+    (!t.live?.slackRoute || linkedThread(t, e)) &&
+    (linkedThread(t, e) || (!t.live?.slackOnly && e?.replyEvent))
+  );
+}
 export function destination(t: Item, e?: Entry) {
   if (t.task || t.stage !== "reply" || t.live?.stale) return;
   if (
-    /^thread:[\da-f-]{36}$/i.test(t.id) &&
-    t.live?.sources.includes("agent") &&
-    t.live.questionKey
-  )
-    return { kind: "thread" };
-  if (e?.kind === "job" && e.status === "needs_you" && t.id === e.id) {
+    e?.kind === "job" &&
+    t.id === e.id &&
+    (e.status === "needs_you" || (e.status === "waiting" && !!e.linkedEvent && linkedThread(t, e)))
+  ) {
+    if (t.live?.questionRevision && (e.replyEvent ?? e.linkedEvent) !== t.live.questionRevision)
+      return;
     const chats = e.links.filter((x) => x.startsWith("chat:"));
     if (chats.length === 1) return { kind: "job", chat: chats[0]!.slice(5) };
   }
@@ -73,10 +96,10 @@ type Result = {
   receipt?: string;
 } & Partial<Preview>;
 export function draftKey(t: Item, e?: Entry) {
-  const externalEvent = e?.replyEvent?.replace(/\.[0-9]+$/, "");
+  const externalEvent = (e?.replyEvent ?? e?.linkedEvent)?.replace(/\.[0-9]+$/, "");
   return JSON.stringify([
     t.id,
-    externalEvent ?? t.live?.questionKey ?? t.updated,
+    t.live?.questionKey ?? externalEvent ?? t.updated,
     e?.links?.filter((k) => k.startsWith("chat:")),
     t.live?.questions,
   ]);
@@ -84,17 +107,28 @@ export function draftKey(t: Item, e?: Entry) {
 export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   const key = draftKey(t, e);
   const cached = drafts?.get(key);
-  const [sent, mark] = useState(cached?.result ?? "");
+  const [localStatus, mark] = useState(cached?.result ?? "");
+  const savedDelivery = t.live?.delivery;
+  const sent = localStatus === "sending" ? localStatus : (savedDelivery ?? localStatus);
   const [picks, pick] = useState<Record<number, number>>(cached?.picks ?? {});
-  const slack =
-    !!t.live?.slackRoute &&
-    !!t.live?.questionKey &&
-    !t.live.stale &&
-    ["job", "thread"].includes(destination(t, e)?.kind ?? "");
+  const target = destination(t, e);
+  const approval = t.live?.approval === true;
+  const slack = target?.kind === "job" && linkedThread(t, e);
   const direct =
-    !slack && !!e?.replyEvent && destination(t, e)?.kind === "job" && t.live?.stale !== true;
+    !approval &&
+    target?.kind === "job" &&
+    !!e?.replyEvent &&
+    !e.linkedEvent &&
+    !t.live?.slackOnly &&
+    (!t.live?.slackRoute || slack) &&
+    !t.live?.slackAnswered &&
+    !(slack && sent === "failed");
+  const binding = {
+    ...(t.live?.questionKey ? { questionKey: t.live.questionKey } : {}),
+    ...(slack ? { slackRoute: t.live?.slackRoute } : {}),
+  };
   const [review, show] = useState<Preview>();
-  const [prior, wasSent] = useState(false);
+  const [prior, wasSent] = useState(!!savedDelivery);
   const panel = useRef<HTMLDivElement>(null);
   const mounted = useRef(false);
   const gate = useRef(false);
@@ -120,7 +154,11 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   const [state, set] = useState<OpenState>("ready");
   const opening = useRef(false);
   const [draft, write] = useState(cached?.body ?? "");
+  const selected = replyBody(prompts, picks, "");
   const answer = replyBody(prompts, picks, draft);
+  const subject =
+    slack && !direct && t.live?.sharedThread ? "#" + t.id.slice(4) + " · " + t.title : "";
+  const toCopy = subject && answer ? subject + "\n" + answer : answer;
   function updateDraft(body: string, choices: Record<number, number>) {
     drafts?.set(key, { body, picks: choices });
     write(body);
@@ -133,7 +171,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
       drafts?.set(key, { body: draft, picks, result: value });
   }
   async function preview() {
-    if (!direct || !answer || locked || gate.current) return;
+    if (!direct || !answer || locked || gate.current || opening.current) return;
     gate.current = true;
     mark("checking");
     try {
@@ -142,6 +180,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         id: t.id,
         chat: target?.chat,
         event: e!.replyEvent,
+        ...binding,
         answer,
       });
       if (!mounted.current) {
@@ -171,7 +210,8 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
     }
   }
   async function send() {
-    if (!direct || !review || !review.text.trim() || finished || gate.current) return;
+    if (!direct || !review || !review.text.trim() || finished || gate.current || opening.current)
+      return;
     gate.current = true;
     mark("sending");
     let attempted = false;
@@ -186,6 +226,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
           id: t.id,
           chat: target?.chat,
           event: e!.replyEvent,
+          ...binding,
           answer: text,
         });
         if (!mounted.current) {
@@ -244,8 +285,6 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
     }
   }
   const [copy, copied] = useState<"idle" | "ok" | "failed">("idle");
-  const target = destination(t, e);
-  const approval = t.live?.approval === true;
   const [host, foundHost] = useState("");
   const sessionArgs = {
     id: t.id,
@@ -279,27 +318,27 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
   const terminal = target?.kind === "terminal";
   const hostName = hosts[host];
   const canOpen = !!target && (!terminal || !!hostName);
-  const copyOnOpen = copy !== "ok" && canOpen && !direct && !approval && !!answer;
-  const orca = target?.kind === "thread" || target?.kind === "job" || target?.kind === "orca";
+  const copyOnOpen = !finished && copy !== "ok" && canOpen && !direct && !approval && !!answer;
+  const orca = target?.kind === "job" || target?.kind === "orca";
   const openTitle = slack
-    ? l("Slack에서 스레드 열기", "Open thread in Slack")
+    ? direct || finished
+      ? l("Slack 원문 보기", "View in Slack")
+      : l("Slack에서 스레드 열기", "Open thread in Slack")
     : terminal
       ? host === "claude"
         ? l("Claude 앱 열기", "Open Claude app")
         : l((hostName ?? "") + " 창 열기", "Open " + (hostName ?? ""))
-      : target?.kind === "thread"
-        ? l("Orca에서 원래 대화 열기", "Open original conversation in Orca")
-        : target?.kind === "job"
-          ? l("Orca에서 질문 열기", "Open question in Orca")
-          : target?.kind === "codex"
-            ? l("Codex에서 대화 열기", "Open thread in Codex")
-            : l("Orca에서 세션 열기", "Open session in Orca");
+      : target?.kind === "job"
+        ? l("Orca에서 질문 열기", "Open question in Orca")
+        : target?.kind === "codex"
+          ? l("Codex에서 대화 열기", "Open thread in Codex")
+          : l("Orca에서 세션 열기", "Open session in Orca");
   const open = async () => {
-    if (opening.current) return;
+    if (opening.current || gate.current) return;
     opening.current = true;
     set("working");
     try {
-      if (copyOnOpen && !(await copyDraft())) {
+      if (!slack && copyOnOpen && !(await copyDraft())) {
         set("ready");
         return;
       }
@@ -307,12 +346,21 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         id: t.id,
         chat: target?.chat ?? "",
         project: t.live?.project ?? "",
-        ...(target?.kind === "thread" || slack ? { questionKey: t.live?.questionKey } : {}),
-        ...(slack ? { slackRoute: t.live?.slackRoute } : {}),
+        ...(slack
+          ? {
+              ...binding,
+              event: e?.linkedEvent ?? e?.replyEvent,
+              ...(copyOnOpen
+                ? { copyDraft: toCopy, ...(subject ? { sharedThread: true } : {}) }
+                : {}),
+            }
+          : {}),
         ...(terminal || target?.kind === "codex" ? { ...sessionArgs, host } : {}),
       });
-      if (slack && (result === "slack" || result === "browser")) set(result);
-      else if (result === true) set(orca ? "opened" : "ready");
+      if (slack && (result === "slack" || result === "browser")) {
+        if (copyOnOpen) copied("ok");
+        set(result);
+      } else if (result === true) set(orca ? "opened" : "ready");
       else if (
         result === "background" ||
         result === "multiple" ||
@@ -328,10 +376,13 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
     }
   };
   const navigation = {
-    slack: l(
-      "Slack 앱에 스레드 열기를 요청했습니다. 답변은 Slack에서 보내세요.",
-      "Requested the thread in Slack. Send your reply there.",
-    ),
+    slack:
+      direct || finished
+        ? l("Slack 원문 열기를 요청했습니다.", "Requested the original Slack thread.")
+        : l(
+            "Slack 앱에 스레드 열기를 요청했습니다. 답변은 Slack에서 보내세요.",
+            "Requested the thread in Slack. Send your reply there.",
+          ),
     browser: l(
       "Slack 앱을 열 수 없어 웹에서 스레드를 열었습니다.",
       "The Slack app was unavailable. Opened the thread in your browser.",
@@ -368,7 +419,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
           ),
   }[state];
   async function copyDraft() {
-    const text = review?.text ?? answer;
+    const text = review?.text ?? toCopy;
     if (!text || approval) return false;
     try {
       const success = await request<boolean>("copyReply", { text });
@@ -379,37 +430,36 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
       return false;
     }
   }
+  if (t.id.startsWith("thread:")) return null;
+  if (e?.kind === "job" && t.live?.slackAnswered) {
+    return (
+      <section className="sf-reply-path" role="status">
+        <strong>{l("Slack에서 답변 완료", "Answered in Slack")}</strong>
+        <small>
+          {l(
+            "이미 답변이 확인돼 다시 보내지 않습니다.",
+            "The bot confirmed your reply. No further delivery is needed.",
+          )}
+        </small>
+      </section>
+    );
+  }
+  if (t.id.startsWith("job:") && !finished && !direct && !slack && !approval) {
+    return (
+      <section className="sf-reply-path">
+        <strong>{l("원래 업무에서 확인", "Check the original item")}</strong>
+        <small>
+          {l(
+            "답변을 받을 대화나 Slack 원문을 확인하지 못했어요. Orca Items에서 업무를 확인하세요.",
+            "We couldn’t verify a reply destination or a Slack thread. Check the task in Orca Items.",
+          )}{" "}
+          #{t.id.slice(4)}
+        </small>
+      </section>
+    );
+  }
   return (
     <>
-      {!slack && target?.kind === "thread" && (
-        <FindOriginal id={t.id} stamp={t.live?.questionKey} l={l} />
-      )}
-      {slack && (
-        <section className="sf-slack-source">
-          <button
-            type="button"
-            className="sf-solid"
-            disabled={state === "working"}
-            aria-busy={state === "working"}
-            onClick={() => void open()}
-          >
-            {state === "working"
-              ? l("Slack 여는 중…", "Opening Slack…")
-              : copyOnOpen
-                ? l("복사 후 Slack에서 스레드 열기", "Copy and open thread in Slack")
-                : openTitle}
-            <ArrowUpRight size={16} />
-          </button>
-          {navigation && (
-            <small
-              className="sf-navigation"
-              role={state === "slack" || state === "browser" ? "status" : "alert"}
-            >
-              {navigation}
-            </small>
-          )}
-        </section>
-      )}
       {!approval && prompts.length > 0 && (
         <div className="sf-decision-list">
           {prompts.map((q, i) => (
@@ -432,7 +482,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
                       <button
                         key={j}
                         type="button"
-                        disabled={locked}
+                        disabled={locked || state === "working"}
                         aria-pressed={picks[i] === j}
                         onClick={() => {
                           const next = { ...picks };
@@ -503,7 +553,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             )}
             <small>
               {l(
-                "봇이 이 답변으로 작업을 시작할 수 있습니다. Slack에도 게시되면 이름 옆에 ‘via Orca’가 표시됩니다.",
+                "봇이 답변을 받고 작업을 시작할 수 있습니다. Slack에는 봇의 연결 설정에 따라 ‘via Orca’로 표시될 수 있어요.",
                 "The bot may act on this reply. If shared to Slack, it appears with “via Orca” beside your name.",
               )}
             </small>
@@ -567,52 +617,71 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
         ) : (
           <>
             <strong>
-              {slack
-                ? l("Slack 답변 초안", "Slack reply draft")
-                : target?.kind === "thread"
-                  ? l("대화에서 직접 답하기", "Reply in the conversation")
-                  : direct
-                    ? l("내 답변", "Your reply")
-                    : l("원래 대화에서 답하기", "Reply in the original conversation")}
+              {direct
+                ? l("내 답변", "Your reply")
+                : slack
+                  ? l("Slack에서 답하기", "Reply in Slack")
+                  : l("원래 대화에서 답하기", "Reply in the original conversation")}
             </strong>
             <small>
-              {slack
+              {direct
                 ? l(
-                    "초안을 복사한 뒤 해당 스레드에서 직접 보내세요.",
-                    "Copy your draft and send it in the Slack thread.",
+                    "원래 Orca 대화로 보냅니다. Slack 스레드에 직접 게시하지 않아요.",
+                    "Your reply goes to the original Orca chat. Stillflow does not post it to Slack.",
                   )
-                : target?.kind === "thread"
-                  ? l(
-                      "정식 업무에 등록되지 않은 요청입니다. 원래 대화에서 맥락을 확인하고 직접 답해 주세요.",
-                      "This request was detected in a message. Check the original conversation before replying.",
-                    )
-                  : direct
+                : slack
+                  ? e?.linkedEvent
                     ? l(
-                        "선택한 문구와 직접 쓴 내용만 보냅니다. 전송 전에 확인할 수 있습니다.",
-                        "Review the selected answers and your text before sending.",
+                        "업무와 질문이 서로 다른 대화에 있어요. 답변을 복사한 뒤 원문 스레드에 붙여 넣고 보내세요.",
+                        "The question came from a different chat. Copy your reply, then paste and send it in the original Slack thread.",
                       )
                     : l(
-                        "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
-                        "Paste the reply or select an option in the original window. No keys are sent.",
-                      )}
+                        "답변을 받을 대화를 특정할 수 없어요. Slack 원문 스레드에서 보내세요.",
+                        "We couldn’t verify a single recipient. Send your reply in the original Slack thread.",
+                      )
+                  : l(
+                      "원래 창에서 답변을 붙여 넣거나 선택지를 고르세요. 자동으로 입력하거나 실행하지 않습니다.",
+                      "Paste the reply or select an option in the original window. No keys are sent.",
+                    )}
             </small>
+            {subject && (
+              <div className="sf-chosen-reply">
+                <small>
+                  {l(
+                    "같은 스레드에 여러 질문이 있어 이 제목도 복사합니다.",
+                    "This thread has several questions. This heading will be copied too.",
+                  )}
+                </small>
+                <strong>{subject}</strong>
+              </div>
+            )}
+            {slack && !direct && selected && (
+              <div className="sf-chosen-reply">
+                <small>{l("선택한 답변", "Selected reply")}</small>
+                <strong>{selected}</strong>
+              </div>
+            )}
             <div className="sf-form">
               <textarea
                 aria-label={l("답변", "Reply")}
                 rows={3}
                 maxLength={3000}
-                disabled={locked}
+                disabled={locked || state === "working"}
                 value={draft}
                 onChange={(ev) => updateDraft(ev.target.value, picks)}
-                placeholder={l(
-                  "답변이나 선택지에 덧붙일 내용을 적어 주세요.",
-                  "Write a reply or add details to your choice.",
-                )}
+                placeholder={
+                  selected
+                    ? l("덧붙일 내용 (선택)", "Add details (optional)")
+                    : l(
+                        "답변이나 선택지에 덧붙일 내용을 적어 주세요.",
+                        "Write a reply or add details to your choice.",
+                      )
+                }
               />
               {direct && (
                 <button
                   className="sf-solid"
-                  disabled={!answer || locked}
+                  disabled={!answer || locked || state === "working"}
                   onClick={() => void preview()}
                 >
                   {sent === "checking"
@@ -647,18 +716,44 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             )}
           </>
         )}
-        {(!finished || prior) && !approval && (
+        {slack && !review && (
+          <section className="sf-slack-source">
+            <button
+              type="button"
+              className={direct ? "sf-soft" : "sf-solid"}
+              disabled={state === "working" || sent === "sending" || sent === "checking"}
+              aria-busy={state === "working"}
+              onClick={() => void open()}
+            >
+              {state === "working"
+                ? l("Slack 여는 중…", "Opening Slack…")
+                : copyOnOpen
+                  ? l("복사 후 Slack에서 스레드 열기", "Copy and open thread in Slack")
+                  : openTitle}
+              <ArrowUpRight size={16} />
+            </button>
+            {navigation && (
+              <small
+                className="sf-navigation"
+                role={state === "slack" || state === "browser" ? "status" : "alert"}
+              >
+                {navigation}
+              </small>
+            )}
+          </section>
+        )}
+        {!review && !finished && !approval && (
           <button
             type="button"
             className="sf-soft sf-copy-reply"
-            disabled={!answer || sent === "sending" || sent === "checking"}
+            disabled={!answer || sent === "sending" || sent === "checking" || state === "working"}
             onClick={() => void copyDraft()}
           >
             <Copy />
             {l("답변만 복사", "Copy reply only")}
           </button>
         )}
-        {copy !== "idle" && (!finished || prior) && (
+        {copy !== "idle" && !finished && (
           <small role="status">
             {copy === "ok"
               ? l(
@@ -668,11 +763,11 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
               : l("복사하지 못했습니다.", "Copy failed.")}
           </small>
         )}
-        {direct && !finished && sent !== "sending" && (
+        {direct && slack && !review && !finished && sent !== "sending" && (
           <small>
             {l(
-              "Slack에 내 계정으로 남기려면 답변을 복사해 해당 스레드에 직접 보내세요.",
-              "To reply as yourself on Slack, paste the copied reply into the right thread.",
+              "Slack에서 이미 답했다면 다시 보내지 마세요.",
+              "If you already replied in Slack, don’t send another reply.",
             )}
           </small>
         )}
@@ -698,7 +793,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             {navigation}
           </small>
         )}
-        {canOpen && !slack && (
+        {canOpen && !slack && !e?.linkedEvent && !t.live?.slackOnly && (
           <button
             type="button"
             className={direct ? "sf-soft" : "sf-solid"}
@@ -719,7 +814,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify }: Props) {
             <ArrowUpRight />
           </button>
         )}
-        <SlackLinks item={t} l={l} />
+        {!review && !slack && <SlackLinks item={t} l={l} />}
         {!target && !t.links.length && (
           <small>
             {l(

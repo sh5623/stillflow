@@ -26,10 +26,8 @@ pub(crate) struct Options {
 }
 #[derive(Serialize)]
 pub(crate) struct Reading {
-    #[serde(rename = "waitingChats")]
-    waiting_chats: Vec<String>,
     #[serde(rename = "waitingEvents")]
-    waiting_events: HashMap<String, String>,
+    waiting_events: HashMap<String, V>,
     pulse: Pulse,
     cursors: Vec<codex::Cursor>,
     cache: FeedCache,
@@ -60,6 +58,8 @@ pub(crate) struct Pulse {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct LiveRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     approval: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +110,7 @@ fn add_unique(values: &mut Vec<String>, value: &str) {
 }
 fn new_row(session: Session) -> LiveRow {
     LiveRow {
+        next: None,
         client: session.client,
         approval: session.approval,
         id: format!("{}:{}", session.provider, session.id),
@@ -206,6 +207,7 @@ fn orca_row(item: &V, now: i64) -> Option<LiveRow> {
     let project = workspace(item);
     let title = brief_name(s(&item["title"]), &project);
     Some(LiveRow {
+        next: None,
         client: None,
         approval: false,
         id: format!("orca:{sid}"),
@@ -228,10 +230,12 @@ fn worker_ids(job: &V) -> impl Iterator<Item = &str> {
 }
 fn agent_row(job: &V, now: i64) -> Option<LiveRow> {
     let number = job["number"].as_u64()?;
+    let next = crate::sources::scheduled_wake(job, now);
     let updated = time(&job["lastActivityAt"])
         .or_else(|| time(&job["updatedAt"]))
         .unwrap_or(0);
     let state = match s(&job["status"]) {
+        _ if next.is_some() => "waiting",
         "needs_you" => "reply",
         _ if worker_ids(job).next().is_some() => "running",
         "in_progress" | "working" => "running",
@@ -241,6 +245,7 @@ fn agent_row(job: &V, now: i64) -> Option<LiveRow> {
         _ => return None,
     };
     Some(LiveRow {
+        next,
         client: None,
         approval: false,
         id: format!("job:{number}"),
@@ -551,38 +556,22 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
     pulse.rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
     pulse.rows.retain(|r| seen.insert(r.id.clone()));
     pulse.checked = Utc::now().timestamp_millis();
-    let waiting_chats = jobs
-        .iter()
-        .filter(|j| j["status"] == "needs_you")
-        .filter_map(|j| j["chat"]["id"].as_str())
-        .filter(|v| valid_id(v))
-        .map(str::to_owned)
-        .collect();
     // Kept on the native side. A reused job number must never inherit a
     // destination from a different question or bot.
     let waiting_events = jobs
         .iter()
         .filter_map(|j| {
-            let event = j["question"]["eventId"].as_str()?;
-            let actor = &j["question"]["asked"]["actor"];
-            let chat = j["chat"]["id"].as_str()?;
-            let owner = j["owner"]["botId"].as_str()?;
-            if j["status"] != "needs_you"
-                || actor["botId"] != owner
-                || actor["chatId"] != chat
-                || !valid_id(chat)
-                || event.is_empty()
-            {
+            let binding = crate::sources::question_binding(j, now)?;
+            if Some(binding.bot) != bot.as_deref() {
                 return None;
             }
             Some((
                 format!("job:{}", j["number"].as_u64()?),
-                format!("{owner}|{chat}|{event}"),
+                serde_json::to_value(binding).ok()?,
             ))
         })
         .collect();
     Ok(Reading {
-        waiting_chats,
         waiting_events,
         pulse,
         cursors,
@@ -647,6 +636,29 @@ mod tests {
         assert!(cache.needs_history(&[2, 3], 3000));
         assert!(cache.needs_history(&[1, 2], 32000));
         assert!(cache.needs_history(&[1, 2], 1999));
+    }
+    #[test]
+    fn scheduled_actions_wake_on_time_without_hiding_questions() {
+        let mut job = json!({"number":7,"status":"needs_you","owner":{"botId":"one"},
+          "chat":{"id":"original"},"question":{"eventId":"a","asked":{"actor":{"botId":"one","chatId":"other"}}},
+          "links":[{"kind":"automation","active":true,"ref":"schedule","wakesAt":90000}]});
+        let step = |j: &V, at| agent_row(j, at).unwrap();
+        let early = step(&job, 89999);
+        assert_eq!((early.state.as_str(), early.next), ("waiting", Some(90000)));
+        assert_eq!(step(&job, 90000).state, "reply");
+        job["links"][0]["active"] = json!(false);
+        assert_eq!(step(&job, 60000).state, "reply");
+        job["links"][0]["active"] = json!(true);
+        job["question"]["asked"]["actor"]["chatId"] = json!("original");
+        assert_eq!(step(&job, 60000).state, "reply");
+        job["question"]["asked"]["actor"]["chatId"] = json!("other");
+        job["question"]["decisions"] = json!([{"question":"選択"}]);
+        assert_eq!(step(&job, 60000).state, "reply");
+        job["snoozedUntil"] = json!(88000);
+        assert_eq!(step(&job, 80000).state, "waiting");
+        assert_eq!(step(&job, 88000).state, "reply");
+        job["status"] = json!("done");
+        assert_eq!(step(&job, 80000).next, None);
     }
     #[test]
     fn no_alias_for_missing_or_wrong_evidence() {

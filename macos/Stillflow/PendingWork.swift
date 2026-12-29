@@ -2,7 +2,7 @@ import Foundation
 
 // Decode only identity and state. No titles, prompts or answers are retained.
 struct PendingWork {
-  enum Feed: CaseIterable { case manual, claude, codex, orca, agent, interviews, threads }
+  enum Feed: CaseIterable { case manual, claude, codex, orca, agent, interviews }
   struct Item: Decodable, Sendable {
     struct Interview: Decodable, Sendable {
       let batch: Int
@@ -15,8 +15,9 @@ struct PendingWork {
     let kind: String?
     let links: [String]?
     let replyEvent: String?
+    let linkedEvent: String?
+    let questionRevision: String?
     let promptIDs: [String]?
-    let questionKey: String?
     let space: String?
     let stage: String?
   }
@@ -47,9 +48,6 @@ struct PendingWork {
         pulse != nil && pulse?.unavailable.contains(label) == false
         && (pulse?.limited != true || (feed != .agent && feed != .orca))
     }
-    let threadsReady =
-      groups[.agent]?.reliable == true && pulse?.unavailable.contains("threads") == false
-    groups[.threads]?.reliable = threadsReady
     groups[.interviews]?.reliable =
       snapshot != nil
       && !(snapshot?.unavailable.contains(where: { $0.contains("interview") || $0 == "실행 장부" })
@@ -60,15 +58,12 @@ struct PendingWork {
     var waiting = Set<String>()
     for item in snapshot?.entries ?? [] where item.kind == "job" && item.status == "needs_you" {
       waiting.insert(item.id)
-      let event = item.replyEvent?.split(separator: ".").dropLast().joined(separator: ".")
+      let event = (item.replyEvent ?? item.linkedEvent)?.split(separator: ".").dropLast().joined(
+        separator: ".")
       groups[.agent]?.pending[item.id] = event?.isEmpty == false ? event : "waiting"
     }
     for item in pulse?.rows ?? [] {
       let feed: Feed
-      if item.id.hasPrefix("thread:"), item.state == "reply", let stamp = item.questionKey {
-        groups[.threads]?.pending[item.id] = stamp
-        continue
-      }
       if item.id.hasPrefix("codex:") {
         feed = .codex
       } else if item.id.hasPrefix("claude:") {
@@ -85,7 +80,11 @@ struct PendingWork {
         groups[feed]?.cleared.insert(item.id)
         continue
       }
-      if feed == .codex, let prompts = item.promptIDs, !prompts.isEmpty {
+      if feed == .agent, let revision = item.questionRevision {
+        waiting.insert(item.id)
+        groups[feed]?.pending[item.id] = revision.split(separator: ".").dropLast().joined(
+          separator: ".")
+      } else if feed == .codex, let prompts = item.promptIDs, !prompts.isEmpty {
         // Treat each call/index as one generation; resolving part of a set is silent.
         for key in prompts { groups[feed]?.pending[item.id + "|" + key] = "pending" }
       } else if groups[feed]?.pending[item.id] == nil {
@@ -160,7 +159,7 @@ struct ReminderState {
         ledgers[source] ?? AttentionLedger(grace: (source == .claude || source == .orca) ? 15 : 0)
       let silent =
         visible
-        || (!botNotices && (source == .agent || source == .interviews || source == .threads))
+        || (!botNotices && (source == .agent || source == .interviews))
       let changed = ledger.apply(
         generations(group, now: now), now: now, reliable: group.reliable, foreground: silent)
       ledgers[source] = ledger

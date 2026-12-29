@@ -32,12 +32,19 @@ import { useMotion } from "@/features/flow/useMotion";
 import { queryClient } from "@/lib/query-client";
 
 import { Agent } from "./Agent";
-import { ReplyPath, canHandoff, SlackLinks } from "./ReplyPath";
+import { ReplyPath, canHandoff, SlackLinks, answerable, linkedThread } from "./ReplyPath";
 import { RecordStatusBadge } from "./DeliveryStatus";
 import { providerName, sourceRecipient } from "./continuity";
 import { LearningDialog, lessonPrompt, reviewQueue, emptySeed, type Seed } from "./Learning";
 import { SourceBar } from "./SourceBar";
-import { AgentMark, OrcaContext, orcaKey, selectedAgent, useOrcaPresence } from "./OrcaStatus";
+import {
+  AgentMark,
+  OrcaContext,
+  orcaKey,
+  selectedAgent,
+  useOrcaPresence,
+  managerHeader,
+} from "./OrcaStatus";
 import moonLogo from "./assets/Grove-Night.svg?no-inline";
 import logo from "./assets/Grove-Wordmark.svg?no-inline";
 import { Picker, SourceForm, TaskForm, type Localize } from "./Forms";
@@ -226,17 +233,22 @@ function Board({
   const [desk, openDesk] = useState<StartAgent | null>(initialDesk);
   const presence = useOrcaPresence(sources, hub.state.profiles, !!desk);
   const manager = selectedAgent(hub.state.profiles, presence.identity);
-  const single = hub.state.profiles.length === 1 ? hub.state.profiles[0] : undefined;
-  const contact = manager ?? (single?.provider !== "orca" ? single : undefined);
+  const { contact, issue: managerIssue } = managerHeader(hub.state, presence.identity);
   const agentLabel = contact
     ? contact.name + l(" · 기준과 전달", " · Rules & delivery")
     : l("agent 관리", "Manage agent");
-  const hasOrcaProfile = hub.state.profiles.some((p) => p.provider === "orca");
-  const managerIssue =
-    hasOrcaProfile &&
-    (["paused", "unavailable"].includes(presence.identity.status) ||
-      (presence.identity.status === "connected" && presence.identity.profiles?.length === 0));
-  const candidates = hub.state.profiles.flatMap((p) => pendingOf(p).map((r) => ({ p, r })));
+  const candidates = hub.state.profiles.flatMap((p) =>
+    [
+      ...pendingOf(p),
+      ...p.records.filter(
+        (r) =>
+          !p.botManaged &&
+          p.provider !== "orca" &&
+          r.status === "rule" &&
+          Date.now() / 1000 - (r.reviewedAt ?? r.created) >= 30 * 86400,
+      ),
+    ].map((r) => ({ p, r })),
+  );
   const query = useSnapshot(),
     motion = useMotion(),
     systemNight = useDark();
@@ -268,12 +280,10 @@ function Board({
     () => indexKnowledge(query.data, hub.state.profiles),
     [query.data, hub.state.profiles],
   );
-  const managed = desktop && !!sources?.manage;
+  const managed = desktop && !hub.error && (hub.state.writable ?? !!sources?.manage);
+  const [acknowledged, acknowledge] = useState(false);
   const [seed, learn] = useState<Seed | null>(null);
-  const queue = useMemo(
-    () => (managed ? reviewQueue(index, now) : { pending: [], due: [] }),
-    [managed, index, now],
-  );
+  const queue = useMemo(() => reviewQueue(index, now), [index, now]);
   const hints = managed ? book.tasks.flatMap((t) => lessonPrompt(t) ?? []).slice(0, 3) : [];
   const needsReview = new Set(
     hub.state.profiles.flatMap(
@@ -395,6 +405,36 @@ function Board({
     waiting: l("대기 중", "Waiting"),
     issue: l("확인 필요", "Check status"),
   };
+  // Owner actions remain visible, but only an actual question is labelled a reply.
+  const attentionLabel = (t: Item) => {
+    if (t.live?.approval) return l("승인 필요", "Approval needed");
+    if (t.live?.slackAnswered) return l("Slack에서 답변 완료", "Answered in Slack");
+    if (t.live?.delivery)
+      return t.live.delivery === "uncertain"
+        ? l("접수 확인 필요", "Check delivery")
+        : l("답변 접수됨", "Reply accepted");
+    if (
+      t.id.startsWith("job:") &&
+      (!answerable(t, index.byId.get(t.id)) ||
+        (!t.live?.questions?.length && !linkedThread(t, index.byId.get(t.id))))
+    )
+      return l("확인 필요", "Needs attention");
+    return l("내 답변 대기", "Awaiting reply");
+  };
+  const wakeLabel = (time: number) => {
+    const when = new Date(time);
+    const today = when.toDateString() === new Date(now).toDateString();
+    const label = today
+      ? when.toLocaleTimeString(en ? "en-GB" : "ko-KR", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        })
+      : dateLabel(time, en);
+    return today
+      ? l("오늘 " + label + " 재확인", "Today at " + label)
+      : l(label + " 재확인", "Check " + label);
+  };
   const spaceName = (s: Space) => (s === "work" ? l("업무", "Work") : l("개인", "Personal"));
   const origin = (t: Item) =>
     t.live
@@ -435,10 +475,7 @@ function Board({
       setPane("mine");
       message(
         handled
-          ? l(
-              "이번 질문만 제외했습니다. 답변 처리한 질문에서 되돌릴 수 있어요.",
-              "Removed this question. Undo under Answered questions.",
-            )
+          ? l("‘답변 처리한 질문’으로 옮겼어요.", "Moved to Answered questions.")
           : l("다시 내 차례에 표시합니다.", "Restored to Your turn."),
       );
     } catch {
@@ -664,7 +701,7 @@ function Board({
     const area = t.live?.project ? index.areas.get(t.live.project) : undefined;
     const trace = index.traces.get(t.id);
     const prominent = t.stage === "done" && !!(m?.note || m?.answer || entry?.body);
-    const learnButton = managed && (
+    const learnButton = managed && !managerFor(t) && (
       <button
         className="sf-soft kb-inspect"
         type="button"
@@ -710,6 +747,17 @@ function Board({
         </div>
         <h2>{t.title}</h2>
         {t.live?.project && <small className="sf-project">{t.live.project}</small>}
+        {t.stage === "waiting" && t.nextCheck && (
+          <div className="sf-call">
+            <strong>{wakeLabel(t.nextCheck)}</strong>
+            <div>
+              {l(
+                "연결된 일정이 있어요. 지금은 답하지 않아도 됩니다.",
+                "A follow-up is scheduled. No reply is needed now.",
+              )}
+            </div>
+          </div>
+        )}
         {t.live?.stale && (
           <small className="sf-danger">
             {l(
@@ -720,7 +768,9 @@ function Board({
         )}
         <div className="sf-people">
           {assignees(t)}
-          <span className={"sf-state " + t.stage}>{status[t.stage]}</span>
+          <span className={"sf-state " + t.stage}>
+            {t.stage === "reply" ? attentionLabel(t) : status[t.stage]}
+          </span>
         </div>
         {t.interview ? (
           <InterviewRound
@@ -759,7 +809,13 @@ function Board({
             key={JSON.stringify([
               t.id,
               entry?.replyEvent,
+              entry?.linkedEvent,
+              t.live?.questionRevision,
+              t.live?.slackOnly,
+              t.live?.sharedThread,
+              t.live?.slackAnswered,
               t.live?.questionKey,
+              t.live?.slackRoute,
               t.live?.questions,
               t.live?.stale,
             ])}
@@ -773,7 +829,8 @@ function Board({
         {t.stage === "reply" &&
           !t.live?.stale &&
           t.live?.questionKey &&
-          (t.id.startsWith("thread:") || t.id.startsWith("job:")) && (
+          !t.live?.slackAnswered &&
+          t.id.startsWith("job:") && (
             <button
               type="button"
               className="sf-ignore-thread"
@@ -994,8 +1051,10 @@ function Board({
           ? recordLabel(index.byId.get(t.id)!, l)
           : l("문서", "Document")
         : t.stage === "reply"
-          ? l("내 답변 대기", "Awaiting reply")
-          : status[t.stage];
+          ? attentionLabel(t)
+          : t.stage === "waiting" && t.nextCheck
+            ? wakeLabel(t.nextCheck)
+            : status[t.stage];
 
   const view = (
     <div
@@ -1059,6 +1118,16 @@ function Board({
           >
             <Settings />
           </button>
+          {!!candidates.length && space !== "personal" && (
+            <button
+              className="sf-learning-count"
+              onClick={() =>
+                openDesk({ id: candidates[0]!.p.id, tab: "review", record: candidates[0]!.r.id })
+              }
+            >
+              {l("기억 검토", "Review")} {candidates.length}
+            </button>
+          )}
           <button
             className="sf-mine"
             aria-pressed={pane === "mine" && !reader && !desk}
@@ -1074,6 +1143,42 @@ function Board({
           </button>
         </div>
       </div>
+      {hub.state.managerHold ? (
+        <div className="sf-warning" role="alert">
+          {l(
+            "담당자 설정이나 세션 도구를 확인하지 못해 자동 학습과 쓰기를 보류했어요. 프로필 파일을 확인하세요.",
+            "Review and writing paused. Check the profiles and session helper.",
+          )}
+          <button onClick={() => void hub.dispatch({ op: "retryManagers" })}>
+            {l("다시 확인", "Check again")}
+          </button>
+        </div>
+      ) : (
+        hub.state.reviewWrites &&
+        !managed &&
+        !acknowledged &&
+        !desk &&
+        !reader &&
+        !hub.state.writeLocked && (
+          <div className="sf-write-notice" role="status">
+            <span>
+              {l(
+                "기존 메모는 그대로예요. 이 폴더에 다시 쓰려면 권한을 확인하세요.",
+                "Existing notes are intact. Review access to write in this folder again.",
+              )}
+            </span>
+            <button
+              onClick={() => {
+                acknowledge(true);
+                show("sources");
+              }}
+            >
+              {l("폴더 설정", "Folder settings")}
+            </button>
+            <button onClick={() => acknowledge(true)}>{l("닫기", "Dismiss")}</button>
+          </div>
+        )
+      )}
       {(warning || query.isError || !!query.data?.unavailable.length) && (
         <div className="sf-warning" role="alert">
           {warning
@@ -1182,13 +1287,25 @@ function Board({
                 <h2>
                   {(desktop && query.isPending) || (enabled && live.isPending)
                     ? l("기록을 불러오고 있어요", "Loading tasks")
-                    : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
+                    : enabled
+                      ? l("연결한 도구에서 일을 시작하세요.", "Start work in a connected tool.")
+                      : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
                 </h2>
                 <p>
-                  {l(
-                    "AI에게 맡긴 일과 직접 하는 일을 한곳에서 관리하세요.",
-                    "Track tasks you handle and work you delegate.",
-                  )}
+                  {hub.state.profiles.some((p) => p.learning && !p.botManaged)
+                    ? l(
+                        "선택한 폴더에서 새 세션을 여세요. /hooks에서 연결을 확인할 수 있어요.",
+                        "Open a new session in your chosen folder. Check the connection in /hooks.",
+                      )
+                    : enabled
+                      ? l(
+                          "작업과 질문이 생기면 여기에 표시됩니다.",
+                          "Your work and questions will appear here.",
+                        )
+                      : l(
+                          "AI에게 맡긴 일과 직접 하는 일을 한곳에서 관리하세요.",
+                          "Track tasks you handle and work you delegate.",
+                        )}
                 </p>
                 <button className="sf-solid" onClick={() => show("new")}>
                   <Plus size={17} />
@@ -1277,6 +1394,7 @@ function Board({
                 </button>
               )}
             </div>
+            {msg && pane === "mine" && !focus && <output className="sf-call">{msg}</output>}
             {inForm ? (
               <TaskForm
                 initial={pane === "edit" ? focus?.task : undefined}
@@ -1292,7 +1410,11 @@ function Board({
               settings
             ) : pane === "sources" && sources ? (
               <SourceForm
-                initial={sources}
+                initial={{
+                  ...sources,
+                  manage: managed,
+                  writeLocked: hub.state.writeLocked ?? !!sources.writeLocked,
+                }}
                 first={false}
                 l={l}
                 onApply={async (values) => {
@@ -1323,14 +1445,14 @@ function Board({
                 )}
                 {pane === "mine" && (
                   <div className="sf-turn-title">
-                    <strong>{l("지금 답하기", "Reply now")}</strong>
+                    <strong>{l("지금 할 일", "Needs your attention")}</strong>
                     <small>{l("모든 출처", "All sources")}</small>
                   </div>
                 )}
                 {!list.length && (
                   <p className="sf-note">
                     {pane === "mine"
-                      ? l("지금 답할 일이 없어요.", "Nothing needs a reply right now.")
+                      ? l("지금 확인할 일이 없어요.", "Nothing needs your attention right now.")
                       : l("표시할 기록이 없어요.", "No records to show.")}
                   </p>
                 )}
@@ -1358,16 +1480,16 @@ function Board({
                           )}
                           <small>
                             {spaceName(t.space)} · {managerFor(t)?.name ?? t.agents[0] ?? origin(t)}
-                            {pane === "mine" && t.live?.questions?.length
+                            {pane === "mine" &&
+                            t.live?.questions?.length &&
+                            (!t.id.startsWith("job:") || answerable(t, index.byId.get(t.id)))
                               ? l(
                                   " · 질문 " + t.live.questions.length + "개",
                                   " · " +
                                     t.live.questions.length +
                                     (t.live.questions.length === 1 ? " question" : " questions"),
                                 )
-                              : pane === "mine"
-                                ? ""
-                                : " · " + label(t)}
+                              : " · " + label(t)}
                           </small>
                         </span>
                       </button>
@@ -1423,13 +1545,22 @@ function Board({
                           <span>{learningCount}</span>
                         </h4>
                         {[...queue.pending, ...revisits].map((e) => (
-                          <button key={e.id} onClick={() => learn({ ...emptySeed(), entry: e })}>
+                          <button
+                            key={e.id}
+                            onClick={() =>
+                              managed
+                                ? learn({ ...emptySeed(), entry: e })
+                                : setReader({ id: e.id })
+                            }
+                          >
                             <span>
                               <b>{e.title}</b>
                               <small>
-                                {e.kind === "inbox"
-                                  ? l("다음에도 쓸까요?", "Keep for next time?")
-                                  : l("내용을 다시 확인해 주세요", "Review before reusing")}
+                                {!managed
+                                  ? l("읽기 전용", "Read only")
+                                  : e.kind === "inbox"
+                                    ? l("다음에도 쓸까요?", "Keep for next time?")
+                                    : l("내용을 다시 확인해 주세요", "Review before reusing")}
                               </small>
                             </span>
                             <ArrowRight />
@@ -1466,7 +1597,10 @@ function Board({
                             onClick={() => openDesk({ id: p.id, tab: "review", record: r.id })}
                           >
                             <span>
-                              <b>{r.text}</b>
+                              <b>
+                                {r.status === "rule" ? l("계속 사용할까요? ", "Keep using? ") : ""}
+                                {r.question ?? r.text}
+                              </b>
                               <small>
                                 <AgentMark profile={p} small /> {p.name} · {p.project}
                               </small>
@@ -1483,7 +1617,7 @@ function Board({
             {desktop && pane === "mine" && !focus && (
               <NotificationSettings compact l={l} linked={!!(sources?.orca || sources?.ledgers)} />
             )}
-            {msg && <output className="sf-call">{msg}</output>}
+            {msg && (pane !== "mine" || focus) && <output className="sf-call">{msg}</output>}
           </section>
         </div>
       )}

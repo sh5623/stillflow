@@ -123,11 +123,23 @@ import Foundation
     check(try sample(read([], [q2]), 87) == (1, false), "a partial answer keeps the original count")
     q2["interview"] = ["batch": 11, "number": 2, "total": 2, "handled": true] as [String: Any]
     check(try sample(read([], [q2]), 90) == (0, false), "only the remaining question is marked")
-    let detected = try read([["id": "thread:one", "state": "reply", "questionKey": "first"]])
-    check(sample(detected, 100) == (1, true), "conversation request counts in the menu")
-    check(sample(detected, 101) == (1, false), "same message does not alert twice")
-    let nextRequest = try read([["id": "thread:one", "state": "reply", "questionKey": "second"]])
-    check(sample(nextRequest, 102) == (1, true), "new request in one conversation")
-    check(sample(empty, 103) == (0, false), "remove resolved conversation request")
+    for text in ["If you like, reply yes.", "답해 주세요.", "결정 필요: 계속할까요?", "続けますか？"] {
+      let old: [String: Any] = [
+        "id": "thread:one", "state": "reply", "questionKey": "legacy", "title": text,
+      ]
+      check(
+        try sample(read([old]), 100) == (0, false),
+        "no badge for inferred text, even from stale input")
+    }
+    let registered: [String: Any] = [
+      "id": "job:88", "kind": "job", "status": "needs_you", "replyEvent": "ask.7", "title": "用途",
+    ]
+    check(
+      try sample(read([], [registered]), 101) == (1, true),
+      "native registration is enough without a question mark")
+    check(try sample(read([], [registered]), 102) == (1, false), "no duplicate on refresh")
+    check(
+      try sample(read([["id": "job:88", "state": "done"]], [registered]), 103) == (0, false),
+      "completed live work clears the old snapshot")
   }
 }

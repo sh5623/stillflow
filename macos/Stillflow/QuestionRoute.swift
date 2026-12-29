@@ -8,6 +8,7 @@ enum QuestionRoute {
     -> String
   {
     guard number > 0, item["number"] as? Int == number, item["status"] as? String == "needs_you",
+      (item["snoozedUntil"] as? Int ?? 0) <= SlackLedger.now,
       let owner = item["owner"] as? [String: Any], owner["botId"] as? String == bot,
       let chat = item["chat"] as? [String: Any], let id = chat["id"] as? String,
       UUID(uuidString: id) != nil, id == expected,
@@ -18,6 +19,34 @@ enum QuestionRoute {
     return id
   }
 
+  // Receipt identity survives a chat move and a fresh app process. Only
+  // a digest and state persist, never the reply or Slack coordinates.
+  struct Receipt {
+    let bot: String
+    let number: Int
+    let event: String
+    var digest: String {
+      MemoryAccess.version([bot, String(number), event].joined(separator: "|"))
+    }
+    var key: String { "answer." + digest }
+    var linkedKey: String { "linkedQuestion." + digest }
+    func previous(_ defaults: UserDefaults, chat: String) -> String? {
+      if let status = defaults.string(forKey: key) { return status }
+      let legacy =
+        "answer." + MemoryAccess.version([bot, chat, String(number), event].joined(separator: "|"))
+      guard let prior = defaults.string(forKey: legacy) else { return nil }
+      defaults.set(prior, forKey: key)
+      return prior
+    }
+    func recordLink(_ defaults: UserDefaults, answered: Bool) {
+      let value = defaults.string(forKey: linkedKey)
+      if value == "answered" { return }
+      if answered || value == nil {
+        defaults.set(answered ? "answered" : "linked", forKey: linkedKey)
+      }
+    }
+  }
+
   struct VerifiedJob: Equatable {
     let id: String
     let bot: String
@@ -25,9 +54,42 @@ enum QuestionRoute {
     let version: Int
     let title: String
     let question: String
+    var slackRoute: String?
     func key(_ number: Int) -> String {
-      MemoryAccess.version([bot, id, String(number), event].joined(separator: "|"))
+      Receipt(bot: bot, number: number, event: event).digest
     }
+  }
+
+  // agent send addresses a chat, not an item. Two independent pending items
+  // in one chat cannot be distinguished by a short answer like "yes".
+  static func uniquePending(_ result: [String: Any], number: Int, bot: String, chat: String)
+    throws
+  {
+    guard result["botId"] as? String == bot,
+      result["nextCursor"] as? String == nil, result["cursor"] as? String == nil,
+      result["truncated"] as? Bool != true, let rows = result["items"] as? [[String: Any]]
+    else { throw ContinuityError.stale }
+    // A different item's question may have been asked from this chat.
+    // Filtering the CLI query by item owner chat alone would miss it.
+    var matched = false
+    for row in rows {
+      guard row["status"] as? String == "needs_you", let n = row["number"] as? Int,
+        let owner = (row["chat"] as? [String: Any])?["id"] as? String
+      else { throw ContinuityError.stale }
+      let q = row["question"] as? [String: Any]
+      let asked = q?["asked"] as? [String: Any]
+      let actor = asked?["actor"] as? [String: Any]
+      let asker = actor?["chatId"] as? String
+      if n == number {
+        guard !matched, owner == chat, asker == nil || asker == chat else {
+          throw ContinuityError.stale
+        }
+        matched = true
+      } else if owner == chat || asker == chat {
+        throw ContinuityError.stale
+      }
+    }
+    guard matched else { throw ContinuityError.stale }
   }
 
   enum NavigationError: String, Error { case unconfirmed, background, multiple }
@@ -147,29 +209,82 @@ enum QuestionRoute {
     }
   }
 
-  @MainActor static func verifyJob(_ defaults: UserDefaults, number: Int, expected: String)
+  @MainActor static func verifyJob(
+    _ defaults: UserDefaults, number: Int, expected: String, forReply: Bool = false
+  )
     async throws -> VerifiedJob
   {
-    guard Preferences.load(defaults)?.sources.orca == true, number > 0 else {
+    guard Preferences.load(defaults)?.sources.orca == true, number > 0,
+      UUID(uuidString: expected) != nil
+    else {
       throw ContinuityError.unavailable
     }
     let base = try OrcaLink.base(defaults)
     let link = try await OrcaLink.selected(defaults)
     guard !link.paused else { throw ContinuityError.unavailable }
-    let result = try await OrcaLink.command(["bot", "item", "show", String(number)])
-    guard let item = result["item"] as? [String: Any] else { throw ContinuityError.stale }
-    let id = try questionChat(item: item, number: number, expected: expected, bot: link.id)
     let list = try await OrcaLink.command(["bot", "chats", "--bot", link.id])
     guard let chats = list["chats"] as? [[String: Any]],
-      chats.contains(where: { $0["id"] as? String == id && $0["closed"] as? Bool == false }),
+      chats.filter({ $0["id"] as? String == expected && $0["closed"] as? Bool == false }).count == 1
+    else { throw forReply ? ContinuityError.unavailable : ContinuityError.stale }
+    if forReply {
+      let pending = try await OrcaLink.command([
+        "bot", "item", "list", "--bot", link.id, "--status", "needs-you", "--limit", "100",
+      ])
+      do { try uniquePending(pending, number: number, bot: link.id, chat: expected) } catch {
+        throw ContinuityError.unavailable
+      }
+    }
+    // Read the versioned question last, immediately before the local receipt check.
+    let result = try await OrcaLink.command(["bot", "item", "show", String(number)])
+    guard let item = result["item"] as? [String: Any],
       Preferences.load(defaults)?.sources.orca == true, try OrcaLink.base(defaults) == base,
       try OrcaLink.metadata(base)["id"] as? String == link.id
     else { throw ContinuityError.stale }
+    let id = try questionChat(item: item, number: number, expected: expected, bot: link.id)
     let question = item["question"] as? [String: Any]
     return VerifiedJob(
       id: id, bot: link.id, event: question?["eventId"] as? String ?? "",
       version: item["version"] as? Int ?? -1, title: item["title"] as? String ?? "",
       question: question?["text"] as? String ?? "")
+  }
+
+  @MainActor static func verifyReply(
+    _ defaults: UserDefaults, number: Int, expected: String, stamp: String?, route: String?
+  ) async throws -> VerifiedJob {
+    var job = try await verifyJob(defaults, number: number, expected: expected, forReply: true)
+    let directory = SlackLedger.directory(job.bot)
+    let enabled = FileManager.default.fileExists(
+      atPath: directory.appendingPathComponent("enabled").path)
+    let ledger = enabled ? try SlackLedger.read(directory) : SlackLedger()
+    let now = SlackLedger.now
+    let identity = Receipt(bot: job.bot, number: number, event: job.event)
+    let previousLink = defaults.string(forKey: identity.linkedKey)
+    guard previousLink != "answered", previousLink == nil || route != nil else {
+      throw ContinuityError.stale
+    }
+    try checkReply(
+      job, number: number, stamp: stamp, route: route, ledger: ledger,
+      flags: AnswerFlags.read(defaults, now: now), now: now)
+    if route != nil { identity.recordLink(defaults, answered: false) }
+    job.slackRoute = route
+    return job
+  }
+
+  static func checkReply(
+    _ job: VerifiedJob, number: Int, stamp: String?, route: String?, ledger: SlackLedger,
+    flags: [String: Int], now: Int
+  ) throws {
+    let id = "job:" + String(number)
+    let key = try SlackLedger.key(id, job.event)
+    let actual = SlackRouting.jobStamp(job.bot, job.id, id, job.event)
+    let receipt = ledger.find(key, now: now)
+    // An undo reopens the card for inspection. It does not undo a Slack delivery.
+    guard stamp == nil || stamp == actual,
+      route == nil || stamp != nil,
+      (flags[actual] ?? 0) <= 0, receipt?.answered != true,
+      receipt.map({ SlackRouting.token($0.message, stamp: actual) }) == route,
+      receipt != nil || !ledger.records.contains(where: { $0.key == key })
+    else { throw ContinuityError.stale }
   }
   struct Preview {
     let number: Int
@@ -178,6 +293,9 @@ enum QuestionRoute {
     let token = UUID().uuidString
     let expires = ContinuousClock.now.advanced(by: .seconds(300))
     var key: String { "answer." + job.key(number) }
+    func previous(_ defaults: UserDefaults) -> String? {
+      Receipt(bot: job.bot, number: number, event: job.event).previous(defaults, chat: job.id)
+    }
   }
 
   @MainActor static func prepare(
@@ -204,14 +322,15 @@ enum QuestionRoute {
     guard preview.token == token else {
       throw ContinuityError.stale
     }
-    if let saved = defaults.string(forKey: preview.key) { return (saved, nil) }
+    if let saved = preview.previous(defaults) { return (saved, nil) }
     guard try await verify() == preview.job else {
       throw ContinuityError.stale
     }
-    if let saved = defaults.string(forKey: preview.key) { return (saved, nil) }
+    if let saved = preview.previous(defaults) { return (saved, nil) }
     guard ContinuousClock.now < preview.expires else { throw ContinuityError.expired }
     // Bind the receipt locally. Nothing is appended to what the user reviewed.
     defaults.set("uncertain", forKey: preview.key)
+    guard defaults.synchronize() else { return ("uncertain", nil) }
     guard
       let receipt = try? await send([
         "agent", "send", "orca_session_id:" + preview.job.id, "--text", preview.text,
@@ -324,10 +443,6 @@ enum QuestionRoute {
     _ body: [String: Any], defaults: UserDefaults, sessions: SessionFeed?, current: () -> Bool
   ) async throws -> Bool {
     guard let id = body["id"] as? String else { throw ContinuityError.invalid }
-    if id.hasPrefix("thread:"), let stamp = body["questionKey"] as? String {
-      return try await ThreadQuestions.open(
-        defaults, chat: String(id.dropFirst(7)), stamp: stamp, current: current)
-    }
     if id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), let expected = body["chat"] as? String {
       let job = try await verifyJob(defaults, number: n, expected: expected)
       return try await openChat(

@@ -13,6 +13,25 @@ import WebKit
   private var replyReceipts: [String: (key: String, request: String)] = [:]
   private var pendingPicture: (token: String, data: Data)?
   private var thumbnails = [String: String]()
+  // Opaque selector tokens keep bot IDs and directories out of the web view.
+  private var managerKeys = [String: String]()
+  private func managerID(_ key: String) throws -> String {
+    guard !key.isEmpty, let id = managerKeys.first(where: { $0.value == key })?.key else {
+      throw ContinuityError.stale
+    }
+    return id
+  }
+  private func catalog() -> [[String: String]] {
+    guard Sources.hasCLI else { return [] }
+    return Sources.profiles.compactMap { folder in
+      guard let metadata = try? OrcaLink.metadata(Sources.bots.appendingPathComponent(folder)),
+        let id = metadata["id"] as? String
+      else { return nil }
+      let key = managerKeys[id] ?? UUID().uuidString
+      managerKeys[id] = key
+      return ["key": key, "name": String((metadata["name"] as? String ?? "agent").prefix(40))]
+    }
+  }
   private func picture(_ url: URL) throws -> [String: Any] {
     let data = try AgentPicture.png(AgentPicture.read(url, limit: AgentPicture.maxSource))
     let token = UUID().uuidString
@@ -58,15 +77,209 @@ import WebKit
     return confirmed && window.isVisible && view.url == url
   }
 
+  lazy var learning = LearningRunner(store: store, defaults: defaults)
+  private(set) var managementReady = false
+  private var reviewWrites = false
+
+  @discardableResult func prepareManagers() -> Bool {
+    let upgrade = !defaults.bool(forKey: Preferences.independentManagers)
+    do {
+      try hooks.prepare(defaults)
+      managementReady = true
+      if upgrade, let saved = Preferences.load(defaults),
+        let path = saved.sources.folder,
+        saved.writeFolder == path || MemoryAccess.standard.matches(path),
+        let book = try? store.load(), !book.botOwns(path),
+        MemoryAccess.writable(saved, book: book) == nil
+      {
+        reviewWrites = true
+      }
+      learning.synchronize()
+    } catch {
+      managementReady = false
+      learning.reset()
+    }
+    return managementReady
+  }
+
+  static var installedTools: [String] {
+    ProjectAgent.targets.filter { provider in
+      Sources.bin.split(separator: ":").contains {
+        FileManager.default.isExecutableFile(atPath: String($0) + "/" + provider)
+      }
+    }
+  }
+
+  private func revokeOverlappingGrant(root: String) throws {
+    guard var prefs = Preferences.load(defaults), let path = prefs.writeFolder else { return }
+    let binding = ProjectAgent(
+      root: root, name: "agent", icon: "sprout", provider: "orca", purpose: "")
+    guard
+      ContinuityBook(profiles: [binding]).botOwns(
+        URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+    else { return }
+    prefs.writeFolder = nil
+    prefs.writeIdentity = nil
+    defaults.set(try JSONEncoder().encode(prefs), forKey: "dashboard")
+  }
+
+  func connectExisting(_ sources: Sources) async throws {
+    guard sources.orca, let key = sources.profile, Sources.profiles.contains(key),
+      let identity = try OrcaLink.metadata(Sources.bots.appendingPathComponent(key))["id"]
+        as? String,
+      let list = try await OrcaLink.command(["bot", "list"])["bots"] as? [[String: Any]],
+      !(try OrcaLink.matched(id: identity, bots: list)).paused,
+      try OrcaLink.metadata(Sources.bots.appendingPathComponent(key))["id"] as? String == identity
+    else { throw ContinuityError.unavailable }
+    try store.change { book in
+      if book.profiles.contains(where: { $0.externalID == identity && $0.external }) { return }
+      guard book.unreadable == 0, !book.profiles.contains(where: { $0.root.isEmpty }) else {
+        throw ContinuityError.busy
+      }
+      var profile = ProjectAgent(
+        root: "", name: "agent", icon: "sprout", provider: "orca", purpose: "")
+      profile.externalID = identity
+      profile.followOrca = true
+      book.profiles.append(profile)
+    }
+  }
+
+  func enableLearning(_ values: [String: Any], en: Bool)
+    async throws -> String
+  {
+    let id = values["id"] as? String ?? ""
+    let prior = id.isEmpty ? nil : try profile(id)
+    let chosen = selection
+    guard prior != nil || (chosen != nil && chosen?.token == values["token"] as? String),
+      let root = prior?.root ?? chosen?.root, !root.isEmpty, prior?.external != true,
+      let manager = prior?.provider ?? values["provider"] as? String,
+      Self.installedTools.contains(manager), active.insert("learning.setup").inserted
+    else { throw ContinuityError.invalid }
+    defer { active.remove("learning.setup") }
+    let options =
+      prior?.options
+      ?? ReviewOptions(
+        model: values["model"] as? String ?? "", effort: values["effort"] as? String ?? "")
+    let inputs = values["inputs"] as? [String] ?? [manager]
+    let current = try store.load()
+    guard options.valid, !inputs.isEmpty, Set(inputs).count == inputs.count,
+      inputs.allSatisfy({ Self.installedTools.contains($0) }),
+      current.unreadable == 0, !current.botOwns(root),
+      !current.profiles.contains(where: { $0.root == root && $0.id != id })
+    else { throw ContinuityError.busy }
+    let managerName = manager == "claude" ? "Claude Code" : "Codex"
+    let details =
+      en
+      ? "After two quiet minutes, \(managerName) can review a session’s final result in this folder. Review uses CLI quota once per session, at most three times per project in 24 hours. Only a short quote and proposal are saved for your review. Approved rules go to new sessions. No transcripts or project files are read by this review."
+      : "이 폴더에서 2분간 추가 결과가 없으면 \(managerName)이 마지막 결과를 검토합니다. 24시간 동안 세션당 한 번, 프로젝트당 최대 세 번 CLI 사용량이 발생합니다. 후보와 짧은 근거만 저장하며, 승인한 기준만 새 세션에 전달합니다. 검토를 위해 대화 기록이나 프로젝트 파일을 읽지 않습니다."
+    let paths = inputs.map { hooks.location($0).path }.joined(separator: "\n")
+    let statement =
+      en
+      ? "The reviewer receives final results, approved guidance and up to eight previous AI proposals to prevent repeats. Results may contain private information. Settings are backed up. You may need to trust hooks in the CLI."
+      : "검토 AI에 최종 응답, 승인한 기준, 중복 방지용 이전 AI 제안 최대 8건을 보냅니다. 민감한 내용이 포함될 수 있습니다. 설정은 백업하며 CLI에서 훅 신뢰 확인이 필요할 수 있습니다."
+    let runtime =
+      options.summary(en: en) + "\n"
+      + (en
+        ? "Uses the CLI’s standard login location. Your terminal’s account, model and effort may differ."
+        : "기본 CLI 로그인 경로로 실행합니다. 터미널의 계정·모델·effort와 다를 수 있어요.")
+    guard
+      await confirm(
+        en ? "Enable project learning?" : "프로젝트 학습을 켤까요?",
+        root + "\n" + runtime + "\n\n" + details + "\n\n" + statement + "\n\nSessionStart · Stop\n"
+          + paths,
+        en ? "Enable learning" : "학습 켜기", en)
+    else { throw ContinuityError.unavailable }
+    if prior != nil {
+      let latest = try profile(id)
+      guard latest.provider == manager, latest.options == options, latest.learning == nil
+      else { throw ContinuityError.stale }
+    } else if selection?.token != chosen?.token {
+      throw ContinuityError.stale
+    }
+    let profileID = prior?.id ?? UUID().uuidString
+    var written = [String]()
+    do {
+      for tool in inputs {
+        try hooks.register(tool, add: true, learning: true)
+        written.append(tool)
+      }
+      try store.change { book in
+        guard book.unreadable == 0, !book.botOwns(root) else {
+          throw ContinuityError.stale
+        }
+        if prior == nil {
+          guard !book.profiles.contains(where: { $0.root == root }) else {
+            throw ContinuityError.busy
+          }
+          book.profiles.append(
+            ProjectAgent(
+              id: profileID, root: root, name: "agent", icon: "sprout",
+              provider: manager,
+              purpose: en
+                ? "Review work and suggest reusable project guidelines."
+                : "업무 결과를 검토하고 다음에도 쓸 기준을 제안합니다."))
+        }
+        try book.update(profileID) { p in
+          guard p.provider == manager, p.root == root, !p.external else {
+            throw ContinuityError.stale
+          }
+          guard p.learning == nil, prior == nil || p.options == options else {
+            throw ContinuityError.stale
+          }
+          p.model = options.model
+          p.effort = options.effort
+          p.sharingPaused = nil
+          let prior = p.enabled
+          p.enabled = ProjectAgent.targets.filter { inputs.contains($0) || p.enabled.contains($0) }
+          var config = LearningSettings(inputs: inputs)
+          config.priorDelivery = prior
+          p.learning = config
+        }
+      }
+    } catch {
+      try? detachUnused(written)
+      throw error
+    }
+    selection = nil
+    learning.discard(profileID)
+    learning.synchronize()
+    return profileID
+  }
+
   private var memory: MemoryAccess? {
     MemoryAccess.selected(Preferences.load(defaults))
   }
   private func state() throws -> [String: Any] {
     let book = try store.load()
+    let bots = catalog()
     let items = try book.profiles.map { p -> [String: Any] in
       var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
       json.removeValue(forKey: "externalID")
+      if let identity = p.externalID, let key = managerKeys[identity] { json["managerKey"] = key }
       json.removeValue(forKey: "root")
+      let locked = !managementReady || !book.canRun(p)
+      json["botManaged"] = locked
+      json.removeValue(forKey: "learning")
+      json.removeValue(forKey: "recentReviews")
+      if let config = p.learning, !p.external {
+        let available = config.inputs.filter { provider in
+          hooks.installed(provider) && hooks.installed(provider, event: "Stop")
+            && p.enabled.contains(provider)
+        }
+        json["learning"] =
+          [
+            "tools": available, "queued": learning.queued(p.id),
+            "state": locked
+              ? "external"
+              : !learning.listening || available.isEmpty
+                ? "disconnected" : config.outcome ?? "ready",
+            "checked": config.checked ?? 0,
+            "today": (p.recentReviews ?? [:]).values.filter {
+              $0 > Date.now.timeIntervalSince1970 - 86400
+            }
+            .count,
+          ] as [String: Any]
+      }
       json["pins"] = (p.pins ?? []).map { ref -> [String: Any] in
         let note = p.external ? nil : memory?.resolved(ref)
         return [
@@ -86,25 +299,31 @@ import WebKit
       json["project"] = p.root.isEmpty ? "" : URL(fileURLWithPath: p.root).lastPathComponent
       return json
     }
-    let installed = ProjectAgent.targets.filter { provider in
-      Sources.bin.split(separator: ":").contains {
-        FileManager.default.isExecutableFile(atPath: String($0) + "/" + provider)
-      }
-    }
+    let installed = Self.installedTools
     return [
       "ok": true, "profiles": items, "installed": installed, "unreadable": book.unreadable,
       "hooks": ProjectAgent.targets.filter { key in
         book.profiles.contains(where: { $0.enabled.contains(key) }) && hooks.installed(key)
       },
-      "orca": Sources.hasCLI && Preferences.load(defaults)?.sources.profile != nil,
+      "orca": !bots.isEmpty, "bots": bots,
+      "managerHold": !managementReady, "reviewWrites": reviewWrites,
+      "writeLocked": !managementReady || book.unreadable != 0
+        || book.profiles.contains(where: { $0.external && $0.root.isEmpty }),
+      "writable": managementReady
+        && MemoryAccess.writable(Preferences.load(defaults), book: book) != nil,
     ]
   }
   private func detachUnused(_ providers: [String]) throws {
     let book = try store.load()
     guard book.unreadable == 0 else { return }
-    for provider in providers
-    where !book.profiles.contains(where: { $0.enabled.contains(provider) }) {
-      if hooks.installed(provider) { try hooks.register(provider, add: false) }
+    for provider in Set(providers) {
+      let start = book.profiles.contains { $0.enabled.contains(provider) }
+      let stop = book.profiles.contains { $0.learning?.inputs.contains(provider) == true }
+      if hooks.installed(provider, event: "Stop") && !stop {
+        try hooks.register(provider, add: start, learning: false)
+      } else if !start && hooks.installed(provider) {
+        try hooks.register(provider, add: false)
+      }
     }
   }
   private func profile(_ id: String) throws -> ProjectAgent {
@@ -124,14 +343,9 @@ import WebKit
       active.insert("resolveSlack").inserted
     else { throw ContinuityError.busy }
     defer { active.remove("resolveSlack") }
-    func identify() async throws -> (bot: String, source: String, exclude: String?) {
-      if id.hasPrefix("thread:") {
-        let (bot, q) = try await ThreadQuestions.verify(
-          defaults, chat: String(id.dropFirst(7)), stamp: stamp, current: current)
-        return (bot, "Orca chat " + q.chat + " at lastActivityAt " + String(q.at), q.chat)
-      }
+    func identify() async throws -> (bot: String, source: String) {
       guard id.hasPrefix("decision:"),
-        ThreadQuestions.eligible(monitor.sources, LiveSources.load(defaults))
+        InterviewBatches.eligible(monitor.sources, LiveSources.load(defaults))
       else { throw ContinuityError.invalid }
       let data = try await monitor.snapshot()
       let bot = try InterviewBatches.owner(monitor.sources)
@@ -145,7 +359,7 @@ import WebKit
       return (
         bot,
         "the numbered interview in state/interview-dm.json posted at Unix milliseconds "
-          + String(m.batch), nil
+          + String(m.batch)
       )
     }
     let target = try await identify()
@@ -172,7 +386,6 @@ import WebKit
     guard let chats = list["chats"] as? [[String: Any]] else { throw ContinuityError.stale }
     let homes = chats.filter { $0["home"] as? Bool == true && $0["closed"] as? Bool == false }
     guard homes.count == 1, let home = homes.first?["id"] as? String, UUID(uuidString: home) != nil,
-      home != target.exclude,
       current(), try OrcaLink.base(defaults) == bridge.home
     else { throw ContinuityError.stale }
     let result = try await OrcaLink.command(["agent", "send", "orca_session_id:" + home, prompt])
@@ -191,6 +404,17 @@ import WebKit
     let provider = field("provider")
     func l(_ ko: String, _ english: String) -> String { en ? english : ko }
     let cancel: [String: Any] = ["ok": false, "error": "cancelled"]
+    if op == "retryManagers" {
+      prepareManagers()
+      return try state()
+    }
+    if !managementReady
+      && ![
+        "state", "external", "previewReply", "discardReply", "answer", "replyProgress", "folder",
+      ].contains(op)
+    {
+      throw ContinuityError.unavailable
+    }
     switch op {
     case "previewReply":
       guard id.hasPrefix("job:"), let n = Int(id.dropFirst(4)), active.insert(id).inserted else {
@@ -201,9 +425,11 @@ import WebKit
       let preview = try await QuestionRoute.prepare(
         number: n, expected: chat, event: field("event"), text: field("answer")
       ) {
-        try await QuestionRoute.verifyJob(self.defaults, number: n, expected: chat)
+        try await QuestionRoute.verifyReply(
+          self.defaults, number: n, expected: chat, stamp: body["questionKey"] as? String,
+          route: body["slackRoute"] as? String)
       }
-      if let status = defaults.string(forKey: preview.key) {
+      if let status = preview.previous(defaults) {
         return ["ok": true, "delivery": status]
       }
       replyPreview = preview
@@ -221,8 +447,10 @@ import WebKit
       let result = try await QuestionRoute.deliver(
         preview, token: field("token"), defaults: defaults,
         verify: {
-          try await QuestionRoute.verifyJob(
-            self.defaults, number: preview.number, expected: preview.job.id)
+          try await QuestionRoute.verifyReply(
+            self.defaults, number: preview.number, expected: preview.job.id,
+            stamp: SlackRouting.jobStamp(preview.job.bot, preview.job.id, id, preview.job.event),
+            route: preview.job.slackRoute)
         }, send: { args in try await OrcaLink.command(args) })
       var response: [String: Any] = ["ok": true, "delivery": result.status]
       if let req = result.request,
@@ -249,9 +477,37 @@ import WebKit
       }
       return ["ok": true, "delivery": "accepted"]
     case "state": return try state()
+    case "learning":
+      guard Preferences.load(defaults) != nil, !id.isEmpty else {
+        throw ContinuityError.invalid
+      }
+      if body["enable"] as? Bool == true {
+        _ = try await enableLearning(
+          body, en: en)
+      } else {
+        let p = try profile(id)
+        guard !p.external, let config = p.learning else { throw ContinuityError.invalid }
+        try store.change { book in
+          try book.update(id) { a in
+            a.learning = nil
+            a.enabled.removeAll {
+              config.inputs.contains($0) && !(config.priorDelivery ?? []).contains($0)
+            }
+          }
+        }
+        learning.discard(id)
+        learning.synchronize()
+        try detachUnused(config.inputs)
+      }
+      return try state()
+    case "reviewNow":
+      try store.load().requireLocal(id)
+      try learning.reviewNow(id)
+      return try state()
     case "pin", "unpin", "usedNote", "pauseNote":
       let key = field("note")
       try store.change { book in
+        if op == "pin" { try book.requireLocal(id) }
         try book.update(id) { p in
           if op == "unpin" {
             p.pins?.removeAll { $0.id == key }
@@ -290,10 +546,7 @@ import WebKit
       }
       return try picture(url)
     case "importProfile":
-      let link = try await OrcaLink.selected(defaults)
-      guard let key = Preferences.load(defaults)?.sources.profile, Sources.profiles.contains(key)
-      else { throw ContinuityError.unavailable }
-      let base = Sources.bots.appendingPathComponent(key)
+      let (link, base) = try await OrcaLink.manager(managerID(field("managerKey")))
       let bytes = try AgentPicture.read(base.appendingPathComponent("bot.json"), limit: 1_000_000)
       guard let bot = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
         bot["id"] as? String == link.id,
@@ -330,7 +583,9 @@ import WebKit
       return [
         "ok": true,
         "models": models.compactMap { m -> [String: Any]? in
-          guard let key = m["id"] as? String, Self.validModel(key), !key.isEmpty else { return nil }
+          guard let key = m["id"] as? String, ReviewOptions(model: key).valid, !key.isEmpty else {
+            return nil
+          }
           let efforts = (m["efforts"] as? [[String: Any]] ?? []).compactMap {
             $0["value"] as? String
           }
@@ -342,16 +597,26 @@ import WebKit
       if let saved, saved.external && saved.externalID == nil {
         return ["ok": true, "bound": false]
       }
-      let link = try await OrcaLink.selected(defaults)
-      let home = try OrcaLink.base(defaults)
+      let link: OrcaLink
+      let home: URL
+      if let bound = saved?.externalID {
+        (link, home) = try await OrcaLink.manager(bound)
+      } else if !field("managerKey").isEmpty {
+        (link, home) = try await OrcaLink.manager(managerID(field("managerKey")))
+      } else {
+        link = try await OrcaLink.selected(defaults)
+        home = try OrcaLink.base(defaults)
+      }
       var status = try link.presentation(
         at: home, boundTo: saved?.external == true ? saved?.externalID : nil,
         profiles: store.load().profiles)
       if status["bound"] as? Bool == true, let bridge = try? SlackBridge(home: home, id: link.id) {
         status["slackTracking"] = bridge.installed
+        status["questionPolicyUpdate"] = bridge.needsUpdate
         status["threadChecks"] =
           Preferences.load(defaults).map {
-            ThreadQuestions.eligible($0.sources, LiveSources.load(defaults))
+            (try? OrcaLink.base(defaults)) == home
+              && InterviewBatches.eligible($0.sources, LiveSources.load(defaults))
           } ?? false
       }
       return status
@@ -361,31 +626,34 @@ import WebKit
         throw ContinuityError.invalid
       }
       defer { active.remove(id) }
-      let link = try await OrcaLink.selected(defaults)
-      guard link.id == p.externalID, !install || (!link.paused && link.slack == true) else {
-        throw ContinuityError.stale
-      }
-      let bridge = try SlackBridge(home: OrcaLink.base(defaults), id: link.id)
+      guard let identity = p.externalID else { throw ContinuityError.stale }
+      let (link, home) = try await OrcaLink.manager(identity)
+      guard !install || (!link.paused && link.slack == true) else { throw ContinuityError.stale }
+      let bridge = try SlackBridge(home: home, id: link.id)
       let revision = try bridge.revision()
+      let upgrading = bridge.needsUpdate
       guard
         await confirm(
-          install
-            ? l("Slack 질문을 연결할까요?", "Connect Slack questions?")
-            : l("Slack 질문 연결을 해제할까요?", "Remove Slack question tracking?"),
+          install && upgrading
+            ? l("질문 등록 기준을 업데이트할까요?", "Update decision tracking?")
+            : install
+              ? l("Slack 질문을 연결할까요?", "Connect Slack questions?")
+              : l("Slack 질문 연결을 해제할까요?", "Remove Slack question tracking?"),
           install
             ? l(
-              "기존 봇의 SOUL.md에 아래 안내를 추가합니다. 봇의 대화와 자동화에 적용되며, 기존 역할과 발송 방식은 유지됩니다.\n\n이 Mac에 설치되는 도구는 질문의 Slack 위치와 답변 여부만 24시간 관리합니다.",
-              "Add these instructions to the bot’s SOUL.md for its chats and automations. Its role and delivery settings stay the same.\n\nA local helper tracks message locations and answer status for 24 hours."
+              "봇이 질문을 보내기 전에 Orca에 등록하도록 SOUL.md의 Stillflow 안내를 설정합니다. 일반 대화에서는 질문을 추정하지 않습니다. 기존 역할과 발송 방식은 유지됩니다.\n\n이 Mac에는 질문의 Slack 위치와 답변 여부만 24시간 기록합니다.",
+              "Update the Stillflow section of SOUL.md so the bot registers decisions before asking. Stillflow does not infer requests from chat text. Its role and delivery settings stay the same.\n\nA local helper tracks message locations and answer status for 24 hours."
             )
             : l(
               "아래 안내와 이 Mac의 연결 도구, 연결 기록을 제거합니다. 원래 봇의 Slack 연결과 기억은 그대로 유지됩니다.",
               "Remove these instructions, the local helper and its receipts. Your bot keeps its Slack connection and memory."
             ),
-          install ? l("연결하기", "Connect") : l("연결 해제", "Remove"), en, preview: bridge.instructions,
+          install ? l("적용하기", "Apply") : l("연결 해제", "Remove"), en,
+          preview: install ? bridge.instructions : bridge.installedInstructions,
           instructions: true, destructive: !install)
       else { return cancel }
-      let fresh = try await OrcaLink.selected(defaults)
-      guard fresh.id == link.id, try OrcaLink.base(defaults) == bridge.home,
+      let (fresh, latestHome) = try await OrcaLink.manager(identity)
+      guard fresh.id == link.id, latestHome == bridge.home,
         try profile(id).externalID == link.id,
         !install || (fresh.slack == true && !fresh.paused)
       else { throw ContinuityError.stale }
@@ -405,10 +673,13 @@ import WebKit
       let effort = field("effort")
       let template = field("template")
       try ProjectAgent.validate(name: name, icon: icon, provider: provider, purpose: purpose)
-      guard Self.validModel(model), ["", "low", "medium", "high", "xhigh", "max"].contains(effort),
+      let options = ReviewOptions(model: model, effort: effort)
+      guard options.valid,
         ["coordinator", "reviewer", "researcher", "custom"].contains(template)
       else { throw ContinuityError.invalid }
-      let external = provider == "orca" ? try await OrcaLink.selected(defaults) : nil
+      let manager =
+        provider == "orca" ? try await OrcaLink.manager(managerID(field("managerKey"))) : nil
+      let external = manager?.0
       if external?.paused == true { throw ContinuityError.unavailable }
       let selectedRoot = selection?.token == field("token") ? selection?.root : nil
       let root = old.flatMap { $0.root.isEmpty ? nil : $0.root } ?? selectedRoot ?? ""
@@ -416,44 +687,66 @@ import WebKit
       var next =
         old
         ?? ProjectAgent(root: root, name: name, icon: icon, provider: provider, purpose: purpose)
-      if let old, old.provider != provider || old.externalID != external?.id {
+      let switching = old.map { $0.provider != provider || $0.externalID != external?.id } ?? false
+      let newBinding = external != nil && (old == nil || switching || old?.root != root)
+      let changeReview = old?.learning != nil && old?.options != options
+      if switching || newBinding {
+        let scope = root.isEmpty ? l("모든 프로젝트", "All projects") : root
         guard
           await confirm(
             l("담당자를 변경할까요?", "Switch the manager?"),
-            l(
-              "기존 기록은 보존합니다. 새 담당자에게 자동으로 넘기지 않도록 세션 연결을 일시 중지합니다. 외부 봇은 변경되지 않습니다.",
-              "Keep the records and pause automatic sharing. No external bot settings will change."),
+            (try manager.map { (try OrcaLink.metadata($0.1)["name"] as? String ?? "agent") + " · " }
+              ?? "") + scope + "\n"
+              + l(
+                "기록은 남기고 해당 범위의 자동 학습과 세션 연결을 끕니다. 대기 중인 인계는 취소하고 봇 담당 폴더는 읽기 전용으로 엽니다.",
+                "Records stay here. Automatic reviews and session delivery stop in this scope and queued handoffs are cancelled. Bot-managed folders open read-only."
+              ),
             l("변경", "Switch"), en)
         else { return cancel }
-        next.enabled = []
-        next.pins = nil
+      } else if changeReview {
+        guard
+          await confirm(
+            l("검토 설정을 변경할까요?", "Change review settings?"),
+            options.summary(en: en) + "\n"
+              + l(
+                "다음 결과부터 적용합니다. 이전 설정으로 대기 중인 결과는 폐기합니다.",
+                "Applies to new results. Pending results from the previous settings are discarded."),
+            l("변경", "Change"), en)
+        else { return cancel }
       }
-      next.root = root
-      next.name = name
-      next.icon = icon
-      next.provider = provider
-      next.purpose = purpose
-      next.model = external == nil ? model : ""
-      next.effort = external == nil ? effort : ""
-      next.template = template
-      next.externalID = external?.id
-      next.followOrca = follow
+      if let external {
+        _ = try OrcaLink.home(for: external.id)
+      }
+      let before = try store.load()
       try store.change { book in
-        guard !book.profiles.contains(where: { $0.id != id && $0.root == root }) else {
+        guard book.unreadable == 0,
+          !book.profiles.contains(where: { $0.id != id && $0.root == root })
+        else {
           throw ContinuityError.busy
         }
-        if let i = book.profiles.firstIndex(where: { $0.id == next.id }) {
-          // Hooks may have updated receipts while the sheet was open.
-          next.records = book.profiles[i].records
-          book.profiles[i] = next
-        } else {
-          guard id.isEmpty, !book.profiles.contains(where: { $0.root == root }) else {
-            throw ContinuityError.busy
-          }
-          book.profiles.append(next)
+        if let old {
+          guard let latest = book.profiles.first(where: { $0.id == old.id }),
+            latest.root == old.root, latest.provider == old.provider,
+            latest.externalID == old.externalID, latest.options == old.options,
+            latest.learning?.generation == old.learning?.generation
+          else { throw ContinuityError.stale }
+          next = latest
+        } else if !id.isEmpty {
+          throw ContinuityError.stale
         }
+        next.root = root
+        next.name = name
+        next.icon = icon
+        next.purpose = purpose
+        next.template = template
+        next.followOrca = follow
+        try next.setManager(provider, externalID: external?.id, options: options)
+        if old != nil { try book.update(next.id) { $0 = next } } else { book.profiles.append(next) }
       }
-      if let old { try detachUnused(old.enabled.filter { !next.enabled.contains($0) }) }
+      if newBinding { try revokeOverlappingGrant(root: root) }
+      if changeReview || switching { learning.discard(next.id) }
+      learning.synchronize()
+      try detachUnused(before.profiles.flatMap(\.enabled))
       if !imageToken.isEmpty {
         let file = store.home(next.id).appendingPathComponent("avatar.png")
         if imageToken == "clear" {
@@ -489,6 +782,8 @@ import WebKit
           l("보관", "Archive"), en)
       else { return cancel }
       try store.change { $0.profiles.removeAll { $0.id == id } }
+      learning.discard(id)
+      learning.synchronize()
       try detachUnused(p.enabled)
       return try state()
     case "hook":
@@ -496,7 +791,8 @@ import WebKit
         throw ContinuityError.invalid
       }
       let p = try profile(id)
-      guard !p.root.isEmpty else { throw ContinuityError.invalid }
+      guard !p.root.isEmpty, !p.external else { throw ContinuityError.invalid }
+      if add { try store.load().requireLocal(id) }
       let detail =
         add
         ? l(
@@ -509,14 +805,30 @@ import WebKit
           "\(p.name) · \(provider)\n\(p.root)\n\n" + detail + "\n" + hooks.location(provider).path,
           l("적용", "Apply"), en)
       else { return cancel }
-      if add { try hooks.register(provider, add: true) }
+      if add {
+        try store.load().requireLocal(id)
+        try hooks.register(provider, add: true)
+      }
       try store.change { book in
+        if add { try book.requireLocal(id) }
         try book.update(id) { a in
+          guard a.provider == p.provider, a.root == p.root else { throw ContinuityError.stale }
           a.enabled.removeAll { $0 == provider }
-          if add { a.enabled.append(provider) }
+          if add {
+            a.sharingPaused = nil
+            a.enabled.append(provider)
+          } else {
+            a.learning?.inputs.removeAll { $0 == provider }
+            a.learning?.priorDelivery?.removeAll { $0 == provider }
+            if a.learning?.inputs.isEmpty == true { a.learning = nil }
+          }
         }
       }
-      if !add { try detachUnused([provider]) }
+      if !add {
+        learning.discard(id)
+        learning.synchronize()
+        try detachUnused([provider])
+      }
       return try state()
     case "record":
       let k = field("kind")
@@ -524,7 +836,14 @@ import WebKit
       let source = field("source")
       guard source.utf8.count <= 512 else { throw ContinuityError.invalid }
       try store.change { book in
+        let copy = k == "handoff" && body["copyNow"] as? Bool == true
+        if !copy || !field("suggestion").isEmpty { try book.requireLocal(id) }
         try book.update(id) { p in
+          if k == "handoff" && !copy {
+            guard p.enabled.contains(target), hooks.installed(target) else {
+              throw ContinuityError.unavailable
+            }
+          }
           try p.save(
             kind: k, text: field("text"), target: target.isEmpty ? nil : target,
             source: source.isEmpty ? nil : source, copyNow: body["copyNow"] as? Bool == true)
@@ -569,6 +888,7 @@ import WebKit
         }
       }
       try store.change { book in
+        if ["approve", "edit", "keep"].contains(action) { try book.requireLocal(id) }
         try book.update(id) { p in
           try p.decide(id: key, action: action, text: body["text"] as? String)
         }
@@ -578,7 +898,9 @@ import WebKit
       let p = try profile(id)
       guard !p.external, active.insert(id).inserted else { throw ContinuityError.busy }
       defer { active.remove(id) }
-      let link = try await OrcaLink.selected(defaults)
+      let (link, home) = try await OrcaLink.manager(managerID(field("managerKey")))
+      guard !link.paused else { throw ContinuityError.unavailable }
+      let name = try OrcaLink.metadata(home)["name"] as? String ?? "agent"
       let fields = [
         "name": p.name, "purpose": p.purpose, "agent": p.provider, "model": p.model,
         "effort": p.effort,
@@ -591,7 +913,7 @@ import WebKit
         + spec
       guard
         await confirm(
-          l("Orca에 생성 카드를 요청할까요?", "Request an Orca creation card?"),
+          name + " · " + l("Orca에 생성 카드를 요청할까요?", "Request an Orca creation card?"),
           l(
             "선택된 기존 봇의 홈 대화에 아래 설정만 보냅니다. 사진과 기록은 보내지 않습니다.",
             "Send these settings to the selected home chat. Photos and project records are excluded."
@@ -599,7 +921,9 @@ import WebKit
       else { return cancel }
       return try await link.message(prompt)
     case "test":
-      guard ProjectAgent.targets.contains(provider), Self.validModel(field("model")) else {
+      guard ProjectAgent.targets.contains(provider),
+        ReviewOptions(model: field("model"), effort: field("effort")).valid
+      else {
         throw ContinuityError.invalid
       }
       let settings: [String: Any] = [
@@ -624,8 +948,8 @@ import WebKit
       }
       if p.external {
         guard input.utf8.count <= 16000 else { throw ContinuityError.limit }
-        let link = try await OrcaLink.selected(defaults)
-        guard link.id == p.externalID else { throw ContinuityError.stale }
+        guard let identity = p.externalID else { throw ContinuityError.stale }
+        let (link, _) = try await OrcaLink.manager(identity)
         if op == "slack", link.slack != false { throw ContinuityError.stale }
         if op == "ask", !p.purpose.isEmpty {
           input =
@@ -646,12 +970,19 @@ import WebKit
               "This goes to the selected Orca home chat and may use its existing permissions.\n\n"),
             l("보내기", "Send"), en, preview: prompt)
         else { return cancel }
+        guard try profile(id).externalID == link.id else { throw ContinuityError.stale }
         return try await link.message(prompt)
       }
+      try store.load().requireLocal(id)
       let settings: [String: Any] = [
         "provider": p.provider, "mode": mode, "language": en ? "en" : "ko",
         "model": p.model, "effort": p.effort, "input": input,
-        "guidelines": Playbook.guidance(p) + (memory?.guidelines(p) ?? []),
+        "guidelines": Playbook.guidance(p)
+          + (memory?.guidelines(p) ?? []).filter { note in
+            !p.guidelines.contains(where: {
+              ProjectAgent.normalized($0) == ProjectAgent.normalized(note)
+            })
+          },
       ]
       return try await ask(settings)
     default: throw ContinuityError.invalid
@@ -665,9 +996,5 @@ import WebKit
       throw ContinuityError.unavailable
     }
     return value
-  }
-  static func validModel(_ value: String) -> Bool {
-    value.isEmpty
-      || value.range(of: "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$", options: .regularExpression) != nil
   }
 }

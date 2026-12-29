@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Bot, CircleCheck, CircleHelp, Clock, Link2Off, Pause, RefreshCw } from "lucide-react";
 import { createContext, useContext, useState } from "react";
 import { desktop, request } from "@/desktop/bridge";
-import type { Profile, Response } from "./continuity";
+import type { Profile, Response, Studio } from "./continuity";
 import type { Localize } from "./Forms";
 import type { SourceSettings } from "./store";
 
@@ -14,6 +14,7 @@ export type LiveIdentity = {
   imageUnavailable?: boolean | undefined;
   slack?: boolean | undefined;
   slackTracking?: boolean | undefined;
+  questionPolicyUpdate?: boolean | undefined;
   threadChecks?: boolean | undefined;
   provider?: string | undefined;
   profiles?: string[];
@@ -42,6 +43,7 @@ export function resolveIdentity(data: Response | undefined): LiveIdentity {
     profiles: data.linkedProfiles,
     slack: data.slack,
     slackTracking: data.slackTracking,
+    questionPolicyUpdate: data.questionPolicyUpdate,
     threadChecks: data.threadChecks,
     provider: data.provider,
     ...(data.profileName ? { name: data.profileName } : {}),
@@ -67,6 +69,28 @@ export function selectedAgent(profiles: Profile[], info: LiveIdentity) {
   if (matched.length === 1) return appearance(matched[0]!, info);
   if (matched.length > 1 && matched.every((p) => p.followOrca))
     return appearance(matched[0]!, info);
+}
+
+// Only the source-matched identity labels a task. The header and profile
+// picker follow the saved manager even when another bot's feed is visible.
+export function managerLabel(p: Profile, studio: Studio, info: LiveIdentity) {
+  if (p.provider !== "orca" || !p.followOrca) return p;
+  const live = appearance(p, info);
+  if (live !== p) return live;
+  const saved = studio.bots?.find((b) => b.key === p.managerKey);
+  return saved ? { ...p, name: saved.name, picture: undefined, emoji: undefined } : p;
+}
+export function managerHeader(studio: Studio, info: LiveIdentity) {
+  const bound = studio.profiles.filter((p) => p.provider === "orca");
+  const selected =
+    studio.profiles.length === 1 ? studio.profiles[0] : bound.find((p) => !p.project);
+  const contact = selected ? managerLabel(selected, studio, info) : undefined;
+  const issue = bound.some(
+    (p) =>
+      (studio.bots !== undefined && !studio.bots.some((b) => b.key === p.managerKey)) ||
+      (info.status === "paused" && !!info.profiles?.includes(p.id)),
+  );
+  return { contact, issue };
 }
 
 export const orcaKey = ["stillflow", "orca-presence"] as const;
@@ -102,6 +126,37 @@ export function useOrcaPresence(
       if (enabled) void query.refetch({ cancelRefetch: false });
     },
   };
+}
+
+// The activity feed identifies the origin of a task. Inside the desk the
+// selected manager has its own identity, even when that feed is hidden.
+export function ManagerPresence({
+  managerKey,
+  children,
+}: {
+  managerKey: string;
+  children: React.ReactNode;
+}) {
+  const query = useQuery({
+    queryKey: [...orcaKey, "manager", managerKey],
+    enabled: !!managerKey,
+    queryFn: async () =>
+      resolveIdentity(await request<Response>("agent", { op: "external", managerKey })),
+    gcTime: 0,
+    staleTime: 0,
+    refetchInterval: 30000,
+    retry: false,
+  });
+  const identity: LiveIdentity = query.isError
+    ? { status: "unavailable" }
+    : (query.data ?? { status: "checking" });
+  return (
+    <OrcaContext.Provider
+      value={{ identity, checking: query.isFetching, refresh: () => void query.refetch() }}
+    >
+      {children}
+    </OrcaContext.Provider>
+  );
 }
 
 export function Status({
@@ -192,7 +247,7 @@ export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
     info.slackTracking === undefined
   )
     return null;
-  async function update() {
+  async function update(enable: boolean) {
     if (busy) return;
     setBusy(true);
     setFailed(false);
@@ -200,7 +255,7 @@ export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
       const response = await request<Response>("agent", {
         op: "slackTracking",
         id: p.id,
-        enable: !installed,
+        enable,
       });
       if (response.ok) refresh();
       else if (response.error !== "cancelled") setFailed(true);
@@ -219,19 +274,21 @@ export function SlackTracking({ p, l }: { p: Profile; l: Localize }) {
       </strong>
       <small>
         {l(
-          "원문이 확인되면 Slack 스레드를 엽니다. 봇이 그 질문의 답변을 확인하면 내 차례에서 제외합니다.",
-          "Open the original Slack thread when identified. A bot-confirmed answer removes just that question from Your turn.",
+          "봇이 Orca에 등록한 질문을 내 차례에 표시해요. 일반 메시지나 선택 안내는 포함하지 않아요.",
+          "Your turn shows requests the bot registers in Orca. Ordinary chat and optional suggestions stay out.",
         )}
       </small>
-      {!info.threadChecks && (
-        <small>
-          {l(
-            "일반 대화의 질문도 보려면 출처 설정에서 ‘일반 대화에서 답변 요청 찾기’를 켜세요.",
-            "For untracked questions, enable Detect requests in bot conversations under Source settings.",
-          )}
-        </small>
+      {installed && info.questionPolicyUpdate && info.slack && (
+        <button type="button" className="sf-soft" disabled={busy} onClick={() => void update(true)}>
+          {l("질문 등록 기준 업데이트 검토", "Review decision tracking update")}
+        </button>
       )}
-      <button type="button" className="sf-soft" disabled={busy} onClick={() => void update()}>
+      <button
+        type="button"
+        className="sf-soft"
+        disabled={busy}
+        onClick={() => void update(!installed)}
+      >
         {installed
           ? l("질문 연결 해제", "Remove question tracking")
           : l("변경 내용 검토", "Review setup")}

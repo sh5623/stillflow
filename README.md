@@ -20,20 +20,31 @@ Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/dow
 
 | Choose a starting point | What you get |
 | --- | --- |
-| **Just the board** | Pick the sources to follow or add tasks to an empty board. You can set up an agent later. |
-| **Create an agent** | Choose a project folder and a signed-in Claude Code or Codex CLI. The local agent drafts handoff notes and suggests guidelines. Change its name, image, role, model or effort at any time. |
-| **Connect an existing bot** | Available when Stillflow finds the Orca CLI and a profile. Your bot keeps its memory, automations, permissions and Slack connection. |
+| **Use default agent** | Pick the tools you work with and choose a project folder. Review the changes to enable one reviewer for that project. |
+| **Use existing bot** | Keep your bot's memory, interviews, schedules, permissions and Slack connection. Stillflow pauses local reviews when the bot manages your work. |
+| **View only** | Start without AI calls or hooks. Other sources and an existing knowledge folder are also available. |
 
-Use **Source settings** to choose which tools appear on the board. Displaying a conversation does not save it to Memory. If a bot or another tool manages your Markdown folder, choose **Connect existing folder** and leave **Save new knowledge here too** off.
+**Upgrading?** Quit Stillflow before replacing the app. Existing knowledge folders open read-only. To save notes there again, check **Source settings → Allow writing notes here**. Stillflow keeps the folder read-only if a bot manages all projects.
+
+**Source settings** controls which work you see. Hiding a feed leaves approved reviews and delivery active. Stop each separately under **agent → Rules & delivery**. In **Profile → Assigned bot**, leave the folder blank to assign all projects or choose a folder to limit the assignment. A paused or disconnected bot never triggers local reviews.
+
+### From a finished result to the next session
+
+1. Choose **Review connection** to check the project, tools, reviewer, cost and settings. After confirmation, Stillflow registers session start and stop hooks. The CLI may require trust approval.
+2. Keep Stillflow running and open a new session at that project's root. After two quiet minutes, the designated AI can review the most recent result. Each project allows three calls per rolling 24 hours, one per session. Review sooner or turn it off under **agent → Rules & delivery**.
+3. Open **Review** for a proposal and its supporting quote. A short question can clarify scope or a change to an existing rule. Approve, edit or choose **Just once**. These proposals do not increase the pending reply count.
+4. Approved rules appear under **Memory → Guidelines** and reach connected tools in new project sessions. Revisions require approval again. Keep, edit or revoke a rule. Rules come up for review after 30 days. Delivery and confirmed use are tracked separately.
+
+**What the reviewer receives** includes the last response, approved guidelines and up to eight previous proposals to avoid repeats. Choosing a reviewer from another provider can share data across services. Displaying a conversation does not save it to Memory. [Review data and permissions](PRIVACY.md)
 
 <details>
 <summary>First launch, profiles and Slack</summary>
 
-![First launch with an existing bot available, a new agent option and a board-only option](media/setup-en.png)
+![First launch with an existing manager available](media/setup-en.png)
 
 - **Source settings** lets you choose active Claude Code sessions, recent local Codex activity, Orca sessions and the selected bot’s tasks and assignments. With the Orca CLI installed, use **Add integration** to select a profile.
-- Under **Profile → Model and effort**, Stillflow passes only the options you set to the local CLI. Unset options use the isolated CLI defaults. The account or model may differ from your terminal. Orca manages model and effort for existing bots.
-- Click **agent** or the connected profile at the top for **Rules & delivery** and **Profile**. Local agents call the CLI when requested. Provider charges may apply.
+- Set the model and effort per tool during setup or under **Profile → Model and effort**. Stillflow passes only explicit options to the local CLI. Unset options use the isolated CLI defaults. The account or model may differ from your terminal. Orca manages model and effort for existing bots.
+- Click **agent** or the connected profile at the top for **Rules & delivery** and **Profile**. Manual requests and opt-in project learning can incur provider charges.
 - A connected profile follows the bot’s name and uploaded photo. Choose **Customize on this Mac** to keep a separate name or picture. Use PNG, JPEG, WebP, GIF or AVIF up to 10 MB, with both sides at least 128 pixels. Stillflow saves a centered 512 × 512 PNG from the first frame.
 - Orca manages the Slack identity. Creating a local profile or changing its photo leaves Slack unchanged. Create your first bot in Orca. To connect an existing bot to Slack, request a connection card from **Profile** and approve it in Orca.
 
@@ -41,24 +52,11 @@ Use **Source settings** to choose which tools appear on the board. Displaying a 
 
 ### Share a guideline across Claude Code and Codex without a bot
 
-1. Select **Create an agent**, choose a project folder and pick a CLI. You can start with just one tool.
+1. Select **Use default agent**, choose a project folder and pick a reviewer. You can start with just one tool.
 2. Under **agent → Rules & delivery**, enter “Start invitation subject lines with the date.” Choose **Add candidate → Save as guideline**. Choose **Just once** to leave it out of future sessions.
 3. Under **Automatic context**, choose **Connect sessions** for each tool that should receive the guideline. Review the hook in your CLI, then start a fresh session at the project root.
 
 Each connected session receives approved guidelines. A handoff note goes to the next new session once. Choose **Disconnect** to stop delivery to a tool or **Revoke** to retire one guideline.
-
-<details>
-<summary>In development · Automatic project reviews and manager settings, unavailable in v0.6.4</summary>
-
-In the [public v0.6.4 release](https://github.com/sh5623/stillflow/releases/tag/v0.6.4), you add guidelines yourself as shown above. The development build adds **Use default agent** to assign a reviewer to a project. The current download does not include automatic reviews.
-
-- **Review and approval** — While Stillflow is running, the reviewer can check the last response from a connected session after two quiet minutes. Open **Review** to see the proposal and a short supporting quote. Edit it if needed. Only approved guidelines reach future sessions.
-- **Usage and sharing** — Reviews are limited to one per session and three per project in a rolling 24 hours. The reviewer’s provider may receive the last response, approved guidance and up to eight previous proposals to avoid repeats. Choosing a different reviewer can share data across services and use your quota.
-- **Sources and managers** — Sources control what you see. Hiding a feed leaves review and delivery active. Stop each separately under **Rules & delivery**. In **Profile → Assigned bot**, choose a folder to pause local reviews there. Leave the folder blank to assign all projects to the bot. Losing the connection never restarts them automatically.
-- **Knowledge folders** — Existing folders open read-only, even at the built-in location. To restore write access, review **Source settings → Allow writing notes here**. Assigning all projects to a bot blocks folder writes by Stillflow. Project guidelines stay in the profile.
-- **Model and effort** — Set these per tool during onboarding or in the profile. Existing bots use Orca’s conversation and automation settings.
-
-</details>
 
 ## When it’s your turn
 
@@ -66,21 +64,23 @@ In the [public v0.6.4 release](https://github.com/sh5623/stillflow/releases/tag/
 
 | Where the question came from | How to respond |
 | --- | --- |
-| Slack question with a bot-provided message location | Choose **Open thread in Slack**. You can copy a draft, then send it yourself in the thread. |
-| Tracked Orca task without a Slack location | If Stillflow verifies the original conversation, choose **Review reply**. Check the destination, edit the exact message and choose **Send via Orca**. The bot can act on your reply. |
-| Bot conversation without a Slack location | Choose **Open original conversation in Orca** and reply there. If you have a draft, you can copy it on the way. Opening the conversation sends nothing. |
+| Verified Orca conversation, with or without a Slack link | Choose **Review reply**, check the destination and edit the message, then choose **Send via Orca**. **View in Slack** opens the source without copying or sending a draft. |
+| The question came from another chat or the recipient is unclear | If the bot linked the Slack message, choose an option or write a reply. Select **Copy and open thread in Slack**, then paste and send it there. [See the reply panel](media/thread-en.png) |
+| Registered owner action | **Needs attention** can mean a manual step or an unverified destination. Check the item number in Orca Items. |
 | Codex or Claude desktop | Codex opens the matching thread when verified. Stillflow can bring an identified Claude app forward. Select the conversation there. |
 | Claude Code or Codex CLI | Open the matching terminal, then paste your reply or select an option. Handle execution approvals in the original window. |
 | A task you added | Your reply stays on this Mac. |
+
+**Reply in one place.** Before sending, Stillflow checks the conversation, question version, local marks and any confirmed Slack response. When multiple items in a chat need your reply, use the original conversation. Stillflow never automatically retries an uncertain delivery. Bot confirmation of Slack replies can take time.
 
 **An accepted reply is only the first step.** Stillflow checks separately for the agent’s response. The board reflects completion when the source updates. A connected Slack thread may also show the message with “via Orca” next to the sender. To post as yourself, use **Copy reply only** and paste into the Slack thread that asked the question.
 
 <details>
 <summary>Missing a question or having trouble opening a window?</summary>
 
-- **Can’t send a reply?** If a bot registers a question from a different conversation than the one linked to the task, Stillflow blocks direct delivery. Reply once in the conversation or Slack thread where you received the question.
-- **Source settings → Detect requests in bot conversations** is off by default. It checks the last bot response in each conversation active within 24 hours for explicit requests. This can include shared conversations. A tracked question in the same thread takes priority. Enable this again when you switch bots.
-- Later messages or ambiguous wording can hide a question. For important decisions, ask the bot to register a task awaiting your reply in the original conversation.
+- **Can’t send a reply?** If a bot registers a question from a different conversation than the one linked to the task, Stillflow blocks direct delivery. If the bot linked the exact Slack message, choose **Open thread in Slack**. You can also select an option or write a reply and choose **Copy and open thread in Slack**. Paste and send it once in the thread. Opening the thread leaves the question pending.
+- Chat wording never creates a pending item. A bot should register decisions as **Needs you** on the original item and include structured choices where appropriate.
+- Explicitly snoozed items and manual actions without a reply route that have an active scheduled wake appear under **Waiting**. The original state is checked again when due.
 - If Orca is minimized or has multiple windows, follow the message by the button and check the conversation title. If the question or connection has changed, refresh before trying again.
 - Terminal, iTerm2 and Ghostty 1.4 or later with tty and PID support may request macOS Automation access. cmux needs a reachable CLI with surface tty information. tmux needs one attached client on its default server and a supported outer terminal. For ambiguous, remote or restored sessions, open the right window yourself. Stillflow never types into a terminal or presses Return.
 - Interviews follow the connected bot’s own workflow. If it supports interviews, enable **Source settings → Interview questions and answers** to browse previous records in **Memory → Decisions**.
@@ -89,11 +89,13 @@ In the [public v0.6.4 release](https://github.com/sh5623/stillflow/releases/tag/
 
 ### Answer in Slack
 
-1. Connect a Slack-enabled Orca bot. In **Profile** or **Rules & delivery**, select **Review setup**. Expand **Review bot instructions** to inspect the change before choosing **Connect**. [Preview the confirmation](media/slack-en.png).
-2. To include questions outside tracked work, also enable **Source settings → Detect requests in bot conversations**. This is a separate choice for the selected bot.
-3. Open a linked question in Slack. The bot can report a direct reply from the owner to that specific message. Stillflow then removes the question from **Your turn**. A new question in the same thread can appear again.
+Bot instructions require registration and verification before asking for a decision. If registration fails, the bot should report the failure in its usual channel. Status messages and optional suggestions do not qualify. Numbered interviews keep their existing queue.
 
-A queued post or a scheduled summary may have no confirmed message location. On supported questions, **Find Slack original** lets you review a request to your connected bot to check the original delivery in your private DM. The request uses your bot’s permissions and may use model credits. Your draft stays local. A link in the body might just be a reference. In these cases, use the original Orca conversation. If you already answered, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. These marks last up to 24 hours and do not complete the underlying task.
+1. Connect a Slack-enabled Orca bot. In **Profile** or **Rules & delivery**, select **Review setup**. Expand **Review bot instructions** to inspect the change before choosing **Apply**. Existing connections may offer **Review decision tracking update**. [Preview the confirmation](media/slack-en.png).
+2. For numbered interviews, optionally turn on **Source settings → Interview questions and answers → Link interviews to Slack**.
+3. To reply in Slack, choose **View in Slack** or **Open thread in Slack**. If a thread has multiple questions, check the task number and title shown with the text to copy. Send your reply in that thread. Once the bot confirms the answer, Stillflow clears the matching question.
+
+A queued post or a scheduled summary may have no confirmed message location. For supported numbered interviews, **Find Slack original** lets you review a request to your connected bot to check the original delivery in your private DM. The request uses your bot’s permissions and may use model credits. Your draft stays local. A link in the body might just be a reference. In these cases, use the original Orca conversation. If you already answered, choose **Already replied elsewhere**. You can undo this under **Your turn → Answered questions** while the question is still at its source. These marks last up to 24 hours and do not complete the underlying task.
 
 **Remove question tracking** removes the local helper and the section it added to the bot’s instructions. The bot’s own Slack connection stays in place. A new local agent includes setup guidance and can use tracking once connected to a Slack-enabled Orca bot.
 
@@ -122,9 +124,11 @@ Each project can use up to three notes of 400 characters each, excluding evaluat
 <details>
 <summary>Existing Markdown folders and knowledge categories</summary>
 
-New installations store notes in <code>~/.stillflow/knowledge</code>. Upgrades preserve your selected folder. **Source settings → Connect existing folder** reads your Markdown in place. Switching folders leaves both collections intact.
+**Source settings → Connect existing folder** reads your Markdown in place. Switching folders leaves both collections intact.
 
-**Save new knowledge here too** adds the required folders and <code>.stillflow</code>. Stillflow edits only notes it created. Keep the folder read-only if another tool acts on files in <code>inbox</code>.
+A new default agent can start with a fresh collection in <code>~/.stillflow/knowledge</code>. Existing folders open read-only. Review write access again in **Source settings** after upgrading. A bot assigned to all projects locks folder writes. Project learning rules are stored separately in the project profile.
+
+**Allow writing notes here** adds the required folders and <code>.stillflow</code>. Stillflow edits only notes it created. Keep the folder read-only if another tool acts on files in <code>inbox</code>.
 
 Memory groups project maps (<code>areas</code>), workflows (<code>loops</code>), guidelines (<code>judgment</code>), lessons (<code>lessons</code>), candidates (<code>inbox</code>), evaluations (<code>evals</code>) and templates (<code>kit</code>). Search the text, follow <code>[[links]]</code> or reveal a file in Finder.
 

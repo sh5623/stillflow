@@ -3,6 +3,35 @@ import Foundation
 // The queue owns each answer. A Slack receipt supplies a destination only.
 // Never decide that a batch is done from a single reply to its thread.
 enum InterviewBatches {
+  // Retain the existing per-profile opt-in solely to verify an already
+  // numbered interview against its Slack receipt, never to discover tasks.
+  struct Chat: Sendable {
+    let id: String
+    let at: Int
+    init?(_ row: [String: Any], now: Int) {
+      guard let id = row["id"] as? String, UUID(uuidString: id) != nil,
+        row["closed"] as? Bool == false, row["self"] as? Bool != true,
+        let at = row["lastActivityAt"] as? Int, at <= now + 60000, at > 0, now - at <= 86_400_000,
+        let turn = row["lastTurn"] as? [String: Any], turn["state"] as? String == "settled",
+        turn["outcome"] as? String == "success", turn["at"] as? Int == at,
+        let preview = row["lastSaid"] as? String, !preview.isEmpty
+      else { return nil }
+      self.id = id
+      self.at = at
+    }
+  }
+  static func binding(_ sources: Sources) -> String? {
+    guard sources.orca, let profile = sources.profile, Sources.profiles.contains(profile),
+      let id = (try? OrcaLink.metadata(Sources.bots.appendingPathComponent(profile)))?["id"]
+        as? String
+    else { return nil }
+    return MemoryAccess.version(id)
+  }
+  static func eligible(_ sources: Sources, _ options: LiveSources) -> Bool {
+    guard let link = options.threadChecks else { return false }
+    return binding(sources) == link
+  }
+
   struct Member {
     let id: String
     let batch: Int
@@ -73,32 +102,43 @@ enum InterviewBatches {
     guard let batch = members.first?.batch, members.contains(where: \.pending),
       batch > routes.now - SlackLedger.lifetime, batch <= routes.now + 60000,
       !routes.ledger.records.isEmpty, let source = Preferences.load(defaults)?.sources,
-      source.ledgers, ThreadQuestions.eligible(source, LiveSources.load(defaults)),
+      source.ledgers, eligible(source, LiveSources.load(defaults)),
       routes.bot == owner
     else { return nil }
     let raw = try await OrcaLink.command(["bot", "chats", "--bot", owner], timeout: 4)
     let chats = (raw["chats"] as? [[String: Any]] ?? []).compactMap {
-      ThreadQuestions.Chat($0, now: routes.now)
+      Chat($0, now: routes.now)
     }
-    var candidates = [Match]()
-    for chat in chats where abs(chat.at - batch) < 1_800_000 {
-      guard let key = try? SlackLedger.key("thread:" + chat.id, String(chat.at)),
-        let receipt = routes.ledger.find(key, now: routes.now)
-      else { continue }
-      candidates.append(Match(chat: chat.id, at: chat.at, message: receipt.message))
+    let offers = routes.ledger.records.compactMap { record -> Int? in
+      guard record.key.hasPrefix("offer.") else { return nil }
+      return SlackMessage(record.reference)?.millis
+    }
+    let candidates = chats.filter { chat in
+      guard abs(chat.at - batch) < 1_800_000,
+        let key = try? SlackLedger.key("thread:" + chat.id, String(chat.at))
+      else { return false }
+      return routes.ledger.find(key, now: routes.now) != nil
+        || offers.contains(where: { abs($0 - chat.at) < 300_000 })
     }
     guard candidates.count <= 8 else { return nil }
     var result: Match?
-    for candidate in candidates {
+    for chat in candidates {
       let response = try await OrcaLink.command(
-        ["agent", "read", "orca_session_id:" + candidate.chat, "--limit", "1"], timeout: 3)
-      guard response["orcaSessionId"] as? String == candidate.chat,
+        ["agent", "read", "orca_session_id:" + chat.id, "--limit", "1"], timeout: 3)
+      guard response["orcaSessionId"] as? String == chat.id,
         let entries = response["entries"] as? [[String: Any]], entries.count == 1,
         entries[0]["role"] as? String == "assistant", entries[0]["kind"] as? String == "message",
         let text = entries[0]["text"] as? String, matches(members, text: text)
       else { continue }
+      let key = try SlackLedger.key("thread:" + chat.id, String(chat.at))
+      let offer = SlackLedger.offer(chat: chat.id, text: text)
+      guard
+        let receipt = routes.ledger.find(key, now: routes.now)
+          ?? routes.ledger.find(offer, now: routes.now),
+        abs(receipt.message.millis - chat.at) < 300_000
+      else { continue }
       guard result == nil else { return nil }
-      result = candidate
+      result = Match(chat: chat.id, at: chat.at, message: receipt.message)
     }
     return result
   }
@@ -140,7 +180,7 @@ enum InterviewBatches {
   @MainActor static func links(_ data: Data, sources: Sources, defaults: UserDefaults) async
     -> [Int: Match]
   {
-    guard sources.ledgers, ThreadQuestions.eligible(sources, LiveSources.load(defaults)),
+    guard sources.ledgers, eligible(sources, LiveSources.load(defaults)),
       let routes = SlackRouting.load(sources, now: SlackLedger.now), !routes.ledger.records.isEmpty,
       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let raw = json["entries"] as? [[String: Any]]

@@ -17,12 +17,14 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     let directory=URL.applicationSupportDirectory.appendingPathComponent("Stillflow",isDirectory:true)
     let defaults=UserDefaults.standard
     private lazy var hub=AgentHub(directory:directory,defaults:defaults,window:window)
+    private var configuring=false
     private var chosen:(token:String, path:String)?
     private var monitor:Monitor?
     private var sessions:SessionFeed?
     private var profileKeys = [String: String]()
     private var labels = BotLabels(names: [])
     private func updateSources(_ selection:Sources, live:LiveSources) {
+        if hub.managementReady {hub.learning.synchronize()}
         labels = BotLabels.local(defaults)
         monitor=Monitor(sources:selection)
         sessions=SessionFeed(selection,options:live)
@@ -36,7 +38,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     private var lock:InstanceLock?
 
     private var language: String {
-        defaults.string(forKey:"language") ?? "en"
+        defaults.string(forKey:"language") ?? (Locale.preferredLanguages.first?.hasPrefix("ko")==true ? "ko":"en")
     }
     private func text(_ ko:String,_ en:String) -> String { language=="en" ? en : ko }
     private func observe(_ sources:Sources,live:LiveSources) {
@@ -52,6 +54,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         sampler=Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self, self.sessions===feed else{return}
+                self.hub.learning.tick()
                 if hasLive && (self.liveSample?.0.timeIntervalSinceNow ?? -99) < -6 {
                     let json=try? await feed.read()
                     guard !Task.isCancelled, self.sessions===feed else{return}
@@ -117,24 +120,16 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         attention.openTurn={ [weak self] in self?.openTurn() }
         attention.openSettings={ [weak self] in self?.openSettings() }
         attention.start()
-        if var saved=Preferences.load(defaults) {
-            let memory=MemoryAccess.standard
-            if saved.sources.folder == nil {
-                do {
-                    try memory.prepare(en:language=="en")
-                    saved.sources.folder=memory.root.path
-                    defaults.set(try JSONEncoder().encode(saved),forKey:"dashboard")
-                } catch { /* Leave all existing feeds accessible. Sources offers retry. */ }
-            } else if let path=saved.sources.folder, !memory.matches(path),
-               URL(fileURLWithPath:path).resolvingSymlinksInPath().path==memory.root.path,
-               FileManager.default.fileExists(atPath:memory.root.path),
-               (try? memory.enableInPlace()) != nil {
-                // The owner moved this collection and kept an alias for other readers.
-                saved.sources.folder=memory.root.path
-                saved.sources.previousFolders=[path]
-                saved.writeFolder=nil
-                if let encoded=try? JSONEncoder().encode(saved) {defaults.set(encoded,forKey:"dashboard")}
+        if !hub.prepareManagers() {
+            // A busy journal or damaged profile must not take down the board.
+            Task { @MainActor [weak self] in
+                for ms in [150,500,1500] {
+                    try? await Task.sleep(for:.milliseconds(ms))
+                    guard let self, !self.hub.managementReady, !self.hub.prepareManagers() else {return}
+                }
             }
+        }
+        if let saved=Preferences.load(defaults) {
             updateSources(saved.sources,live:LiveSources.load(defaults))
         }
         let config=WKWebViewConfiguration()
@@ -186,7 +181,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         if lock != nil {Task {await attention.loadPermission()}}
     }
     func applicationWillTerminate(_ notification:Notification){
-        if lock != nil {sampler?.cancel();attention.clear()}
+        if lock != nil {sampler?.cancel();hub.learning.reset();attention.clear()}
     }
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView){webView.reload()}
     private func trusted(_ url:URL?)->Bool {
@@ -228,7 +223,11 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     func sourceInfo()->[String:Any] {
         let prefs=Preferences.load(defaults)
         let saved=prefs?.sources
-        let builtin=MemoryAccess.standard.matches(saved?.folder) || prefs == nil
+        let builtin=MemoryAccess.standard.matches(saved?.folder) || saved?.folder == nil
+        let book=try? hub.store.load()
+        let writable=book.flatMap{MemoryAccess.writable(prefs,book:$0)} != nil
+        let fresh = !FileManager.default.fileExists(atPath:MemoryAccess.standard.root.path) && book?.profiles.contains(where: \.external)==false
+        let locked = book?.unreadable != 0 || book?.profiles.contains(where:{$0.external && $0.root.isEmpty})==true
         // Web content sees session-local keys, never the profile directory names.
         let folders = Sources.profiles
         let profiles = folders.map { folder -> String in
@@ -238,10 +237,16 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             return key
         }
         let selected = saved?.profile.flatMap { folders.contains($0) ? profileKeys[$0] : nil }
+        var names=[String:String]()
+        for folder in folders {
+            if let key=profileKeys[folder],let meta=try? OrcaLink.metadata(Sources.bots.appendingPathComponent(folder)),let value=meta["name"]as?String{
+                names[key]=String(value.prefix(40))
+            }
+        }
         let live=LiveSources.load(defaults)
-        let threadChecks=saved.map{ThreadQuestions.eligible($0,live)} ?? false
-        return ["threadChecks":threadChecks,"claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
-                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "" : "connected"),"manage":MemoryAccess.selected(prefs) != nil || builtin]
+        let threadChecks=saved.map{InterviewBatches.eligible($0,live)} ?? false
+        return ["botNames":names,"installed":AgentHub.installedTools,"threadChecks":threadChecks,"claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
+                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "" : "connected"),"manage":writable,"fresh":fresh,"writeLocked":locked]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
         if (command=="openQuestion" || command=="markQuestion"), (body["id"] as? String)?.hasPrefix("decision:")==true {
@@ -294,11 +299,15 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             } catch let error as QuestionRoute.NavigationError {return error.rawValue}
             catch ContinuityError.stale {return "stale"}
         case "memory":
-            guard let memory=MemoryAccess.selected(Preferences.load(defaults)) else {throw ContinuityError.unavailable}
-            if body["op"] as? String=="folder" {
+            let saved=Preferences.load(defaults)
+            if body["op"] as? String=="folder",let memory=MemoryAccess.selected(saved) {
                 NSWorkspace.shared.activateFileViewerSelecting([memory.root])
                 return true
             }
+            if body["op"] as? String=="inspect",let memory=MemoryAccess.selected(saved) {
+                return try memory.handle(body,en:language=="en")
+            }
+            guard hub.managementReady,let memory=MemoryAccess.writable(saved,book:try hub.store.load()) else {throw ContinuityError.unavailable}
             return try memory.handle(body,en:language=="en")
         case "sources":return sourceInfo()
         case "library":
@@ -331,12 +340,14 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             chosen=(token,url.path)
             return token
         case "configure":
+            guard hub.managementReady,!configuring else {throw ContinuityError.busy}
+            configuring=true
+            defer {configuring=false}
             guard let input=body["values"] as? [String:Any],let key=input["folder"] as? String,
                   let orca=input["orca"] as? Bool,let ledgers=input["ledgers"] as? Bool,
                   let name=input["profile"] as? String else {throw URLError(.badURL)}
-            let folder:String?
+            var folder:String?
             if key=="builtin" || key.isEmpty {
-                try MemoryAccess.standard.prepare(en:language=="en")
                 folder=MemoryAccess.standard.root.path
             }
             else if key=="connected",let saved=Preferences.load(defaults)?.sources.folder { folder=saved }
@@ -350,27 +361,48 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                 profile = folder
             }
             if profile==nil && (ledgers || (orca && !Sources.profiles.isEmpty)){throw URLError(.badURL)}
-            var writable:String?
-            if let folder, !MemoryAccess.standard.matches(folder), input["manage"] as? Bool==true {
-                if Preferences.load(defaults)?.writeFolder != folder {
+            let prior=Preferences.load(defaults)
+            let previous=prior?.sources
+            let existing=input["useExisting"] as? Bool==true
+            let learning=input["learningSetup"] as? [String:Any]
+            guard !(existing && learning != nil) else {throw ContinuityError.invalid}
+            var grant:MemoryAccess?
+            let book=try hub.store.load()
+            if let path=folder, !existing, input["manage"] as? Bool==true {
+                let memory=MemoryAccess(root:URL(fileURLWithPath:path,isDirectory:true))
+                if let current=MemoryAccess.writable(prior,book:book), current.matches(path) {
+                    grant=current
+                } else if MemoryAccess.standard.matches(path), !FileManager.default.fileExists(atPath:path) {
+                    grant=try memory.createNew(en:language=="en",book:book)
+                } else {
+                    let proposed=try memory.authorized(book:book)
                     guard await hub.confirm(text("이 폴더에 새 지식을 저장할까요?","Save new knowledge in this folder?"),
-                        text("분류 폴더와 편집 이력을 보관하는 숨김 폴더 .stillflow를 추가합니다. 기존 문서는 그대로 둡니다. 동기화나 자동화로 새 메모가 공유될 수 있습니다. 다른 도구가 inbox를 자동 처리하면 취소하세요.","Stillflow adds missing sections and .stillflow for history. Existing files stay in place. Notes may sync with others. Cancel if another tool automatically processes inbox.")+"\n\n"+folder,
-                        text("이 폴더 사용","Use this folder"),language=="en")
+                        text("분류 폴더와 편집 이력을 보관하는 숨김 폴더 .stillflow를 추가합니다. 기존 문서는 그대로 둡니다. 동기화나 자동화로 새 메모가 공유될 수 있습니다. 다른 도구가 inbox를 자동 처리하면 취소하세요.","Stillflow adds missing sections and .stillflow for history. Existing files stay in place. Notes may sync with others. Cancel if another tool automatically processes inbox.")+"\n\n"+path,
+                        text("이 폴더 사용","Use this folder"),language=="en"),
+                        try memory.authorized(book:hub.store.load()).identity == proposed.identity
                     else {throw ContinuityError.unavailable}
+                    try proposed.enableInPlace()
+                    grant=proposed
                 }
-                try MemoryAccess(root:URL(fileURLWithPath:folder,isDirectory:true)).enableInPlace()
-                writable=folder
+            } else if MemoryAccess.standard.matches(folder), !FileManager.default.fileExists(atPath:MemoryAccess.standard.root.path) {
+                folder=nil
             }
-            let previous=Preferences.load(defaults)?.sources
             let sources=Sources(orca:orca,ledgers:ledgers,folder:folder,previousFolders:previous?.folder==folder ? previous?.previousFolders:nil,profile:profile)
             var live=LiveSources(claude:input["claude"] as? Bool ?? false, codex:input["codex"] as? Bool ?? false,
                                  orcaAgents:input["orcaAgents"] as? Bool ?? false)
             if input["threadChecks"]as? Bool==true, orca {
-                guard let binding=ThreadQuestions.binding(sources) else {throw ContinuityError.unavailable}
+                guard let binding=InterviewBatches.binding(sources) else {throw ContinuityError.unavailable}
                 live.threadChecks=binding
             }
+            if previous==nil {
+                if let setup=learning {
+                    _=try await hub.enableLearning(setup,en:language=="en")
+                } else if existing {
+                    try await hub.connectExisting(sources)
+                }
+            }
             defaults.set(try JSONEncoder().encode(live),forKey:"liveSources")
-            defaults.set(try JSONEncoder().encode(Preferences(sources:sources,landing:"flow",writeFolder:writable)),forKey:"dashboard")
+            defaults.set(try JSONEncoder().encode(Preferences(sources:sources,landing:"flow",writeFolder:grant?.root.path,writeIdentity:grant?.identity)),forKey:"dashboard")
             chosen=nil;updateSources(sources,live:live)
             return sourceInfo()
         case "reveal":
@@ -391,7 +423,6 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             guard self.monitor===monitor else{throw URLError(.cancelled)}
             let routes=await InterviewBatches.links(raw,sources:monitor.sources,defaults:defaults)
             guard self.monitor===monitor else{throw URLError(.cancelled)}
-            await sessions?.registerInterviews(routes)
             let data=try InterviewBatches.decorate(raw,sources:monitor.sources,defaults:defaults,links:routes)
             guard self.monitor===monitor else{throw URLError(.cancelled)}
             if let sample=try? JSONDecoder().decode(PendingWork.Source.self,from:data){recordSample=(Date(),sample)}

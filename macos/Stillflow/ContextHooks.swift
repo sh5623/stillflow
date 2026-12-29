@@ -39,12 +39,12 @@ struct ContextHooks {
   private func isOurs(_ action: [String: Any], _ provider: String) -> Bool {
     action["type"] as? String == "command" && action["command"] as? String == command(provider)
   }
-  func installed(_ provider: String) -> Bool {
+  func installed(_ provider: String, event: String = "SessionStart") -> Bool {
     guard FileManager.default.isExecutableFile(atPath: helper.path),
       let bytes = try? read(location(provider)),
       let root = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
       let hooks = root["hooks"] as? [String: Any],
-      let list = hooks["SessionStart"] as? [[String: Any]]
+      let list = hooks[event] as? [[String: Any]]
     else { return false }
     return list.contains {
       ($0["hooks"] as? [[String: Any]])?.contains(where: { isOurs($0, provider) }) == true
@@ -52,15 +52,36 @@ struct ContextHooks {
   }
 
   func updateInstalledHelper() throws {
-    guard ProjectAgent.targets.contains(where: { installed($0) }) else { return }
+    // A hook can also be installed under a CLI home not visible to Finder.
+    guard FileManager.default.fileExists(atPath: helper.path) else { return }
+    guard try helper.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+      throw ContinuityError.invalid
+    }
+    if try Data(contentsOf: source) == Data(contentsOf: helper) {
+      guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+        throw ContinuityError.invalid
+      }
+      return
+    }
     try storeHelper()
+  }
+  // Upgrade the independently executable helper before persisting new
+  // fields. The old helper rewrites profiles without those fields.
+  func prepare(_ defaults: UserDefaults) throws {
+    try updateInstalledHelper()
+    guard !defaults.bool(forKey: Preferences.independentManagers) else { return }
+    let saved = Preferences.load(defaults)
+    try store.change { book in
+      try book.migrateInputs(saved?.sources, live: LiveSources.load(defaults))
+    }
+    defaults.set(true, forKey: Preferences.independentManagers)
   }
   private func storeHelper() throws {
     let bytes = try Data(contentsOf: source)
     try bytes.write(to: helper, options: .atomic)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
   }
-  func register(_ provider: String, add: Bool) throws {
+  func register(_ provider: String, add: Bool, learning: Bool? = nil) throws {
     guard ProjectAgent.targets.contains(provider) else { throw ContinuityError.invalid }
     let file = location(provider)
     let parent = file.deletingLastPathComponent()
@@ -74,29 +95,39 @@ struct ContextHooks {
       }
       json = obj
     }
-    guard var hooks = (json["hooks"] ?? [:]) as? [String: Any],
-      let list = (hooks["SessionStart"] ?? []) as? [[String: Any]]
-    else { throw ContinuityError.invalid }
-    var kept: [[String: Any]] = []
-    for var group in list {
-      guard let actions = group["hooks"] as? [[String: Any]] else { throw ContinuityError.invalid }
-      let other = actions.filter { !isOurs($0, provider) }
-      if actions.count == other.count {
-        kept.append(group)
-      } else if !other.isEmpty {
-        group["hooks"] = other
-        kept.append(group)
+    guard var hooks = (json["hooks"] ?? [:]) as? [String: Any] else {
+      throw ContinuityError.invalid
+    }
+    // Only remove our own command. A separate profile may still use Stop.
+    func configure(_ event: String, enabled: Bool) throws {
+      guard let list = (hooks[event] ?? []) as? [[String: Any]] else {
+        throw ContinuityError.invalid
       }
+      var kept: [[String: Any]] = []
+      for var group in list {
+        guard let actions = group["hooks"] as? [[String: Any]] else {
+          throw ContinuityError.invalid
+        }
+        let other = actions.filter { !isOurs($0, provider) }
+        if actions.count == other.count {
+          kept.append(group)
+        } else if !other.isEmpty {
+          group["hooks"] = other
+          kept.append(group)
+        }
+      }
+      if enabled {
+        kept.append(["hooks": [["type": "command", "command": command(provider), "timeout": 5]]])
+      }
+      if kept.isEmpty { hooks.removeValue(forKey: event) } else { hooks[event] = kept }
     }
-    if add {
-      kept.append(["hooks": [["type": "command", "command": command(provider), "timeout": 5]]])
-      try storeHelper()
+    try configure("SessionStart", enabled: add)
+    if let learning {
+      try configure("Stop", enabled: add && learning)
+    } else if !add && installed(provider, event: "Stop") {
+      try configure("Stop", enabled: false)
     }
-    if kept.isEmpty {
-      hooks.removeValue(forKey: "SessionStart")
-    } else {
-      hooks["SessionStart"] = kept
-    }
+    if add { try storeHelper() }
     json["hooks"] = hooks
     let output = try JSONSerialization.data(
       withJSONObject: json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])

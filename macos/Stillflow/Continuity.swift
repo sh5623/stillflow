@@ -28,6 +28,10 @@ struct ProjectAgent: Codable, Sendable {
   var externalID: String?
   // nil is the original 0.4 profile. A deliberate local choice always wins.
   var followOrca: Bool?
+  var learning: LearningSettings?
+  var sharingPaused: Bool?
+  var savedOptions: [String: ReviewOptions]?
+  var recentReviews: [String: Double]?
   func followsOrca(hasLocalImage: Bool) -> Bool {
     external && (followOrca ?? (name == "agent" && icon == "sprout" && !hasLocalImage))
   }
@@ -93,6 +97,13 @@ struct ProjectAgent: Codable, Sendable {
     let status = records[i].status
     switch (status, action) {
     case ("candidate", "approve"), ("rule", "edit"):
+      let replaced = records[i].replaces.flatMap { id in
+        records.firstIndex { $0.id == id && $0.status == "rule" }
+      }
+      if status == "candidate", records[i].replaces != nil {
+        guard let replaced, MemoryAccess.version(records[replaced].text) == records[i].priorVersion
+        else { throw ContinuityError.stale }
+      }
       let content = (text ?? records[i].text).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !external, !content.isEmpty, content.count <= 400,
         !records.contains(where: {
@@ -100,10 +111,13 @@ struct ProjectAgent: Codable, Sendable {
         })
       else { throw ContinuityError.invalid }
       // Stay below both clients' SessionStart context limits. Never silently cut a rule.
-      guard records.filter({ $0.id != id && $0.status == "rule" }).count < 32 else {
+      let retained = records.filter {
+        $0.id != id && $0.status == "rule" && $0.id != records[i].replaces
+      }
+      guard retained.count < 32 else {
         throw ContinuityError.limit
       }
-      let used = records.filter { $0.id != id && $0.status == "rule" }.reduce(0) {
+      let used = retained.reduce(0) {
         $0 + $1.text.utf8.count + 20
       }
       guard used + content.utf8.count + 20 <= 3000 else { throw ContinuityError.limit }
@@ -111,10 +125,13 @@ struct ProjectAgent: Codable, Sendable {
         records[i].sessions = []
         records[i].usedAt = nil
       }
+      if status == "candidate", let replaced { records[replaced].status = "revoked" }
       records[i].text = content
+      records[i].reviewedAt = Date.now.timeIntervalSince1970
       records[i].status = "rule"
     case ("candidate", "skip"): records[i].status = "dismissed"
     case ("rule", "revoke"): records[i].status = "revoked"
+    case ("rule", "keep"): records[i].reviewedAt = Date.now.timeIntervalSince1970
     case ("queued", "cancel"): records[i].status = "cancelled"
     case ("queued", "copied"): records[i].status = "copied"
     case ("offered", "confirm"), ("copied", "confirm"), ("rule", "confirm"):
@@ -137,6 +154,14 @@ struct ContinuityRecord: Codable, Sendable {
   var created = Date.now.timeIntervalSince1970
   var sessions: [String] = []
   var usedAt: Double?
+  var evidence: String?
+  var question: String?
+  var replaces: String?
+  var priorVersion: String?
+  var proposedHash: String?
+  var sourceTool: String?
+  var reviewSession: String?
+  var reviewedAt: Double?
 }
 
 struct ContinuityBook: Codable, Sendable {
@@ -162,11 +187,14 @@ struct ContinuityBook: Codable, Sendable {
     guard let i = profiles.firstIndex(where: { $0.root == root && $0.enabled.contains(provider) })
     else { return nil }
     var agent = profiles[i]
+    guard canRun(agent) else { return nil }
     let sessionKey = provider + "/" + session
     var lines: [String] = []
+    var included = Set<String>()
     for j in agent.records.indices {
       let r = agent.records[j]
       if r.status == "rule" && !agent.external {
+        guard included.insert(ProjectAgent.normalized(r.text)).inserted else { continue }
         if !r.sessions.contains(sessionKey) {
           agent.records[j].sessions = Array((r.sessions + [sessionKey]).suffix(60))
         }
@@ -180,7 +208,9 @@ struct ContinuityBook: Codable, Sendable {
     if let memory {
       if !agent.external, var pins = agent.pins {
         for j in pins.indices.prefix(3) {
-          guard let text = memory.resolved(pins[j]) else { continue }
+          guard let text = memory.resolved(pins[j]),
+            included.insert(ProjectAgent.normalized(text)).inserted
+          else { continue }
           lines.append("[reviewed note] " + text)
           if pins[j].offered == nil { pins[j].offered = Date.now.timeIntervalSince1970 }
         }
@@ -310,7 +340,15 @@ struct ContinuityStore: Sendable {
     encoder.outputFormatting = [.sortedKeys]
     let old = book
     let result = try edit(&book)
-    for p in book.profiles {
+    // Disable affected connections before committing a new manager or
+    // archiving an old one. A partial write must not resume a local agent.
+    if old.profiles.contains(where: \.external) || book.profiles.contains(where: \.external) {
+      for i in book.profiles.indices where !book.profiles[i].external {
+        let root = book.profiles[i].root
+        if old.botOwns(root) || book.botOwns(root) { book.profiles[i].pauseSharing() }
+      }
+    }
+    for p in book.profiles.filter({ !$0.external }) + book.profiles.filter(\.external) {
       let prev = old.profiles.first(where: { $0.id == p.id })
       let data = try encoder.encode(p)
       if try prev.map({ try encoder.encode($0) }) != data {

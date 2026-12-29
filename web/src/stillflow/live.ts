@@ -65,6 +65,7 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     agents: row.agents.length ? row.agents : (prior?.agents ?? []),
     start: row.started ?? prior?.start ?? null,
     updated: row.updated || prior?.updated || null,
+    nextCheck: row.state === "waiting" ? row.next : undefined,
     source: "live",
     stage: stale ? (prior?.stage === "reply" ? "reply" : "waiting") : stage(row.state),
     details: prior?.details ?? [],
@@ -72,7 +73,11 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     live: {
       questionKey: row.questionKey,
       slackRoute: stale ? undefined : row.slackRoute,
-      threadContext: row.threadContext,
+      questionRevision: row.questionRevision,
+      slackOnly: row.slackOnly,
+      slackAnswered: row.slackAnswered,
+      sharedThread: row.sharedThread,
+      delivery: row.delivery,
       client: row.client,
       approval: row.approval === true,
       sources,
@@ -91,22 +96,16 @@ export function overlay(
   if (!pulse) return items;
   const byID = new Map(items.map((item) => [item.id, item]));
   for (const row of pulse.rows) {
+    if (row.id.startsWith("thread:")) continue; // Legacy chat inferences never enter Your turn.
     const prior = byID.get(row.id);
     if (prior?.task) continue;
     byID.set(
       row.id,
-      compose(
-        row,
-        prior,
-        offline ||
-          pulse.unavailable.includes(row.sources[0] ?? "") ||
-          (row.id.startsWith("thread:") && pulse.unavailable.includes("threads")),
-      ),
+      compose(row, prior, offline || pulse.unavailable.includes(row.sources[0] ?? "")),
     );
   }
   return [...byID.values()];
 }
 export function feedTitle(key: string) {
-  if (key === "threads") return "Orca";
   return Object.hasOwn(sourceNames, key) ? sourceNames[key as FeedName] : key;
 }

@@ -64,6 +64,7 @@ pub(super) fn row(kind: Kind, id: String, title: &str, status: &str, at: Option<
         links: vec![],
         slack_urls: None,
         reply_event: None,
+        linked_event: None,
         next: None,
         body: None,
         verified_at: None,
@@ -221,7 +222,78 @@ pub(super) fn question_text(raw: &str, max: usize) -> String {
     text
 }
 
+// The live feed and the slower snapshot must identify the same question.
+// Neither title matching nor message text establishes a relationship.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub(super) struct QuestionBinding<'a> {
+    pub bot: &'a str,
+    pub chat: &'a str,
+    pub asker: &'a str,
+    pub event: &'a str,
+    pub version: u64,
+}
+pub(super) fn question_binding(job: &V, now: i64) -> Option<QuestionBinding<'_>> {
+    let q = &job["question"];
+    let actor = &q["asked"]["actor"];
+    let bot = job["owner"]["botId"].as_str()?;
+    let chat = job["chat"]["id"].as_str()?;
+    let asker = actor["chatId"].as_str()?;
+    let event = q["eventId"].as_str()?;
+    if job["status"] != "needs_you"
+        || time(&job["snoozedUntil"]).is_some_and(|at| at > now)
+        || actor["botId"] != bot
+        || [bot, chat, asker, event]
+            .iter()
+            .any(|v| v.is_empty() || v.len() > 128)
+        || !event
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
+    {
+        return None;
+    }
+    Some(QuestionBinding {
+        bot,
+        chat,
+        asker,
+        event,
+        version: job["version"].as_u64()?,
+    })
+}
+
+// A reminder on a real question is not permission to hide that question.
+// Only an explicit snooze, or a linked future wake for an owner action
+// with no answerable event, may defer an otherwise pending item.
+pub(super) fn scheduled_wake(job: &V, now: i64) -> Option<i64> {
+    if !matches!(s(&job["status"]), "needs_you" | "waiting") {
+        return None;
+    }
+    if let Some(at) = time(&job["snoozedUntil"]).filter(|at| *at > now) {
+        return Some(at);
+    }
+    let q = &job["question"];
+    let actor = &q["asked"]["actor"];
+    if s(&job["status"]) == "needs_you"
+        && (!array(&q["decisions"]).is_empty()
+            || (question_binding(job, now).is_some() && !s(&q["text"]).trim().is_empty())
+            || (!s(&q["eventId"]).is_empty()
+                && !s(&job["chat"]["id"]).is_empty()
+                && actor["botId"] == job["owner"]["botId"]
+                && actor["chatId"] == job["chat"]["id"]))
+    {
+        return None;
+    }
+    array(&job["links"])
+        .iter()
+        .filter(|link| {
+            link["kind"] == "automation" && link["active"] == true && !s(&link["ref"]).is_empty()
+        })
+        .filter_map(|link| time(&link["wakesAt"]))
+        .filter(|at| *at > now)
+        .min()
+}
+
 pub(super) fn add_jobs(d: &mut Snapshot, items: &[V]) {
+    let now = Utc::now().timestamp_millis();
     for x in items {
         let id = format!("job:{}", x["number"]);
         let mut job = row(
@@ -231,19 +303,23 @@ pub(super) fn add_jobs(d: &mut Snapshot, items: &[V]) {
             s(&x["status"]),
             time(&x["lastActivityAt"]),
         );
+        job.next = scheduled_wake(x, now);
+        if job.next.is_some() {
+            job.status = "waiting".into();
+        }
         job.note(s(&x["wait"]["text"]));
-        if job.status == "needs_you" {
+        let binding = question_binding(x, now);
+        let cross = binding.as_ref().is_some_and(|b| b.chat != b.asker);
+        if job.status == "needs_you" || cross {
             let question = &x["question"];
             let raw = s(&question["text"]);
-            if let Some(event) = question["eventId"]
-                .as_str()
-                .filter(|v| !v.is_empty() && v.len() < 120)
-                && x["version"].as_u64().is_some()
-                && question["asked"]["actor"]["chatId"].as_str().is_some()
-                && question["asked"]["actor"]["chatId"] == x["chat"]["id"]
-                && question["asked"]["actor"]["botId"] == x["owner"]["botId"]
-            {
-                job.reply_event = Some(format!("{event}.{}", x["version"]))
+            if let Some(b) = binding {
+                let version = format!("{}.{}", b.event, b.version);
+                if cross {
+                    job.linked_event = Some(version);
+                } else {
+                    job.reply_event = Some(version);
+                }
             }
             let text = question_text(raw, 16_000);
             let gist = question_text(s(&question["gist"]), 2400);
@@ -732,6 +808,40 @@ mod tests {
         assert!(
             board.entries.is_empty() && board.traces.is_empty() && board.unavailable.is_empty()
         );
+    }
+
+    #[test]
+    fn separate_slack_identity_from_permission_to_reply() {
+        let mut j = json!({"number":12,"version":8,"status":"needs_you","owner":{"botId":"one"},
+          "chat":{"id":"work"},"question":{"eventId":"ask-2","text":"Ready?",
+          "asked":{"actor":{"botId":"one","chatId":"report"}}}});
+        let snapshot = |j: &V| {
+            let mut d = Snapshot::default();
+            add_jobs(&mut d, std::slice::from_ref(j));
+            d.entries.remove(0)
+        };
+        let row = snapshot(&j);
+        assert_eq!(row.linked_event.as_deref(), Some("ask-2.8"));
+        assert!(row.reply_event.is_none());
+        assert_eq!(row.links, ["chat:work"]);
+        j["links"] = json!([{"kind":"automation","active":true,"ref":"remind","wakesAt":4000}]);
+        assert_eq!(scheduled_wake(&j, 1), None);
+        let binding = question_binding(&j, 1).unwrap();
+        assert_eq!((binding.chat, binding.asker), ("work", "report"));
+        j["question"]["asked"]["actor"]["botId"] = json!("two");
+        assert!(question_binding(&j, 1).is_none());
+        assert!(snapshot(&j).linked_event.is_none());
+        j["question"]["asked"]["actor"] = json!({"botId":"one","chatId":"work"});
+        assert_eq!(snapshot(&j).reply_event.as_deref(), Some("ask-2.8"));
+        assert!(snapshot(&j).linked_event.is_none());
+        j["snoozedUntil"] = json!(100);
+        assert!(question_binding(&j, 99).is_none());
+        assert!(question_binding(&j, 101).is_some());
+        j["status"] = json!("in_progress");
+        assert!(question_binding(&j, 101).is_none());
+        j["status"] = json!("needs_you");
+        j["question"]["eventId"] = json!("a|b");
+        assert!(question_binding(&j, 101).is_none());
     }
 
     #[test]

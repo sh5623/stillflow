@@ -52,6 +52,10 @@ struct Entry {
     slack_urls: Option<Vec<String>>,
     #[serde(rename = "replyEvent", skip_serializing_if = "Option::is_none")]
     reply_event: Option<String>,
+    // Correlates a cross-chat snapshot with a live Slack receipt. It is
+    // never authorization to send an answer to either chat.
+    #[serde(rename = "linkedEvent", skip_serializing_if = "Option::is_none")]
+    linked_event: Option<String>,
     next: Option<i64>,
     // Optional detail. A field that is not set is left out of the output.
     #[serde(skip_serializing_if = "Option::is_none")]

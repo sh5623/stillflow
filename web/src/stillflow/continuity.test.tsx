@@ -100,17 +100,21 @@ it("preserves a linked bot selection during first-run onboarding without auto-en
         />,
       ),
     );
-    await act(async () => node.querySelector<HTMLButtonElement>(".ag-paths button")?.click());
-    expect(node.textContent).toContain("Select your existing bot");
+    expect(node.textContent).toContain("Keep your current manager.");
     expect(node.textContent).not.toContain("opaque");
-    await act(async () => {
-      node
-        .querySelector("form")
-        ?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
+    expect(node.querySelector(".sf-first-options [aria-pressed='true']")?.textContent).toContain(
+      "Use existing bot",
+    );
+    await act(async () =>
+      node.querySelector<HTMLButtonElement>(".sf-first-actions .sf-solid")!.click(),
+    );
     expect(apply).toHaveBeenCalledWith(
-      expect.objectContaining({ profile: "opaque", orca: true, ledgers: false }),
-      { setupRoute: "existing" },
+      expect.objectContaining({ profile: "opaque", orca: true, ledgers: false, useExisting: true }),
+      null,
+    );
+    expect(apply).not.toHaveBeenCalledWith(
+      expect.objectContaining({ learningSetup: expect.anything() }),
+      null,
     );
   } finally {
     await act(async () => root.unmount());
@@ -297,6 +301,56 @@ it("shows optional services after explicit discovery without enabling them", asy
     expect(save).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("preserves each reviewer's explicit settings on list refresh and provider changes", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const node = document.createElement("div"),
+    root = createRoot(node);
+  document.body.append(node);
+  const dispatch = vi.fn(async () => ({ ok: true, models: [{ id: "demo", efforts: ["low"] }] }));
+  const profile = {
+    ...agent,
+    model: "demo",
+    effort: "high",
+    savedOptions: { codex: { model: "second", effort: "low" } },
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <AgentDesk
+          hub={{ state: { ...studio, profiles: [profile] }, error: false, dispatch }}
+          l={localize}
+          start={{ tab: "setup" }}
+          exit={() => {}}
+          connect={() => {}}
+        />,
+      ),
+    );
+    const values = () => [
+      node.querySelector<HTMLInputElement>(".sf-reviewer input")!.value,
+      node.querySelector<HTMLSelectElement>(".sf-reviewer select")!.value,
+    ];
+    const click = (text: string) =>
+      act(async () =>
+        [...node.querySelectorAll("button")].find((b) => b.textContent === text)!.click(),
+      );
+    await click("List models from Orca");
+    expect(values()).toEqual(["demo", "high"]);
+    expect(node.textContent).toContain("not listed");
+    await click("Codex");
+    expect(values()).toEqual(["second", "low"]);
+    await click("Claude Code");
+    expect(values()).toEqual(["demo", "high"]);
+    await act(async () => node.querySelector<HTMLButtonElement>(".ag-save button")!.click());
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "save", provider: "claude", model: "demo", effort: "high" }),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
     vi.unstubAllGlobals();
   }
 });
