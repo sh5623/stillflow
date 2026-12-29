@@ -1,0 +1,239 @@
+import { createContext } from "react";
+import type { Pulse } from "@/lib/api/generated/Pulse";
+import type { Item } from "./model";
+import type { Knowledge } from "./knowledge";
+import type { Localize } from "./Forms";
+
+export type Receipt = NonNullable<Pulse["answered"]>[number];
+export type ReviewMark = {
+  key: string;
+  tracked: boolean;
+  revision: string;
+  at: number;
+  state: "open" | "later" | "checked";
+  until?: number;
+  repeats?: { rule: string; at: number; event: string }[];
+};
+export type Outcome = {
+  item: Item;
+  key: string;
+  revision: string;
+  mark?: ReviewMark | undefined;
+  answer?: Receipt | undefined;
+  state: "working" | "attention" | "ready" | "later" | "checked";
+  headline: string;
+  evidence: string[];
+  original: string;
+  related: boolean;
+  offline: boolean;
+  at: number;
+};
+export const RepeatCounts = createContext<Record<string, number>>({});
+export const sessionEnded = (item: Item) =>
+  item.stage === "done" && /^(codex|claude|orca):/.test(item.id);
+export function subjectKey(t: Item, scope?: string) {
+  if (t.task) return t.id;
+  if (t.id.startsWith("job:")) return scope ? scope + "|" + t.id : undefined;
+  return t.live?.resultKey;
+}
+export function readMarks(values?: ReviewMark[]): ReviewMark[] {
+  return Array.isArray(values)
+    ? values.filter(
+        (v) =>
+          v &&
+          typeof v.key === "string" &&
+          typeof v.revision === "string" &&
+          Number.isFinite(v.at) &&
+          typeof v.tracked === "boolean" &&
+          ["open", "checked", "later"].includes(v.state) &&
+          (v.state !== "later" || Number.isFinite(v.until)) &&
+          (!v.repeats ||
+            (Array.isArray(v.repeats) &&
+              v.repeats.every(
+                (x) =>
+                  x &&
+                  typeof x.rule === "string" &&
+                  typeof x.event === "string" &&
+                  Number.isFinite(x.at),
+              ))),
+      )
+    : [];
+}
+export function replaceMark(marks: ReviewMark[], next: ReviewMark) {
+  return [next, ...marks.filter((x) => x.key !== next.key)].slice(0, 500);
+}
+export function recurrence(marks: ReviewMark[], now: number) {
+  const counts: Record<string, number> = Object.create(null);
+  for (const mark of marks)
+    for (const r of mark.repeats ?? []) {
+      if (r.at > now - 30 * 86400000 && r.at <= now) counts[r.rule] = (counts[r.rule] ?? 0) + 1;
+    }
+  return counts;
+}
+export function markFor(
+  row: Outcome,
+  state: ReviewMark["state"],
+  at: number,
+  until?: number,
+): ReviewMark {
+  return {
+    key: row.key,
+    tracked: true,
+    revision: row.revision,
+    state,
+    at,
+    ...(until === undefined ? {} : { until }),
+    ...(row.mark?.repeats ? { repeats: row.mark.repeats } : {}),
+  };
+}
+export function summarize(
+  items: Item[],
+  index: Knowledge,
+  marks: ReviewMark[],
+  pulse: Pulse | undefined,
+  now: number,
+  l: Localize,
+  offline = false,
+): Outcome[] {
+  const saved = new Map(marks.map((m) => [m.key, m]));
+  const byID = new Map<string, Receipt[]>();
+  for (const r of pulse?.answered ?? []) {
+    const values = byID.get(r.id) ?? [];
+    if (!values.some((v) => v.key === r.key)) values.push(r);
+    byID.set(r.id, values);
+  }
+  const rows: Outcome[] = [];
+  for (const item of items) {
+    const key = subjectKey(item, pulse?.scope);
+    if (!key) continue;
+    const mark = saved.get(key);
+    const receipts = byID.get(item.id) ?? [];
+    const answer = receipts[0];
+    const manual = item.task;
+    if (!answer && !mark?.tracked && !(manual?.answer && !manual.reviewedLesson)) continue;
+    const entry = index.byId.get(item.id),
+      trace = index.traces.get(item.id);
+    const stale =
+      !manual &&
+      (offline ||
+        !!item.live?.stale ||
+        pulse?.unavailable.includes(item.live?.sources[0] ?? "agent") === true);
+    const changedAsk = item.stage === "reply" && !!answer && !item.live?.delivery;
+    const related = receipts.length > 1 || changedAsk;
+    // Evidence belongs to the source task. Never attribute an older close note
+    // or a report from another question to the answer currently under review.
+    const fromTask = !!entry && (!answer || (entry.at ?? 0) >= answer.at);
+    const lines = manual
+      ? [manual.note]
+      : fromTask
+        ? [
+            entry.body,
+            ...(trace?.branches ?? []).map((b) => b.report),
+            ...(item.stage === "waiting" ? entry.info : []),
+          ]
+        : [];
+    const evidence = [...new Set(lines.filter((v): v is string => !!v?.trim()))];
+    const original = manual?.answer || trace?.goal || trace?.request || entry?.question || "";
+    // Repeated log writes in a running turn cannot clear a snooze.
+    const at = Math.max(
+      item.stage === "running" && !manual ? (item.start ?? 0) : (item.updated ?? 0),
+      entry?.at ?? 0,
+      answer?.at ?? 0,
+    );
+    const revision = [
+      item.stage,
+      at,
+      answer?.key ?? "",
+      answer?.delivery ?? "",
+      answer?.threadResult ?? "",
+      item.live?.questionKey ?? "",
+    ].join("/");
+    const same = mark?.revision === revision;
+    const status = answer?.delivery;
+    const problem =
+      stale ||
+      item.stage === "issue" ||
+      (item.stage === "reply" && status !== "accepted") ||
+      status === "processingFailed" ||
+      status === "uncertain" ||
+      status === "processingUnknown";
+    const hasResult = item.stage === "done" || !!manual?.answer || evidence.length > 0;
+    const state: Outcome["state"] =
+      same && mark.state === "checked"
+        ? "checked"
+        : same && mark.state === "later" && (mark.until ?? 0) > now
+          ? "later"
+          : problem
+            ? "attention"
+            : hasResult
+              ? "ready"
+              : "working";
+    const headline = stale
+      ? l("최근 상태를 확인할 수 없어요", "Source unavailable")
+      : changedAsk
+        ? l("다른 질문이 열렸어요", "A different question is open")
+        : status === "uncertain"
+          ? l("접수 확인 불가 · 다시 보내지 마세요", "Delivery unconfirmed · do not resend")
+          : item.stage === "reply" && problem
+            ? l("원래 질문이 열려 있어요", "The original question is open")
+            : evidence[0] ||
+              (item.stage === "issue"
+                ? l("작업이 중단됐어요", "Work stopped")
+                : sessionEnded(item)
+                  ? l(
+                      "응답이 끝났어요. 원래 창에서 결과를 확인하세요.",
+                      "Turn ended. Check the original window.",
+                    )
+                  : item.stage === "done"
+                    ? l("원본에서 종료됨 · 결과 메모 없음", "Closed at source · no result note")
+                    : status === "processingFailed"
+                      ? l("봇 처리 실패", "Processing failed")
+                      : status === "processingUnknown"
+                        ? l("처리 결과 확인 중", "Checking outcome")
+                        : manual?.answer
+                          ? l("이 기기에 답변을 저장했어요", "Reply saved on this device")
+                          : l("원본에서 다음 변경을 기다리는 중", "Waiting for the next update"));
+    rows.push({
+      item,
+      key,
+      revision,
+      answer,
+      mark,
+      state,
+      headline,
+      evidence,
+      original,
+      at,
+      related,
+      offline: stale,
+    });
+  }
+  return rows.sort((a, b) => b.at - a.at);
+}
+export function checkSample(text: string, needle: string, exclude: boolean) {
+  if (!text.trim() || !needle.trim()) return "unknown";
+  return text.normalize().includes(needle.trim().normalize()) !== exclude ? "match" : "miss";
+}
+export function clockText(t: Item, now: number, l: Localize) {
+  if (t.start == null || t.start <= 0 || t.start > now) return l("시작 시각 없음", "Start unknown");
+  const closed = t.stage === "done";
+  if (closed && (!t.updated || t.updated < t.start))
+    return l("소요 시간 미확인", "Duration unknown");
+  const min = Math.floor(((closed ? t.updated! : now) - t.start) / 60000);
+  const days = Math.floor(min / 1440),
+    hours = Math.floor((min % 1440) / 60);
+  const duration = days
+    ? l(days + "일 " + hours + "시간", days + "d " + hours + "h")
+    : hours
+      ? l(hours + "시간 " + (min % 60) + "분", hours + "h " + (min % 60) + "m")
+      : min
+        ? l(min + "분", min + "m")
+        : l("1분 미만", "<1m");
+  if (closed) return l("시작부터 종료까지 ", "Start to end · ") + duration;
+  const start = t.id.startsWith("claude:")
+    ? l("세션 시작", "Session started")
+    : t.id.startsWith("codex:")
+      ? l("이번 작업 시작", "Turn started")
+      : l("등록", "Created");
+  return start + " · " + duration + l(" 전", " ago");
+}

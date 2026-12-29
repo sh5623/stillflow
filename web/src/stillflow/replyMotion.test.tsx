@@ -50,10 +50,7 @@ it("holds each released row for the animation, not for the bot turn", async () =
             data-task={t.id}
             onClick={() => accept(t, rows, "work")}
           >
-            <Thread
-              stage={animating.has(t.id) ? "reply" : delivered(t) ? "running" : t.stage}
-              minutes={20}
-            />
+            <Thread stage={animating.has(t.id) ? "reply" : delivered(t) ? "running" : t.stage} />
           </button>
         ))}
       </>

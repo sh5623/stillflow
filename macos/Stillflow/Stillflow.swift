@@ -254,11 +254,20 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             do {return try await InterviewBatches.handle(command,body,monitor:active,defaults:defaults){self.monitor===active}}
             catch ContinuityError.stale {return command=="openQuestion" ? ("stale" as Any) : (false as Any)}
         }
-        let file=directory.appendingPathComponent("Library.json")
+        let library=LibraryRecovery(directory:directory)
         switch command {
         case "attention": return await attention.change(body)
         case "agent":
-            do { return try await hub.handle(body,en:language=="en") }
+            do {
+                if body["op"] as? String == "record", body["kind"] as? String == "handoff",
+                   body["copyNow"] as? Bool != true, body["nextStartup"] as? Bool != true {
+                    guard let feed=sessions,let proof=body["recipient"] as? String,
+                          let provider=body["target"] as? String,
+                          try await feed.hasDestination(proof,provider:provider),
+                          sessions===feed else {throw ContinuityError.stale}
+                }
+                return try await hub.handle(body,en:language=="en")
+            }
             catch let error as ContinuityError {return ["ok":false,"error":String(describing:error)] as [String:Any]}
             catch { return ["ok":false,"error":"unavailable"] as [String:Any] }
         case "copyReply":
@@ -311,26 +320,32 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             return try memory.handle(body,en:language=="en")
         case "sources":return sourceInfo()
         case "library":
-            guard FileManager.default.fileExists(atPath:file.path) else{return NSNull()}
-            let bytes=try Data(contentsOf:file)
-            if let json=try? JSONSerialization.jsonObject(with:bytes) as? [String:Any],
-               let locale=json["language"] as? String, ["ko","en"].contains(locale), locale != language {
+            // Damaged text still goes to the page, which decides what can be shown.
+            guard let value=try library.read() else{return NSNull()}
+            if let locale=LibraryRecovery.language(value), locale != language {
                 defaults.set(locale,forKey:"language")
                 syncMenu()
             }
-            guard let value=String(data:bytes,encoding:.utf8) else { throw URLError(.cannotDecodeContentData) }
             return value
         case "store":
-            guard let value=body["value"] as? String,value.utf8.count<=8*1024*1024,
-                  let json=try JSONSerialization.jsonObject(with:Data(value.utf8)) as? [String:Any],
-                  json["version"] as? Int==1,json["tasks"] is [Any] else{throw URLError(.badURL)}
-            guard let locale=json["language"] as? String, ["ko","en"].contains(locale) else {throw URLError(.badURL)}
-            try Data(value.utf8).write(to:file,options:.atomic)
-            if locale != language {
+            guard let value=body["value"] as? String else{throw URLError(.badURL)}
+            let json=try library.store(value)
+            if let locale=json["language"] as? String, locale != language {
                 defaults.set(locale,forKey:"language")
                 syncMenu()
             }
             return true
+        case "inspectLibrary":return library.inspect()
+        case "restoreLibrary":
+            guard let value=body["value"] as? String,let stamp=body["stamp"] as? String else{throw URLError(.badURL)}
+            do {
+                let json=try library.restore(value,stamp:stamp)
+                if let locale=json["language"] as? String, locale != language {
+                    defaults.set(locale,forKey:"language")
+                    syncMenu()
+                }
+                return "restored"
+            } catch let error as LibraryRecovery.Failure {return String(describing:error)}
         case "choose":
             let panel=NSOpenPanel()
             panel.canChooseDirectories=true;panel.canChooseFiles=false;panel.allowsMultipleSelection=false

@@ -32,7 +32,15 @@ export function keepOffline(old: Pulse | undefined, next: Pulse): Pulse {
   const cached = old.rows.filter(
     (r) => !seen.has(r.id) && next.unavailable.includes(r.sources[0] ?? ""),
   );
-  return { ...next, rows: [...next.rows, ...cached] };
+  const retain =
+    next.unavailable.includes("agent") && old.scope && (!next.scope || old.scope === next.scope);
+  return {
+    ...next,
+    ...(retain && old.scope
+      ? { scope: old.scope, ...(old.answered ? { answered: old.answered } : {}) }
+      : {}),
+    rows: [...next.rows, ...cached],
+  };
 }
 export function usePulse(s?: SourceSettings) {
   const feeds = enabledFeeds(s);
@@ -72,6 +80,7 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     links: prior?.links ?? [],
     live: {
       questionKey: row.questionKey,
+      resultKey: row.resultKey,
       slackRoute: stale ? undefined : row.slackRoute,
       questionRevision: row.questionRevision,
       slackOnly: row.slackOnly,

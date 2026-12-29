@@ -354,3 +354,82 @@ it("preserves each reviewer's explicit settings on list refresh and provider cha
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["copy", "named", "next", "disappeared"])(
+  "reviews the destination without silently changing it (%s)",
+  async (mode) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const node = document.createElement("div");
+    const host = createRoot(node);
+    const dispatch = vi.fn(async (_: Record<string, unknown>) => ({ ok: true }));
+    const p: Profile = {
+      ...agent,
+      enabled: ["codex"],
+      visits: [{ key: "known", at: Date.now() / 1000, provider: "codex" }],
+    };
+    const state: Studio = { ...studio, profiles: [p], hooks: ["codex"] };
+    const draw = (active: boolean) =>
+      act(async () =>
+        host.render(
+          <AgentDesk
+            hub={{
+              state: { ...state, profiles: [{ ...p, visits: active ? p.visits! : [] }] },
+              error: false,
+              dispatch,
+            }}
+            l={localize}
+            start={{
+              tab: "handoff",
+              source: "sample",
+              recipient: "codex",
+              project: "Example",
+              draft: "Review only the PDF",
+              sessionLabels: { known: "Poster export" },
+            }}
+            exit={() => {}}
+            connect={() => {}}
+          />,
+        ),
+      );
+    try {
+      await draw(true);
+      const choices = node.querySelector<HTMLSelectElement>(".ag-content select")!;
+      const save = () => node.querySelector<HTMLButtonElement>(".ag-actions .sf-solid")!;
+      expect(choices.value).toBe("");
+      expect(save().textContent).toBe("Copy note");
+      if (mode !== "copy") {
+        await act(async () => {
+          choices.value = mode === "next" ? "next-startup" : "known";
+          choices.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(save().textContent).toBe(
+          mode === "next" ? "Queue for the next new Codex session" : "Queue for this Codex session",
+        );
+      }
+      expect(dispatch).not.toHaveBeenCalled();
+      if (mode === "disappeared") {
+        await draw(false);
+        expect(save().disabled).toBe(true);
+        await act(async () => save().click());
+        expect(dispatch).not.toHaveBeenCalled();
+        return;
+      }
+      await act(async () => save().click());
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      const payload = dispatch.mock.calls[0]![0];
+      expect(payload).toMatchObject({
+        op: "record",
+        kind: "handoff",
+        source: "sample",
+        target: "codex",
+        text: "Review only the PDF",
+        copyNow: mode === "copy",
+      });
+      expect(payload["recipient"]).toBe(mode === "named" ? "known" : undefined);
+      expect(payload["nextStartup"]).toBe(mode === "next" ? true : undefined);
+    } finally {
+      await act(async () => host.unmount());
+      vi.unstubAllGlobals();
+    }
+  },
+);

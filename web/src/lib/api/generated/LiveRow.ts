@@ -2,6 +2,7 @@ export type LiveRow = {
   id: string;
   next?: number;
   questionKey?: string;
+  resultKey?: string;
   slackRoute?: string;
   questionRevision?: string;
   slackOnly?: boolean;

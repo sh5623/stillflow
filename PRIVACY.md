@@ -17,6 +17,20 @@ For issue reports, replace task names, usernames and folder paths with examples.
 
 직접 입력한 일, 메모, 답변과 화면 설정은 위의 Library.json에 별도 암호화 없이 저장됩니다. 출처 설정은 macOS 사용자 환경설정에 저장합니다. 개인 공간 숨기기는 표시 설정이며, 앱을 삭제해도 저장한 기록은 남습니다. 공개 이슈에는 예시 데이터만 사용해 주세요.
 
+## Result review and recovery · 0.10.0
+
+The local library holds up to 500 review entries with opaque identifiers, states, times and optional links to repeated decisions. Recent Orca replies use a per-bot index of up to 100 receipts. The view covers the last 30 days and uses the currently available source records. The index contains the task number, receipt keys and time. It stores no reply text. Session delivery uses the latest 32 verified hook visits per profile, filtering to the last seven days by provider, time and a session digest. A targeted note expires for delivery after seven days. The saved note stays in history until removed.
+
+An explicit file choice reads text in the current view. UTF-8 text is limited to 500 KB. The Mac app also extracts available text from PDFs of up to 5 MB and 100 pages, with the same text limit. Scanned images are not recognized. The comparison checks literal text only. The app does not store that file, save the excerpt in the library or submit it to AI. Only content you separately put into a note or proposal is saved through those actions.
+
+When saving a changed library, the app tries to keep a local previous copy as `Library.previous.json`. A restore keeps the damaged original separately as `Library.damaged-*.json`. The browser preview uses local storage. Backups can include personal records and have the same privacy requirements as the original.
+
+결과 확인과 다시 물은 판단의 연결은 식별자, 상태, 시각을 포함해 최근 500건까지 로컬 기록에 저장합니다. 봇별 최근 답변 목록은 업무 번호와 접수 키, 시각을 최대 100건 저장하고 최근 30일 이내의 원본 업무를 다시 조회합니다. 답변 본문은 이 목록에 저장하지 않습니다. 지정 세션 인계는 프로필별 최근 훅 기록 32개 중 7일 이내의 도구, 시각, 세션 지문을 대조합니다. 인계 예약은 7일 뒤 만료되며 저장한 메모는 삭제할 때까지 남습니다.
+
+직접 선택한 파일의 텍스트를 현재 화면에서만 대조합니다. UTF-8 텍스트는 500KB까지, Mac에서 PDF는 5MB와 100쪽 이내에서 추출한 텍스트 500KB까지 지원합니다. 이미지 속 글자를 인식하지 않으며 문구의 포함 여부만 확인합니다. 선택한 파일이나 발췌문을 자동 저장하거나 AI에 보내지 않습니다. 사용자가 별도 메모나 제안에 넣은 문구는 해당 기능을 통해 저장됩니다.
+
+변경된 수동 기록을 저장할 때 직전 정상 사본을 남기고, 복원할 때 손상된 원본을 위 경로에 별도 보존합니다. 브라우저에서는 로컬 저장소를 사용합니다. 사본에도 개인 기록이 들어갈 수 있으므로 원본과 같이 관리하세요.
+
 ## Notifications and background work
 
 Stillflow checks enabled sources locally while running, including when its main window is hidden. The menu bar and Dock can display a count. Optional local notifications contain counts only. Neither question text nor identifiers are included. Disable background checking in Settings or quit with ⌘Q. Startup hooks that you installed and independent bots have their own lifecycles.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { X, Smartphone, ArrowRight, Check, BookOpen, CircleMinus, Mail } from "lucide-react";
 import type { Localize } from "./Forms";
 import { Thread } from "./Thread";
 
@@ -33,9 +33,18 @@ export function Example({ l, close }: { l: Localize; close: () => void }) {
         </button>
       </div>
       <div className="sf-example-content" aria-live="polite">
-        <div className="sf-example-thread">
-          <Thread minutes={60} stage={pending ? "reply" : "running"} />
-        </div>
+        <ol className="demo-phases">
+          {[l("질문", "Question"), l("이번 결정", "Decision"), l("다음 세션", "Next session")].map(
+            (name, i) => (
+              <li
+                key={name}
+                aria-current={(pending ? 0 : complete ? 2 : 1) === i ? "step" : undefined}
+              >
+                {i + 1} · {name}
+              </li>
+            ),
+          )}
+        </ol>
         <strong>
           {pending
             ? l("Codex · 내 차례", "Codex · Your turn")
@@ -58,26 +67,85 @@ export function Example({ l, close }: { l: Localize; close: () => void }) {
                   )
                 : l("이번 초대장에만 반영했어요.", "This decision stays with this invitation.")}
         </h2>
-        <p>
-          {pending
-            ? title
-            : approved === false
-              ? l(
-                  "다음 작업에는 이 결정이 전달되지 않습니다.",
-                  "This choice won’t carry into future work.",
-                )
-              : rule}
-        </p>
-        {approved && (
-          <b>
-            {l("활용 예시 · ", "Example result · ")}
-            {first
-              ? l("5월 18일 · 사진전 초대", "May 18 · Photo exhibition")
-              : l(
-                  "발송 전 확인 목록에 휴대폰 미리보기 추가",
-                  "Mobile preview added to the pre-send checklist",
-                )}
-          </b>
+        {pending ? (
+          <div className="demo-inbox">
+            <div className="demo-preview">
+              <Smartphone />
+              <small>{l("휴대폰 미리보기", "Phone preview")}</small>
+              <div>
+                <Mail />
+                <b>{l("갤러리", "Gallery")}</b>
+                <span>{l("오전 9:10", "9:10 AM")}</span>
+              </div>
+              <strong>{l("봄 특별전 초대 · 4월…", "Spring show · April…")}</strong>
+            </div>
+            <div className="demo-question">
+              <Thread stage="reply" />
+              <small>
+                {l("날짜가 보이도록 순서를 바꿀 수 있어요.", "Move the date to keep it visible.")}
+              </small>
+            </div>
+          </div>
+        ) : complete ? (
+          <div className="demo-transition">
+            <div>
+              <Check />
+              <small>{l("이번 초대장", "This invitation")}</small>
+              <b>{title}</b>
+            </div>
+            <div className={approved ? "demo-kept" : "demo-skipped"}>
+              {approved ? <BookOpen /> : <CircleMinus />}
+              <small>
+                {approved
+                  ? l("갤러리 · 승인 기준", "Gallery · Approved guideline")
+                  : l("이번만 · 저장 안 함", "Just once · Not saved")}
+              </small>
+              <p>
+                {approved
+                  ? rule
+                  : l(
+                      "다음 작업에는 이 결정이 전달되지 않습니다.",
+                      "This choice won’t carry into future work.",
+                    )}
+              </p>
+            </div>
+            <div>
+              <Mail />
+              <small>
+                {approved
+                  ? l("활용 예시 · 다음 초대장", "Example result · Next invitation")
+                  : l("다음 초대장", "Next invitation")}
+              </small>
+              <b>
+                {approved
+                  ? first
+                    ? l("5월 18일 · 사진전 초대", "May 18 · Photo exhibition")
+                    : l(
+                        "발송 전 휴대폰에서 제목 확인",
+                        "Check the subject on a phone before sending",
+                      )
+                  : l("이전 판단 없이 시작", "Start without a saved preference")}
+              </b>
+            </div>
+          </div>
+        ) : (
+          <div className="demo-decision">
+            <div className="demo-compare">
+              <div>
+                <small>{l("처음 받은 제목", "Original")}</small>
+                <b>{l("봄 특별전 초대 · 4월…", "Spring show · April…")}</b>
+              </div>
+              <ArrowRight />
+              <div>
+                <small>{l("내가 고른 제목", "Selected")}</small>
+                <b>{title}</b>
+              </div>
+            </div>
+            <p>
+              <BookOpen />
+              {rule}
+            </p>
+          </div>
         )}
         <div className="ag-actions">
           {pending ? (

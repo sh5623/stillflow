@@ -7,6 +7,7 @@ export type AgentTab = "handoff" | "review" | "setup";
 export type RecordStatus =
   | "candidate"
   | "queued"
+  | "bound"
   | "rule"
   | "offered"
   | "copied"
@@ -21,6 +22,7 @@ export type Recall = {
   text: string;
   origins: string[];
   target?: Target;
+  recipient?: string;
   sessions: string[];
   usedAt?: number;
   reviewedAt?: number;
@@ -43,6 +45,7 @@ export type Profile = {
   picture?: string | undefined;
   template: string;
   enabled: Target[];
+  visits?: { provider: Target; at: number; key: string }[];
   records: Recall[];
   botManaged?: boolean;
   managerKey?: string;
@@ -80,6 +83,8 @@ export type StartAgent = {
   trimmed?: boolean;
   recipient?: Target | undefined;
   input?: string;
+  sessionLabels?: Record<string, string>;
+  draft?: string;
   project?: string;
 };
 export type Command = { op: string; [key: string]: unknown };

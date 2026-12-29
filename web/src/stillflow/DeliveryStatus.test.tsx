@@ -108,6 +108,7 @@ it("gives every record status its own label in both languages", () => {
   const expected: Record<Recall["status"], [string, string, string]> = {
     candidate: ["검토 전", "For review", "pending"],
     queued: ["새 세션 대기", "Queued", "pending"],
+    bound: ["지정 세션 대기", "Awaiting selected session", "pending"],
     rule: ["승인 기준", "Approved", "neutral"],
     offered: ["시작 훅에 전달", "Sent to hook", "pending"],
     copied: ["복사됨", "Copied", "neutral"],

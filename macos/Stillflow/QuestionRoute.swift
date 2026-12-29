@@ -4,6 +4,41 @@ import Darwin
 // Resolve the original thread from the selected bot. Preview and delivery
 // each verify the pending item. The bot's home chat is never a fallback.
 enum QuestionRoute {
+  // Recent activity is a bounded index into existing receipts. The source
+  // still owns the question, result text and work status.
+  struct AnswerIndex: Codable {
+    let number: Int
+    let key: String
+    let route: String?
+    let at: Int
+    static func name(_ bot: String) -> String { "recentAnswers." + MemoryAccess.version(bot) }
+    static func read(_ bot: String, defaults: UserDefaults, now: Int) -> [Self] {
+      guard let data = defaults.data(forKey: name(bot)),
+        let list = try? JSONDecoder().decode([Self].self, from: data) else { return [] }
+      return list.filter { $0.at > now - 30 * SlackLedger.lifetime && $0.at <= now + 60000 }
+    }
+    static func remember(_ preview: Preview, defaults: UserDefaults, now: Int) {
+      guard case .item(let number, let job) = preview.target else { return }
+      let row = Self(number: number, key: preview.key, route: preview.report?.key, at: now)
+      var list = read(job.bot, defaults: defaults, now: now).filter { $0.key != row.key }
+      list.insert(row, at: 0)
+      if let bytes = try? JSONEncoder().encode(Array(list.prefix(100))) {
+        defaults.set(bytes, forKey: name(job.bot))
+      }
+    }
+    static func summary(_ bot: String, ledger: SlackLedger, defaults: UserDefaults, now: Int)
+      -> [[String: Any]] {
+      read(bot, defaults: defaults, now: now).compactMap { row in
+        guard let status = QuestionRoute.observed(defaults.string(forKey: row.key),
+          key: row.key, defaults: defaults) else { return nil }
+        var view: [String: Any] = [
+          "id": "job:" + String(row.number), "at": row.at, "delivery": status,
+          "key": MemoryAccess.version(row.key)]
+        if let route = row.route { view["threadResult"] = ledger.resultState(route)?.rawValue }
+        return view
+      }
+    }
+  }
   // The wait handle is in memory only. An interrupted check must not keep
   // suppressing an open question after a restart or a lost bridge response.
   static func observed(_ status: String?, key: String, defaults: UserDefaults) -> String? {
@@ -465,6 +500,7 @@ enum QuestionRoute {
       run.remember(defaults)
     }
     defaults.set("uncertain", forKey: preview.key)
+    AnswerIndex.remember(preview, defaults: defaults, now: SlackLedger.now)
     guard defaults.synchronize() else { return ("uncertain", nil) }
     guard
       let receipt = try? await send([

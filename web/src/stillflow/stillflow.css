@@ -259,7 +259,7 @@
 .sf-group {
   position: relative;
   min-width: 0;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   --stroke: var(--work);
@@ -285,7 +285,7 @@
 .sf button.sf-entry {
   position: relative;
   width: 100%;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
   min-height: clamp(74px, 8vh, 94px);
   max-height: 144px;
   padding: 0;
@@ -376,6 +376,7 @@
 }
 .sf-thread {
   position: relative;
+  width: 94%;
   --thread-height: clamp(38px, 5.7vh, 64px);
   height: var(--thread-height);
   display: flex;
@@ -485,8 +486,76 @@
 }
 /* Both strokes meet at the same flex edge. Cap the SVG by height too,
    so its viewBox never gains horizontal padding in a short window. */
-.sf .sf-entry .sf-thread.reply {
-  min-width: min(96%, 140px);
+.sf-lane {
+  position: relative;
+  display: grid;
+  align-items: center;
+  width: 100%;
+}
+.sf-lane small {
+  position: absolute;
+  top: -7px;
+  left: 8%;
+  font-size: 11px;
+  color: var(--quiet);
+}
+.sf-axis-key {
+  margin-right: auto;
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--needs);
+  align-items: center;
+}
+.sf .sf-sort {
+  font-size: 12px;
+  margin-right: 10px;
+  color: var(--main);
+}
+.sf .sf-sort:hover:not(:disabled) {
+  background: var(--glow);
+}
+.sf .sf-elapsed {
+  color: var(--quiet);
+}
+.sf .sf-thread .sf-stream svg {
+  stroke-width: 2.6;
+}
+.sf .sf-entry {
+  height: clamp(90px, 11vh, 120px);
+}
+.sf .sf-entry .sf-text {
+  gap: 3px;
+}
+.sf .sf-entry .sf-project {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.sf .sf-entry .sf-project + strong {
+  -webkit-line-clamp: 1;
+}
+.sf-foot .sf-result-open {
+  margin-left: auto;
+  color: var(--main);
+}
+.sf-foot .sf-result-open[aria-pressed="true"] {
+  background: var(--glow);
+}
+@media (max-width: 790px) {
+  .sf-axis-key svg {
+    display: none;
+  }
+  .sf-axis .sf-sort {
+    margin-right: 0;
+  }
+  .sf .sf-axis .sf-axis-key {
+    font-size: 11px;
+    max-width: 20%;
+  }
+  .sf .sf-foot {
+    flex-wrap: wrap;
+  }
 }
 .sf-thread.reply .sf-stream {
   flex: 1;
@@ -1182,7 +1251,7 @@
   }
 }
 .sf .sf-foot .sf-completed {
-  margin-left: auto;
+  margin-left: 4px;
 }
 .sf .sf-axis small {
   color: var(--quiet);

@@ -145,7 +145,8 @@ extension ProjectAgent {
     if learning != nil || !enabled.isEmpty { sharingPaused = true }
     enabled = []
     learning = nil
-    for i in records.indices where records[i].status == "queued" {
+    visits = nil
+    for i in records.indices where ["queued", "bound"].contains(records[i].status) {
       records[i].status = "cancelled"
     }
   }

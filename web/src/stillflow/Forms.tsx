@@ -9,6 +9,18 @@ import { assistants, type Assistant, type Task, type Space } from "./model";
 import type { SourceSettings } from "./store";
 
 export type Localize = (ko: string, en: string) => string;
+// The label is never a selector. Stable opaque keys keep same-name bots separate.
+export function botLabel(
+  s: Pick<SourceSettings, "profiles" | "botNames">,
+  key: string,
+  l: Localize,
+) {
+  const name = s.botNames?.[key]?.trim();
+  const number = s.profiles.indexOf(key) + 1;
+  if (!name) return l("이름 미확인 · 프로필 ", "Unnamed profile ") + number;
+  const duplicates = s.profiles.filter((k) => s.botNames?.[k]?.trim() === name);
+  return duplicates.length > 1 ? name + " · " + (duplicates.indexOf(key) + 1) : name;
+}
 // Keep native keyboard navigation and the system option menu, including in WebKit.
 export function Picker(props: ComponentProps<"select">) {
   return (
@@ -101,7 +113,13 @@ export function SourceForm({
             ["claude", "Claude Code", l("실행 중인 세션", "Active local sessions")],
             ["codex", "Codex", l("작업 시작과 완료", "Task starts and completions")],
             ["orcaAgents", "Orca", l("열린 대화와 터미널", "Chats and terminals")],
-            ["orca", "agent", l("Orca 봇의 업무와 위임", "Orca bot tasks and assignments")],
+            [
+              "orca",
+              value.profile && value.botNames?.[value.profile]?.trim()
+                ? botLabel(value, value.profile, l)
+                : "agent",
+              l("Orca 봇의 업무와 위임", "Orca bot tasks and assignments"),
+            ],
           ] as const
         )
           .filter(([key]) => key === "claude" || key === "codex" || showIntegrations)
@@ -191,13 +209,21 @@ export function SourceForm({
                 onChange={(e) => set({ ...value, profile: e.target.value, threadChecks: false })}
               >
                 <option value="">{l("선택하세요", "Choose a profile")}</option>
-                {value.profiles.map((key, index) => (
+                {value.profiles.map((key) => (
                   <option key={key} value={key}>
-                    {l("프로필", "Profile")} {index + 1}
+                    {botLabel(value, key, l)}
                   </option>
                 ))}
               </Picker>
             </label>
+          )}
+          {(value.orca || value.ledgers) && (
+            <small>
+              {l(
+                "보드에 표시할 봇입니다. 프로젝트 담당자는 agent에서 따로 관리합니다.",
+                "This selects the bot shown on the board. Manage project assignments under Agent.",
+              )}
+            </small>
           )}
         </>
       )}

@@ -5,6 +5,7 @@ import type { Localize } from "./Forms";
 
 type Props = {
   l: Localize;
+  bot?: string | undefined;
   feeds: FeedName[];
   visible: Item[];
   filter: string;
@@ -24,6 +25,7 @@ type Props = {
 // not replace a selected task, its draft, or an open settings form.
 export function SourceBar({
   l,
+  bot,
   feeds,
   visible,
   filter,
@@ -68,7 +70,8 @@ export function SourceBar({
                     offline ? l("현재 연결을 확인할 수 없습니다.", "Source unavailable") : undefined
                   }
                 >
-                  {feedTitle(k)} <b>{offline ? "!" : count}</b>
+                  {k === "agent" && bot ? <span className="sf-bot-name">{bot}</span> : feedTitle(k)}{" "}
+                  <b>{offline ? "!" : count}</b>
                 </button>
               );
             })}

@@ -25,6 +25,7 @@ export type Book = {
   theme: "light" | "dark" | "system";
   personal: boolean;
   tasks: Task[];
+  results?: import("./results").ReviewMark[];
 };
 export type Item = {
   id: string;
@@ -37,6 +38,7 @@ export type Item = {
   nextCheck?: number | undefined;
   live?: {
     questionKey?: string | undefined;
+    resultKey?: string | undefined;
     slackRoute?: string | undefined;
     questionRevision?: string | undefined;
     slackOnly?: boolean | undefined;

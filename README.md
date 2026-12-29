@@ -14,6 +14,17 @@
 
 Suppose the date at the end of an invitation subject gets cut off on phones. You move it to the front for this show. Whether to keep that order for future shows is a separate decision. Choose **Just once** to keep the answer with this invitation.
 
+## In development · 0.10.0
+
+**Three strands represent one task.** A pink knot marks your turn. A dashed line marks a wait or interruption. Assignment counts and the last update time appear separately. Open a task to see the available creation, session or turn time.
+
+- Updates keep tasks in place. **Sort by update** reorders the board once. Activity shows whole rows that fit. **See all** opens the searchable list and remembers your place when you close a detail.
+- Source settings show the actual bot name. Changing the visible source preserves the project manager. After 30 seconds away, you can inspect tasks whose state changed.
+- **Recent replies** shows the current Orca item and available closing note or assignment reports. Where several questions share an item, the report is shown as related work. For a session, select **Track result** from its details. A finished turn is separate from a reviewed result.
+- Under **Review results**, compare the request with available evidence. Check a phrase in a file you select or an excerpt you paste. **Follow up** prepares an editable decision, next step and check. **Later** returns a result to the list in 1, 4 or 24 hours without sending another notification.
+- After review, choose a local project, scope and exceptions to propose a guideline. Replacements still require approval. Link repeated questions yourself to see their 30-day count.
+- If saved tasks are damaged, preview readable records or the previous copy. Continue read-only or confirm a restore. Recovery preserves the original separately.
+
 ## Get started
 
 Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip), move **Stillflow.app** to Applications and open it. Requires **Apple silicon and macOS 14 or later**. This locally signed beta has no Apple notarization. If macOS blocks the app, review the [release and SHA-256 checksums](https://github.com/sh5623/stillflow/releases/latest) and [Apple’s guidance](https://support.apple.com/guide/mac-help/mh40616/mac). You can also [build from source](CONTRIBUTING.md).
@@ -151,8 +162,8 @@ Stillflow may suggest reviewing answers or recurring instructions you recorded o
 <details>
 <summary>Leave a one-time note for the next session</summary>
 
-1. Choose **Note what's left** for interrupted work or **More actions → Note for a later session** on other supported tasks. The source stays read-only. Only the text in the separate note field goes to the recipient.
-2. Stillflow preselects the original AI when it can identify one. Use **Copy note** to deliver it yourself or enable automatic delivery for the next fresh session. Optional AI drafting shares the note with your selected agent.
+1. Choose **Note what's left** for interrupted work or **More actions → Hand off this task** on other supported tasks. The source stays read-only. Only the text in the separate note field goes to the recipient.
+2. Review the tool and receiving session. Use **Copy note** to deliver it yourself or choose a session verified by both the board and the project hook. Only that session can receive the note when started or resumed in the same folder within seven days. Choosing **Next new session in this folder** explicitly lets the next session for that tool take the note, even if you start another task first. Existing queued notes retain their original behavior. Optional AI drafting shares the note with your selected agent.
 3. Under **agent → Rules & delivery**, connect just the tools you want. Review the settings change and the CLI’s <code>/hooks</code> entry, then approve any required trust prompts. Start a fresh session at the exact project root. Subfolders and other worktrees do not match. A hook receipt cannot tell you whether the model followed the note.
 
 </details>

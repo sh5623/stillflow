@@ -88,6 +88,14 @@ import Foundation
       check(response.status == "accepted", "Orca acceptance is separate from a Slack result")
     }
     check(orcaCalls == 1 && postCalls == 0, "repeated confirmation never sends twice")
+    let captured = SlackLedger.now
+    let recent = QuestionRoute.AnswerIndex.summary(bot, ledger:try SlackLedger.read(root),defaults:defaults,now:captured)
+    let reduced = String(decoding:try JSONSerialization.data(withJSONObject: recent),as:UTF8.self)
+    check(recent.count == 1 && recent[0]["id"] as? String == "job:7"
+      && !reduced.contains(answer) && !reduced.contains(chat) && !reduced.contains(address)
+      && QuestionRoute.AnswerIndex.read("unrelated",defaults:defaults,now:captured).isEmpty
+      && QuestionRoute.AnswerIndex.read(bot,defaults:defaults,now:captured+31*SlackLedger.lifetime).isEmpty,
+      "scoped recent answers contain no plaintext, route or cross-bot data")
     caller = UUID().uuidString
     check((try? publish(request)) == nil, "another chat cannot post the result")
     caller = chat

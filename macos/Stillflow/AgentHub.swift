@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import WebKit
+import PDFKit
+import UniformTypeIdentifiers
 
 @MainActor final class AgentHub {
   let store: ContinuityStore
@@ -265,7 +267,9 @@ import WebKit
   private func state() throws -> [String: Any] {
     let book = try store.load()
     let bots = catalog()
-    let items = try book.profiles.map { p -> [String: Any] in
+    let items = try book.profiles.map { profile -> [String: Any] in
+      var p = profile
+      p.expireHandoffs(at: Date.now.timeIntervalSince1970)
       var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
       json.removeValue(forKey: "externalID")
       if let identity = p.externalID, let key = managerKeys[identity] { json["managerKey"] = key }
@@ -460,6 +464,31 @@ import WebKit
       throw ContinuityError.unavailable
     }
     switch op {
+    case "chooseEvidence":
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = false
+      panel.canChooseDirectories = false
+      panel.resolvesAliases = false
+      panel.allowedContentTypes = [.plainText, .commaSeparatedText, .json, .pdf] +
+        ["md", "log"].compactMap { UTType(filenameExtension:$0) }
+      panel.message = l("선택한 파일의 텍스트를 이 창에서만 확인합니다. 저장하거나 AI에 보내지 않습니다.",
+        "Read text from this file for this view only. Nothing is saved or sent to AI.")
+      guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return cancel }
+      let pdf = url.pathExtension.lowercased() == "pdf"
+      let text = try await Task.detached {
+        let bytes = try AgentPicture.read(url, limit: pdf ? 5_000_000 : 500_000)
+        let value: String?
+        if pdf {
+          guard let document = PDFDocument(data: bytes), !document.isLocked,
+            document.allowsCopying, document.pageCount <= 100 else { throw ContinuityError.invalid }
+          value = document.string
+        } else { value = String(data: bytes, encoding:.utf8) }
+        guard let value, !value.contains("\0"), value.utf8.count <= 500_000,
+          !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        else { throw ContinuityError.invalid }
+        return value
+      }.value
+      return ["ok":true,"text":text,"title":url.lastPathComponent]
     case "recentAutomations":
       let results = try await AutomationResult.recent(defaults)
       let labels = BotLabels.local(defaults)
@@ -833,6 +862,7 @@ import WebKit
         } else if !id.isEmpty {
           throw ContinuityError.stale
         }
+        if let old, old.root != root { next.pauseSharing() }
         next.root = root
         next.name = name
         next.icon = icon
@@ -917,6 +947,10 @@ import WebKit
             a.sharingPaused = nil
             a.enabled.append(provider)
           } else {
+            a.visits?.removeAll { $0.provider == provider }
+            for i in a.records.indices where a.records[i].status == "bound" && a.records[i].target == provider {
+              a.records[i].status = "cancelled"
+            }
             a.learning?.inputs.removeAll { $0 == provider }
             a.learning?.priorDelivery?.removeAll { $0 == provider }
             if a.learning?.inputs.isEmpty == true { a.learning = nil }
@@ -933,6 +967,7 @@ import WebKit
       let k = field("kind")
       let target = field("target")
       let source = field("source")
+      let recipient = field("recipient")
       var reviewRecord: String?
       guard source.utf8.count <= 512 else { throw ContinuityError.invalid }
       try store.change { book in
@@ -940,15 +975,31 @@ import WebKit
         if !copy || !field("suggestion").isEmpty { try book.requireLocal(id) }
         try book.update(id) { p in
           if k == "handoff" && !copy {
-            guard p.enabled.contains(target), hooks.installed(target) else {
+            // Copy is the default. Only the explicitly reviewed folder option
+            // allows a handoff without a specific session.
+            guard recipient.isEmpty == (body["nextStartup"] as? Bool == true),
+              !source.isEmpty, p.enabled.contains(target), hooks.installed(target) else {
               throw ContinuityError.unavailable
             }
           }
+          let count = p.records.count
           try p.save(
             kind: k, text: field("text"), target: target.isEmpty ? nil : target,
-            source: source.isEmpty ? nil : source, copyNow: body["copyNow"] as? Bool == true)
+            source: source.isEmpty ? nil : source, copyNow: body["copyNow"] as? Bool == true,
+            recipient: k == "handoff" && !copy && !recipient.isEmpty ? recipient : nil)
           if k == "candidate" {
             let text = ProjectAgent.normalized(field("text"))
+            if !field("replaces").isEmpty {
+              guard p.records.count > count,
+                let original = p.records.first(where: { $0.id == field("replaces") && $0.status == "rule" }),
+                original.text == body["replaceText"] as? String,
+                let first = p.records.first, first.status == "candidate",
+                ProjectAgent.normalized(first.text) == text, first.replaces == nil,
+                first.origins == [source], !source.isEmpty
+              else { throw ContinuityError.stale }
+              p.records[0].replaces = original.id
+              p.records[0].priorVersion = MemoryAccess.version(original.text)
+            }
             reviewRecord = p.records.first {
               $0.kind == k && ["candidate", "rule"].contains($0.status)
                 && ProjectAgent.normalized($0.text) == text
@@ -987,7 +1038,7 @@ import WebKit
       if action == "copied" {
         guard
           let record = try profile(id).records.first(where: {
-            $0.id == key && $0.status == "queued"
+            $0.id == key && ["queued","bound"].contains($0.status)
           })
         else { throw ContinuityError.stale }
         let clipboard = NSPasteboard.general

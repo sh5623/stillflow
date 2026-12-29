@@ -1114,6 +1114,47 @@ import UniformTypeIdentifiers
       first?.contains(note) == true && first?.contains(rule) == false,
       "first delivery carries only the handoff")
     check(try consume("codex", "s3", path) == nil, "one-time delivery")
+    do {
+      for n in 0..<50 {
+        var profile = ProjectAgent(root:path, name:"Review", icon:"sprout", provider:"claude", purpose:"")
+        profile.enabled = ["claude","codex"]
+        var journal = ContinuityBook(profiles:[profile])
+        let session = "review-" + String(n)
+        let target = MemoryAccess.version("codex/" + session)
+        let row: [String: Any] = [
+          "id": "codex:" + session, "sources": ["codex"], "resultKey": target,
+        ]
+        func valid(_ rows: [[String: Any]], unavailable: [String] = []) throws -> Bool {
+          let bytes = try JSONSerialization.data(withJSONObject: ["rows": rows, "unavailable": unavailable])
+          return SessionFeed.hasDestination(target,provider:"codex",json:String(decoding:bytes,as:UTF8.self))
+        }
+        check(try valid([row]) && !valid([]) && !valid([row,row]) && !valid([row],unavailable:["codex"])
+          && !valid([row.merging(["approval":true]) { _, value in value }]),
+          "a stale, ambiguous or restricted target cannot receive a new handoff")
+        _ = journal.context(provider:"codex",cwd:path,session:session,source:"startup")
+        try journal.profiles[0].save(kind:"handoff",text:"Review PDF",target:"codex",source:"job:7",recipient:target)
+        journal = try JSONDecoder().decode(ContinuityBook.self, from: JSONEncoder().encode(journal))
+        var paused = journal
+        paused.profiles[0].pauseSharing()
+        if n == 0 {
+          var expired = journal
+          expired.profiles[0].records[0].created -= 8 * 86400
+          check(expired.context(provider:"codex",cwd:path,session:session,source:"resume") == nil
+            && expired.profiles[0].records[0].status == "cancelled", "expired note cannot be delivered")
+          try expired.profiles[0].save(kind:"handoff",text:"Replacement",target:"codex",source:"job:8",recipient:target)
+          check(expired.context(provider:"codex",cwd:path,session:session,source:"resume")?.contains("Replacement") == true,
+            "a new note can replace an expired handoff")
+        }
+        check(paused.profiles[0].records.first?.status == "cancelled" &&
+          journal.context(provider:"codex",cwd:path,session:"other",source:"startup") == nil &&
+          journal.context(provider:"claude",cwd:path,session:session,source:"resume") == nil &&
+          journal.context(provider:"codex",cwd:path+"-copy",session:session,source:"resume") == nil &&
+          journal.context(provider:"codex",cwd:path,session:session,source:"compact") == nil &&
+          journal.context(provider:"codex",cwd:path,session:session,source:n%2 == 0 ? "resume" : "startup")?.contains("Review PDF")==true &&
+          journal.context(provider:"codex",cwd:path,session:session,source:"resume") == nil,
+          "a scoped note survives a restart and only reaches its chosen session once")
+      }
+    }
     try store.change { book in
       try book.update(p.id) { profile in
         try profile.decide(id: candidate, action: "approve", text: nil)

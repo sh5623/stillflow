@@ -16,3 +16,5 @@ swiftc -swift-version 6 -parse-as-library Stillflow/{AttentionLedger,PendingWork
 swiftc -swift-version 6 -parse-as-library Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook,LearningRunner,ContextHooks}.swift Tests/LearningCheck.swift -o "$stage/learning"
 swiftc -swift-version 6 -parse-as-library -D ISOLATED_HOOK_CHECK Stillflow/{Local,KnowledgeVault,MemoryAccess,Continuity,ProjectLearning,Playbook}.swift Context/Main.swift -o "$stage/context"
 "$stage/learning" "$stage/context"
+swiftc -swift-version 6 -parse-as-library Stillflow/LibraryRecovery.swift Tests/LibraryRecoveryCheck.swift -o "$stage/library"
+"$stage/library"

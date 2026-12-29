@@ -1,4 +1,22 @@
 import { AutomationResults } from "./AutomationResults";
+import { LibraryRecovery } from "./LibraryRecovery";
+import { useBoardOrder, updatedTime } from "./boardOrder";
+import { useActivitySlots, useReturnToBoard, useActivityTimes } from "./activity";
+import {
+  RepeatCounts,
+  clockText,
+  markFor,
+  readMarks,
+  recurrence,
+  replaceMark,
+  sessionEnded,
+  subjectKey,
+  summarize,
+  type ReviewMark,
+  type Outcome,
+} from "./results";
+import { OutcomeDesk, RecentAnswers } from "./OutcomeDesk";
+
 import { InterviewRound, groupInterviews } from "./InterviewRound";
 import { NotificationSettings } from "./NotificationSettings";
 import { DecisionContext } from "./DecisionContext";
@@ -7,6 +25,9 @@ import "./decisions.css";
 import {
   ArrowLeft,
   ArrowRight,
+  ListChecks,
+  ArrowDownWideNarrow,
+  GitBranch,
   BookOpen,
   BookPlus,
   Send,
@@ -25,7 +46,7 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { desktop, request } from "@/desktop/bridge";
 import { flowKeys, useSnapshot } from "@/features/flow/api/useSnapshot";
@@ -54,9 +75,6 @@ import { usePulse, feedKeys, overlay, feedTitle } from "./live";
 import {
   collect,
   localItem,
-  newest,
-  priority,
-  relative,
   type Book,
   type Item,
   type Space,
@@ -69,7 +87,7 @@ import { projectStep, ProjectStep } from "./ProjectStep";
 import AgentDesk from "./AgentDesk";
 import { Onboarding } from "./Welcome";
 import { useStudio, pendingOf, type StartAgent } from "./continuity";
-import { Thread } from "./Thread";
+import { KnotMark, Thread } from "./Thread";
 import { applyAcceptance, delivered, releaseRows, replyQueue, useReplyMotion } from "./replyMotion";
 import { groupReplies, indexKnowledge } from "./knowledge";
 import {
@@ -84,6 +102,7 @@ import { assignTones, singleFlow, type Tones } from "./tones";
 import "./stillflow.css";
 import "./knowledge.css";
 import "./first-use.css";
+import "./outcomes.css";
 
 const areas = ["work", "personal"] as const;
 type Pane =
@@ -134,12 +153,15 @@ export default function Stillflow() {
   const [initialDesk, begin] = useState<StartAgent | null>(null);
   const [sources, setSources] = useState<SourceSettings>();
   const [error, report] = useState(false);
+  const [damaged, recover] = useState(false);
+  const [browsing, browse] = useState(false);
   useEffect(() => {
     let live = true;
-    void Promise.all([readBook(), desktop ? readSources() : undefined])
+    void Promise.all([readBook().catch(() => null), desktop ? readSources() : undefined])
       .then(([book, connections]) => {
         if (live) {
-          setBook(book);
+          if (book) setBook(book);
+          else recover(true);
           setSources(connections);
         }
       })
@@ -175,6 +197,16 @@ export default function Stillflow() {
         </div>
       </div>
     );
+  if (damaged && !browsing)
+    return (
+      <LibraryRecovery
+        en={en}
+        onBrowse={(safeBook) => {
+          setBook(safeBook);
+          browse(true);
+        }}
+      />
+    );
   if (!library)
     return (
       <div className="sf sf-welcome">
@@ -192,7 +224,7 @@ export default function Stillflow() {
     queryClient.removeQueries({ queryKey: orcaKey });
     setSources(applied);
   };
-  if (sources && !sources.configured)
+  if (sources && !sources.configured && !damaged)
     return (
       <Onboarding
         sources={sources}
@@ -211,6 +243,7 @@ export default function Stillflow() {
     );
   return (
     <Board
+      readOnly={damaged}
       book={library}
       setBook={setBook}
       sources={sources}
@@ -223,6 +256,7 @@ export default function Stillflow() {
   );
 }
 function Board({
+  readOnly,
   firstBot,
   initialDesk,
   book,
@@ -232,6 +266,7 @@ function Board({
   l,
   en,
 }: {
+  readOnly: boolean;
   firstBot: boolean;
   initialDesk: StartAgent | null;
   book: Book;
@@ -347,6 +382,7 @@ function Board({
   const tones = useMemo(() => assignTones(assigned, all), [assigned, all]);
   if (tones !== assigned) remember(tones);
   const { releases, accept } = useReplyMotion(all, motion.paused);
+  const order = useBoardOrder(all);
   const visible = all
     .filter(
       (t) => (book.personal || t.space !== "personal") && (space === "all" || t.space === space),
@@ -361,26 +397,58 @@ function Board({
           t.stage !== "done" &&
           (t.source !== "question" || t.stage === "reply"),
       )
-      .sort(priority),
+      .sort(order.compare),
     index,
   );
   const focus = visible.find((t) => t.id === selected && (pane !== "mine" || t.stage === "reply"));
+  const [resultKey, inspectResult] = useState<string | null>(null);
+  const previewing =
+    resultKey === null &&
+    pane === "activity" &&
+    !focus &&
+    !desk &&
+    !reader &&
+    !quick &&
+    !!filtered.length;
+  const activity = useActivitySlots(previewing);
+  const fullPanel = useRef<HTMLElement>(null);
+  const scrollAt = useRef(0);
+  useLayoutEffect(() => {
+    if (pane === "find" && !focus && fullPanel.current)
+      fullPanel.current.scrollTop = scrollAt.current;
+  }, [pane, focus?.id]);
+  const away = useReturnToBoard(filtered, JSON.stringify([space, filter, sources?.profile]));
+  const [catchup, catchUp] = useState(false);
   const questions = groupReplies(
-    visible.filter((t) => t.stage === "reply" && t.source !== "memory").sort(priority),
+    visible.filter((t) => t.stage === "reply" && t.source !== "memory").sort(order.compare),
     index,
   );
   const mine = replyQueue(questions);
-  const done = filtered.filter((t) => t.source !== "memory" && t.stage === "done").sort(newest);
+  const marks = readMarks(book.results);
+  const outcomes = summarize(filtered, index, marks, live.data, now, l, live.isError);
+  const byOutcome = new Map(outcomes.map((o) => [o.item.id, o]));
+  const done = filtered
+    .filter(
+      (t) =>
+        t.source !== "memory" &&
+        ((byOutcome.get(t.id)?.state === "checked" && t.stage !== "reply") ||
+          (t.stage === "done" && !sessionEnded(t) && !byOutcome.has(t.id))),
+    )
+    .sort(order.compare);
+  const turns = filtered
+    .filter((t) => sessionEnded(t) && byOutcome.get(t.id)?.state !== "checked")
+    .sort(order.compare);
   const reviewCount = space === "personal" ? 0 : learningCount + candidates.length;
   const replies = useRef<Drafts>(new Map());
-  const byTime = [...filtered].sort(newest);
+  const activityTime = useActivityTimes(all);
+  const byTime = [...filtered].sort((a, b) => activityTime(b) - activityTime(a));
   const list =
     pane === "mine"
       ? mine
       : pane === "done"
-        ? done
+        ? [...done, ...turns]
         : pane === "find"
-          ? byTime.filter(
+          ? (catchup ? away.changed : byTime).filter(
               (t) =>
                 index.matches(t.id, term) ||
                 [
@@ -394,7 +462,9 @@ function Board({
                   .toLowerCase()
                   .includes(term.toLowerCase().trim()),
             )
-          : byTime.filter((t) => t.source !== "memory").slice(0, 8);
+          : byTime
+              .filter((t) => t.source !== "memory" && (!!t.task || !byOutcome.has(t.id)))
+              .slice(0, activity.slots);
   const primary = active.filter(
     (t) => !enabled || t.stage !== "waiting" || t.task || t.live?.stale,
   );
@@ -405,7 +475,7 @@ function Board({
         ? active
         : filter
           ? filtered.slice(0, 4)
-          : done.slice(0, 4)
+          : [...turns, ...done].slice(0, 4)
       : primary;
   const scope = JSON.stringify([space, filter, book.personal, sources?.profile, includeWaiting]);
   const { rows: rolling, animating } = releaseRows(liveRows, releases, scope);
@@ -522,6 +592,8 @@ function Board({
     }
   };
   const open = (id: string) => {
+    if (pane === "find" && !focus) scrollAt.current = fullPanel.current?.scrollTop ?? 0;
+    inspectResult(null);
     const entry = index.byId.get(id);
     if (
       entry &&
@@ -543,6 +615,10 @@ function Board({
       before.current = document.activeElement;
   };
   const show = (p: Pane) => {
+    catchUp(false);
+    scrollAt.current = 0;
+    if (readOnly && ["edit", "new"].includes(p)) return;
+    inspectResult(null);
     openDesk(null);
     if (p === "memory") {
       setReader(reader ? null : {});
@@ -555,6 +631,10 @@ function Board({
     search("");
   };
   const close = () => {
+    if (resultKey !== null) {
+      inspectResult(null);
+      return;
+    }
     if (focus) {
       if (pane === "edit") setPane("activity");
       hide();
@@ -652,6 +732,12 @@ function Board({
     };
   });
   async function persist(next: Book, after?: () => void) {
+    if (readOnly) {
+      message(
+        l("읽기 전용입니다. 기록 복구를 먼저 진행하세요.", "Recover the library to save changes."),
+      );
+      return;
+    }
     if (lock.current) return;
     lock.current = true;
     wait(true);
@@ -698,6 +784,59 @@ function Board({
       ? manager
       : undefined;
   }
+  function showResult(key: string) {
+    show("activity");
+    inspectResult(
+      key ||
+        outcomes.find((o) => o.state !== "checked" && o.state !== "later")?.key ||
+        outcomes[0]?.key ||
+        "",
+    );
+  }
+  function updateMark(next: ReviewMark, after?: () => void) {
+    return persist({ ...book, results: replaceMark(marks, next) }, after);
+  }
+  function review(row: Outcome, state: ReviewMark["state"], until?: number) {
+    const at = Date.now();
+    const next = markFor(row, state, at, until);
+    // A manual task can be completed here. Never mutate the stage of
+    // externally owned work in response to a local review.
+    if (row.item.task && state === "checked" && row.item.task.stage !== "done") {
+      const task = { ...row.item.task, stage: "done" as const, updated: at };
+      next.revision = ["done", at, "", "", "", ""].join("/");
+      void persist(
+        {
+          ...book,
+          tasks: book.tasks.map((t) => (t.id === task.id ? task : t)),
+          results: replaceMark(marks, next),
+        },
+        () => inspectResult(row.key),
+      );
+      return;
+    }
+    void updateMark(next, () => inspectResult(row.key));
+  }
+  const sessionLabels = Object.fromEntries(
+    all.flatMap((t) =>
+      t.live?.resultKey &&
+      !t.live.approval &&
+      !t.live.stale &&
+      !live.isError &&
+      !unavailable?.includes(t.live.sources[0] ?? "")
+        ? [[t.live.resultKey, t.title]]
+        : [],
+    ),
+  );
+  const handoff = (t: Item, draft: string) =>
+    openDesk({
+      tab: "handoff",
+      recipient: sourceRecipient(t.live?.sources ?? [], t.agents),
+      source: subjectKey(t, pulse?.scope) ?? t.id,
+      project: t.live?.project ?? "",
+      input: t.title,
+      draft,
+      sessionLabels,
+    });
   function assignees(t: Item, compact = false) {
     const owner = managerFor(t);
     const names = owner ? t.agents.filter((a) => a !== "agent") : t.agents;
@@ -717,12 +856,20 @@ function Board({
   }
   function detail(t: Item) {
     const m = t.task;
+    const trackingKey = subjectKey(t, pulse?.scope);
+    const outcome = byOutcome.get(t.id);
+    const reviewMark = marks.find((r) => r.key === trackingKey);
+    const repeats = reviewMark?.repeats ?? [];
     const receipts =
       t.space === "work"
         ? hub.state.profiles.flatMap((p) =>
             p.records
               .filter(
-                (r) => r.kind === "handoff" && r.origins.includes(t.id) && r.status !== "cancelled",
+                (r) =>
+                  r.kind === "handoff" &&
+                  (r.origins.includes(t.id) ||
+                    (!!trackingKey && r.origins.includes(trackingKey))) &&
+                  r.status !== "cancelled",
               )
               .map((r) => ({ p, r })),
           )
@@ -759,7 +906,8 @@ function Board({
           openDesk({
             tab: "handoff",
             recipient: sourceRecipient(t.live?.sources ?? [], t.agents),
-            source: t.id,
+            source: trackingKey ?? t.id,
+            sessionLabels,
             project: t.live?.project ?? "",
             input: context.slice(0, 5000),
             trimmed: context.length > 5000,
@@ -769,7 +917,7 @@ function Board({
         <Send />
         {t.stage === "issue"
           ? l("남은 일 메모하기", "Note what's left")
-          : l("다음 세션용 메모", "Note for a later session")}
+          : l("업무 인계 메모", "Hand off this task")}
       </button>
     );
     return (
@@ -801,10 +949,35 @@ function Board({
         )}
         <div className="sf-people">
           {assignees(t)}
-          <span className={"sf-state " + (delivered(t) ? "running" : t.stage)}>
-            {t.stage === "reply" ? attentionLabel(t) : status[t.stage]}
-          </span>
+          <span className={"sf-state " + (delivered(t) ? "running" : t.stage)}>{label(t)}</span>
         </div>
+        <small className="sf-elapsed">{clockText(t, now, l)}</small>
+        {trackingKey && t.stage !== "reply" && (
+          <div className="sf-actions">
+            <button
+              className="sf-soft"
+              disabled={!outcome && (readOnly || busy || t.live?.stale)}
+              onClick={() => {
+                if (outcome) showResult(trackingKey);
+                else
+                  void updateMark(
+                    {
+                      key: trackingKey,
+                      tracked: true,
+                      revision: "",
+                      state: "open",
+                      at: Date.now(),
+                      repeats,
+                    },
+                    () => showResult(trackingKey),
+                  );
+              }}
+            >
+              <ListChecks />
+              {outcome ? l("결과 보기", "View result") : l("결과 추적", "Track result")}
+            </button>
+          </div>
+        )}
         {t.interview ? (
           <InterviewRound
             key={JSON.stringify(t.interview.map((e) => [e.id, e.interview?.stamp]))}
@@ -875,10 +1048,70 @@ function Board({
               {l("다른 곳에서 이미 답했어요", "Already replied elsewhere")}
             </button>
           )}
+        {t.stage === "reply" &&
+          t.space === "work" &&
+          trackingKey &&
+          t.live?.questionKey &&
+          !readOnly &&
+          !t.live.stale &&
+          !t.live.approval &&
+          !hub.state.managerHold &&
+          hub.state.profiles.some(
+            (p) =>
+              !p.botManaged && p.provider !== "orca" && p.records.some((r) => r.status === "rule"),
+          ) && (
+            <details className="sf-more">
+              <summary>{l("이미 정한 판단인가요?", "Already decided?")}</summary>
+              <small>
+                {l(
+                  "다시 물은 질문으로만 기록합니다. 자동으로 답하지 않습니다.",
+                  "Count this as a repeat. No automatic answer.",
+                )}
+              </small>
+              {hub.state.profiles
+                .filter((p) => !p.botManaged && p.provider !== "orca")
+                .map((p) =>
+                  p.records
+                    .filter((r) => r.status === "rule")
+                    .map((r) => {
+                      const event = t.live!.questionKey!;
+                      const linked = repeats.some((x) => x.event === event && x.rule === r.id);
+                      return (
+                        <button
+                          key={r.id}
+                          aria-pressed={linked}
+                          disabled={busy}
+                          className="sf-soft"
+                          onClick={() => {
+                            const at = Date.now();
+                            const next = repeats.filter(
+                              (x) => x.event !== event && x.at > at - 30 * 86400000,
+                            );
+                            if (!linked) next.push({ rule: r.id, at, event });
+                            void updateMark({
+                              ...(reviewMark ?? {
+                                key: trackingKey,
+                                tracked: false,
+                                revision: "",
+                                state: "open",
+                                at,
+                              }),
+                              repeats: next,
+                            });
+                          }}
+                        >
+                          {linked && <Check />}
+                          {p.project} · {r.text}
+                        </button>
+                      );
+                    }),
+                )}
+            </details>
+          )}
         <div className="sf-time">
           {l("최근 변경", "Updated")}　{dateLabel(t.updated, en)}
         </div>
-        {m && (
+        {m && !readOnly && (
           <>
             {t.stage === "reply" && (
               <form
@@ -949,7 +1182,7 @@ function Board({
             </div>
           </>
         )}
-        {desktop && canHandoff(t) && (
+        {desktop && canHandoff(t) && !readOnly && (
           <>
             {t.stage === "issue" && noteButton}
             {prominent && learnButton}
@@ -1014,6 +1247,10 @@ function Board({
   }
   const settings = (
     <div className="sf-form sf-settings" aria-busy={busy}>
+      <button className="sf-soft" onClick={() => preview(true)}>
+        {l("예시로 체험하기", "Try an example")}
+        <ArrowRight />
+      </button>
       {desktop && <NotificationSettings l={l} linked={!!(sources?.orca || sources?.ledgers)} />}
       <label>
         {l("화면 언어", "Language")}
@@ -1090,7 +1327,11 @@ function Board({
           ? attentionLabel(t)
           : t.stage === "waiting" && t.nextCheck
             ? wakeLabel(t.nextCheck)
-            : status[t.stage];
+            : sessionEnded(t)
+              ? byOutcome.get(t.id)?.state === "checked"
+                ? l("결과 확인 완료", "Reviewed")
+                : l("응답 종료", "Turn ended")
+              : status[t.stage];
 
   if (sources && quick)
     return (
@@ -1202,6 +1443,12 @@ function Board({
           </button>
         </div>
       </div>
+      {readOnly && (
+        <div className="sf-warning" role="alert">
+          {l("수동 기록 읽기 전용", "Manual records are read-only")}{" "}
+          <button onClick={() => location.reload()}>{l("기록 복구", "Recover records")}</button>
+        </div>
+      )}
       {hub.state.managerHold ? (
         <div className="sf-warning" role="alert">
           {l(
@@ -1271,6 +1518,7 @@ function Board({
       {enabled && !desk && !reader && (
         <SourceBar
           l={l}
+          bot={sources?.botNames?.[sources.profile]?.trim() || presence.identity.name}
           feeds={space === "personal" ? [] : feeds}
           visible={visible}
           filter={filter}
@@ -1304,7 +1552,7 @@ function Board({
         <AgentDesk
           key={desk.record ?? desk.id ?? "desk"}
           hub={hub}
-          start={desk}
+          start={{ ...desk, sessionLabels }}
           l={l}
           exit={() => openDesk(null)}
           connect={() => show("sources")}
@@ -1333,17 +1581,53 @@ function Board({
               : undefined;
           }}
         />
+      ) : resultKey !== null ? (
+        <OutcomeDesk
+          l={l}
+          rows={outcomes}
+          select={inspectResult}
+          current={resultKey}
+          now={now}
+          hub={hub}
+          busy={busy}
+          readOnly={readOnly}
+          back={() => inspectResult(null)}
+          open={open}
+          save={review}
+          handoff={handoff}
+          manage={openDesk}
+          learn={
+            managed
+              ? (t) =>
+                  learn({
+                    title: t.title.slice(0, 120),
+                    source: t.title.slice(0, 160),
+                    text: t.task?.answer ?? "",
+                  })
+              : undefined
+          }
+        />
       ) : (
         <div className="sf-layout">
           <section className="sf-board" aria-label={l("업무 흐름", "Task flow")}>
             <div className="sf-axis">
-              <span>
-                {new Date(now).toLocaleTimeString("en-GB", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-                　·　{l("지금", "Now")}
-              </span>
+              <div className="sf-axis-key">
+                <KnotMark />
+                {l("매듭은 내 차례", "Knot · Your turn")}
+              </div>
+              <span>{l("현재 상태", "Status")}</span>
+              <button
+                type="button"
+                className="sf-sort"
+                onClick={order.sortNow}
+                title={l(
+                  "현재 목록을 한 번만 최신순으로 정렬합니다. 이후에는 자리를 유지해요.",
+                  "Sort once by latest change. Rows then stay in place.",
+                )}
+              >
+                {l("최신순 정리", "Sort by update")}
+                <ArrowDownWideNarrow size={14} />
+              </button>
               <small>{l("최근 변경", "Updated")}</small>
             </div>
             {filter && rolling.length === 0 ? (
@@ -1357,7 +1641,7 @@ function Board({
               <div className="sf-empty">
                 {!loading && space !== "personal" && (
                   <div className="sf-example-thread">
-                    <Thread stage="running" minutes={60} />
+                    <Thread stage="running" />
                   </div>
                 )}
                 <h2>
@@ -1429,7 +1713,7 @@ function Board({
                   </>
                 )}
                 {!loading && (!enabled || space === "personal") && (
-                  <button className="sf-soft" onClick={() => show("new")}>
+                  <button disabled={readOnly} className="sf-soft" onClick={() => show("new")}>
                     <Plus />
                     {header.new}
                   </button>
@@ -1456,12 +1740,19 @@ function Board({
                           data-linked={t.id === highlight}
                           onClick={() => open(t.id)}
                         >
-                          <Thread
-                            stage={
-                              animating.has(t.id) ? "reply" : delivered(t) ? "running" : t.stage
-                            }
-                            minutes={t.start === null ? null : (now - t.start) / 60000}
-                          />
+                          <span className="sf-lane">
+                            <Thread
+                              stage={
+                                animating.has(t.id) ? "reply" : delivered(t) ? "running" : t.stage
+                              }
+                            />
+                            {!!index.traces.get(t.id)?.branches.length && (
+                              <small>
+                                <GitBranch />
+                                {l("위임", "Delegated")} {index.traces.get(t.id)?.branches.length}
+                              </small>
+                            )}
+                          </span>
                           <span className="sf-text">
                             {t.live && t.live.project && t.live.project !== t.title && (
                               <span className="sf-project">{t.live.project}</span>
@@ -1475,7 +1766,9 @@ function Board({
                               </span>
                             </span>
                           </span>
-                          <span className="sf-age">{relative(t.updated, now, en)}</span>
+                          <time className="sf-age" title={dateLabel(t.updated, en)}>
+                            {updatedTime(t.updated, now)}
+                          </time>
                         </button>
                       ))}
                     </div>
@@ -1486,6 +1779,7 @@ function Board({
           </section>
           <section
             className="sf-panel"
+            ref={fullPanel}
             data-pane={focus ? "detail" : pane}
             aria-label={l("상세 정보", "Details")}
             key={pane + (focus?.id ?? "")}
@@ -1515,8 +1809,13 @@ function Board({
                   {focus && pane !== "activity" ? <ArrowLeft /> : <X />}
                 </button>
               ) : (
-                <button className="sf-all" onClick={() => show("find")}>
+                <button
+                  className="sf-all"
+                  aria-label={l("모두 보기", "See all")}
+                  onClick={() => show("find")}
+                >
                   {l("모두 보기", "See all")}
+                  <b>{filtered.length}</b>
                   <ArrowRight size={15} />
                 </button>
               )}
@@ -1576,6 +1875,34 @@ function Board({
                     <small>{l("모든 출처", "All sources")}</small>
                   </div>
                 )}
+                {pane === "activity" && away.changed.length > 0 && (
+                  <div className="activity-away">
+                    <button
+                      onClick={() => {
+                        show("find");
+                        catchUp(true);
+                      }}
+                    >
+                      {l("자리를 비운 사이 ", "While away · ")}
+                      {away.changed.length}
+                      {l("건", " updates")} <ArrowRight />
+                    </button>
+                    <button
+                      aria-label={l("변경 요약 닫기", "Dismiss changes")}
+                      onClick={away.clear}
+                    >
+                      <X />
+                    </button>
+                  </div>
+                )}
+                {pane === "find" && catchup && (
+                  <button className="sf-soft" onClick={() => catchUp(false)}>
+                    {l("전체 기록 보기", "Show all records")}
+                  </button>
+                )}
+                {pane === "activity" && (
+                  <RecentAnswers rows={outcomes} select={showResult} l={l} now={now} />
+                )}
                 {pane === "activity" && step && !loading && <ProjectStep step={step} />}
                 {space !== "personal" &&
                   manager &&
@@ -1588,29 +1915,31 @@ function Board({
                       {...(pane === "activity" ? { dismiss: () => offerReview(false) } : {})}
                     />
                   )}
-                {!list.length && !(pane === "activity" && step) && (
-                  <p className="sf-note">
-                    {pane === "mine"
-                      ? l("지금 확인할 일이 없어요.", "Nothing needs your attention right now.")
-                      : l("표시할 기록이 없어요.", "No records to show.")}
-                  </p>
-                )}
-                {!!list.length && (
-                  <div className="sf-events">
+                {!list.length &&
+                  !(pane === "activity" && (step || filtered.length || outcomes.length)) && (
+                    <p className="sf-note">
+                      {pane === "mine"
+                        ? l("지금 확인할 일이 없어요.", "Nothing needs your attention right now.")
+                        : l("표시할 기록이 없어요.", "No records to show.")}
+                    </p>
+                  )}
+                {(!!list.length || previewing) && (
+                  <div className="sf-events" ref={activity.ref}>
                     {list.map((t) => (
                       <button
                         key={t.id}
+                        title={t.title}
                         onClick={() => open(t.id)}
                         onPointerEnter={() => light(t.id)}
                         onPointerLeave={() => light("")}
                         onFocus={() => light(t.id)}
                         onBlur={() => light("")}
                       >
-                        <time>{relative(t.updated, now, en)}</time>
+                        <time>{updatedTime(previewing ? activityTime(t) : t.updated, now)}</time>
                         <i className={t.stage} />
                         <span>
                           <b>{t.title}</b>
-                          {t.interview && (
+                          {t.interview && !previewing && (
                             <small>
                               {t.interview
                                 .map((e) => e.interview?.number + ". " + e.title)
@@ -1773,7 +2102,7 @@ function Board({
         </div>
       )}
       <div className="sf-foot">
-        <button onClick={() => show("new")} className="sf-add">
+        <button onClick={() => show("new")} className="sf-add" disabled={readOnly}>
           <Plus />
           {header.new}
         </button>
@@ -1799,6 +2128,15 @@ function Board({
             </span>
           </button>
         )}
+        <button
+          className="sf-result-open"
+          onClick={() => (resultKey === null ? showResult("") : show("activity"))}
+          aria-pressed={resultKey !== null}
+        >
+          <ListChecks />
+          {l("결과 확인", "Review results")}{" "}
+          {outcomes.filter((r) => r.state === "attention" || r.state === "ready").length}
+        </button>
         <button className="sf-completed" onClick={() => show("done")}>
           {l("완료", "Done")} {done.length}
         </button>
@@ -1830,5 +2168,9 @@ function Board({
       )}
     </div>
   );
-  return <OrcaContext.Provider value={presence}>{view}</OrcaContext.Provider>;
+  return (
+    <RepeatCounts.Provider value={recurrence(marks, now)}>
+      <OrcaContext.Provider value={presence}>{view}</OrcaContext.Provider>
+    </RepeatCounts.Provider>
+  );
 }

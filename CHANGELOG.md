@@ -1,5 +1,13 @@
 # Releases
 
+## 0.10.0 · In development
+
+- Keep board rows in place across session updates. Sort once on demand. The three strands show activity, the pink knot marks a pending reply, and the Updated column shows the time.
+- Read recent activity without a second scrollbar. Open **See all** to search the full list and return to your place. Choose Orca sources by bot name.
+- Follow your replies from the board, compare a request with the available result, defer review or mark it reviewed. An agent ending its turn does not confirm the work.
+- Target an individual verified session for a one-time handoff. Keep approved project guidelines separate. Review scope and exceptions before approving a new or replacement guideline.
+- Preview a damaged library, keep browsing readable tasks and choose whether to restore. Retain the previous saved copy and preserve damaged originals during recovery.
+
 ## [0.9.0](https://github.com/sh5623/stillflow/releases/tag/v0.9.0)
 
 - Review the exact Orca conversation and question before sending, including when several questions share a chat or the asking chat differs from the task.

@@ -49,7 +49,7 @@ export function DeliveryStatus({
   l: Localize;
 }) {
   const waiting = p.records.filter(
-    (r) => r.kind === "handoff" && r.status === "queued" && r.target === target,
+    (r) => r.kind === "handoff" && ["queued", "bound"].includes(r.status) && r.target === target,
   ).length;
   const enrolled = p.enabled.includes(target);
   const state = !enrolled
@@ -97,6 +97,7 @@ export function DeliveryStatus({
 const records: Record<Recall["status"], Badge> = {
   candidate: { tone: "pending", icon: CircleDashed, ko: "검토 전", en: "For review" },
   queued: { tone: "pending", icon: Clock, ko: "새 세션 대기", en: "Queued" },
+  bound: { tone: "pending", icon: Clock, ko: "지정 세션 대기", en: "Awaiting selected session" },
   rule: { tone: "neutral", icon: BookmarkCheck, ko: "승인 기준", en: "Approved" },
   // The hook handed it over. Nobody has said yet that it was used.
   offered: { tone: "pending", icon: Send, ko: "시작 훅에 전달", en: "Sent to hook" },

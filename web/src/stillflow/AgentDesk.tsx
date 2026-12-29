@@ -15,7 +15,8 @@ import {
   Sun,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { RepeatCounts } from "./results";
 import type { Localize } from "./Forms";
 import {
   agentError,
@@ -685,8 +686,8 @@ function Delivery({ p, run, hub, l }: { p: Profile; run: Run; hub: Hub; l: Local
       })}
       <small>
         {l(
-          "연결 후 CLI에서 /hooks를 열어 새 훅을 확인하고 신뢰할 때만 승인하세요. 이미 열린 대화에는 적용되지 않습니다.",
-          "Review new hooks with /hooks in the CLI and approve only if trusted. Existing conversations do not receive a new handoff.",
+          "CLI의 /hooks에서 확인하고 신뢰할 때만 승인하세요. 인계 메모는 지정한 세션을 시작하거나 재개할 때 전달합니다.",
+          "Review /hooks in the CLI and approve only if trusted. A targeted note is delivered on start or resume of the selected session.",
         )}
       </small>
     </div>
@@ -844,6 +845,7 @@ function ProjectReview({ p, run, l, hub }: Props) {
 }
 
 function RecordCard({ r, p, l, run, hub }: Props & { r: Recall }) {
+  const repeats = useContext(RepeatCounts)[r.id] ?? 0;
   const tools = registered(p, hub).map(providerName).join(" · ");
   const [edit, setEdit] = useState(false);
   const [value, write] = useState(r.text);
@@ -862,13 +864,23 @@ function RecordCard({ r, p, l, run, hub }: Props & { r: Recall }) {
         </strong>
         <small>{new Date(r.created * 1000).toLocaleDateString()}</small>
       </div>
-      {r.status === "candidate" && r.evidence && (
+      {r.status === "rule" && repeats > 0 && (
+        <small>
+          {l(
+            "최근 30일 · 같은 판단을 다시 물은 질문 " + repeats + "건",
+            "Same decision requested again · " + repeats + " in 30 days",
+          )}
+        </small>
+      )}
+      {r.status === "candidate" && (r.evidence || r.replaces) && (
         <div className="sf-review-proof">
-          <small>
-            {r.sourceTool && providerName(r.sourceTool)} ·{" "}
-            {l("결과에서 확인한 근거", "Evidence from the result")}
-          </small>
-          <p>{r.evidence}</p>
+          {r.evidence && (
+            <small>
+              {r.sourceTool && providerName(r.sourceTool)} ·{" "}
+              {l("결과에서 확인한 근거", "Evidence from the result")}
+            </small>
+          )}
+          {r.evidence && <p>{r.evidence}</p>}
           {r.replaces && (
             <>
               <small>{l("기존 기준", "Current guideline")}</small>
@@ -989,7 +1001,16 @@ function RecordCard({ r, p, l, run, hub }: Props & { r: Recall }) {
         {r.status === "rule" && (
           <button onClick={() => void decide("revoke")}>{l("기준 철회", "Revoke")}</button>
         )}
-        {r.status === "queued" && (
+        {r.status === "bound" && (
+          <small>
+            {l(
+              "지정한 세션 재개 시 한 번만 전달 · 7일 이내",
+              "Once on resume of the selected session · within 7 days",
+            )}{" "}
+            · {r.recipient?.slice(0, 8)}
+          </small>
+        )}
+        {["queued", "bound"].includes(r.status) && (
           <>
             <button
               className="sf-soft"
@@ -1009,6 +1030,11 @@ function RecordCard({ r, p, l, run, hub }: Props & { r: Recall }) {
               {l("인계 취소", "Cancel handoff")}
             </button>
           </>
+        )}
+        {r.usedAt != null && ["rule", "offered", "copied"].includes(r.status) && (
+          <button onClick={() => void decide("unconfirm")}>
+            {l("사용 확인 취소", "Undo use confirmation")}
+          </button>
         )}
         {!r.usedAt &&
           ((r.status === "rule" && !!r.sessions.length) ||
@@ -1047,7 +1073,7 @@ export function Review({
   const [text, setText] = useState("");
   const history = p.records.filter(
     (r) =>
-      (r.kind === "handoff" && !["queued"].includes(r.status)) ||
+      (r.kind === "handoff" && !["queued", "bound"].includes(r.status)) ||
       ["dismissed", "revoked"].includes(r.status),
   );
   const group = (title: string, records: Recall[]) => {
@@ -1186,7 +1212,7 @@ export function Review({
       )}
       {group(
         l("인계 대기", "Waiting for handoff"),
-        p.records.filter((r) => r.status === "queued"),
+        p.records.filter((r) => ["queued", "bound"].includes(r.status)),
       )}
       {p.provider === "orca" ? (
         <section className="ag-call ag-project">
@@ -1224,7 +1250,8 @@ function Handoff({
 }: Props & { start: StartAgent; jump: (t: AgentTab) => void }) {
   const external = p.provider === "orca";
   const [target, setTarget] = useState<Target | undefined>(start.recipient);
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(start.draft ?? "");
+  const [recipient, setRecipient] = useState("");
   const [candidate, setCandidate] = useState("");
   const [saved, setSaved] = useState(false);
   const [queued, setQueued] = useState(false);
@@ -1239,6 +1266,17 @@ function Handoff({
     p.enabled.includes(target) &&
     hub.state.hooks.includes(target);
   const name = target ? providerName(target) : l("AI", "AI");
+  const destinations = enabled
+    ? (p.visits ?? []).filter(
+        (v) =>
+          v.provider === target &&
+          start.sessionLabels?.[v.key] &&
+          v.at >= Date.now() / 1000 - 604800,
+      )
+    : [];
+  const selectedSession = destinations.find((v) => v.key === recipient);
+  const nextStartup = enabled && recipient === "next-startup";
+  const missingRecipient = !!recipient && !selectedSession && !nextStartup;
   const oversized = new TextEncoder().encode(input.trim()).length > 5400;
   const deliver = (copyNow: boolean) =>
     run(
@@ -1249,6 +1287,8 @@ function Handoff({
         target,
         text: input,
         source: start.source ?? "",
+        ...(!copyNow && selectedSession ? { recipient: selectedSession.key } : {}),
+        ...(!copyNow && nextStartup ? { nextStartup: true } : {}),
         copyNow,
       },
       () => jump("review"),
@@ -1257,7 +1297,12 @@ function Handoff({
             "복사했습니다. 원하는 대화에 직접 붙여 넣으세요.",
             "Copied. Paste the note into the conversation you choose.",
           )
-        : l("다음 세션의 메모로 저장했습니다.", "Saved to the next-session queue."),
+        : nextStartup
+          ? l(
+              "이 폴더의 다음 새 세션에 예약했어요.",
+              "Queued for the next new session in this folder.",
+            )
+          : l("지정한 세션을 재개할 때 전달합니다.", "Queued for the selected session only."),
     );
   const draft = () =>
     run({ op: "ask", id: p.id, mode: "handoff", input }, (r) => {
@@ -1276,32 +1321,75 @@ function Handoff({
           <small>
             {p.name} · {p.project || l("폴더 미연결", "No project linked")}
           </small>
-          <h2>{l("다음 세션에 메모 남기기", "Note for the next session")}</h2>
+          <h2>{l("업무 인계", "Hand off this task")}</h2>
         </div>
       </div>
       <div className="ag-choices">
         <b>{l("다음에 사용할 AI", "Next AI")}</b>
         {targets.map((t) => (
-          <button key={t} aria-pressed={target === t} onClick={() => setTarget(t)}>
+          <button
+            key={t}
+            aria-pressed={target === t}
+            onClick={() => {
+              setTarget(t);
+              setRecipient("");
+            }}
+          >
             {providerName(t)}
           </button>
         ))}
       </div>
+      {(enabled || missingRecipient) && (
+        <label>
+          {l("받는 세션", "Receiving session")}
+          <select value={recipient} onChange={(e) => setRecipient(e.target.value)}>
+            {missingRecipient && (
+              <option disabled value={recipient}>
+                {l("연결이 바뀌었어요 · 다시 선택하세요", "Session unavailable · choose again")}
+              </option>
+            )}
+            <option value="">
+              {l("직접 복사 · 자동 전달 안 함", "Copy manually · no automatic delivery")}
+            </option>
+            {destinations.map((v) => (
+              <option key={v.key} value={v.key}>
+                {start.sessionLabels?.[v.key]} · {new Date(v.at * 1000).toLocaleString()} ·{" "}
+                {v.key.slice(0, 8)}
+              </option>
+            ))}
+            {enabled && (
+              <option value="next-startup">
+                {l("이 폴더의 다음 새 세션", "Next new session in this folder")}
+              </option>
+            )}
+          </select>
+        </label>
+      )}
       <p>
         {!target
           ? l("업무를 이어갈 AI를 선택하세요.", "Choose the AI for your next session.")
           : enabled
-            ? l(
-                p.project +
-                  " 폴더에서 다음 " +
-                  name +
-                  " 세션을 시작하면 승인한 훅이 한 번 전달합니다. 지금 새 작업을 시작하지 않습니다.",
-                "The approved hook shares this once when you next start " +
-                  name +
-                  " in " +
+            ? nextStartup
+              ? l(
                   p.project +
-                  ". No session starts now.",
-              )
+                    "에서 다음에 새로 여는 " +
+                    name +
+                    " 세션이 메모를 받습니다. 다른 업무를 먼저 열면 그쪽에 전달될 수 있어요.",
+                  "The next new " +
+                    name +
+                    " session in " +
+                    p.project +
+                    " receives the note, even if you start another task first.",
+                )
+              : selectedSession
+                ? l(
+                    "선택한 세션을 7일 이내에 이 폴더에서 재개할 때 한 번 전달합니다. 다른 새 세션에는 전달되지 않습니다.",
+                    "Sent once when this session resumes in this folder within 7 days. Other sessions receive nothing.",
+                  )
+                : l(
+                    "이 폴더의 시작 훅과 보드에서 모두 확인된 세션만 지정할 수 있어요. 지금은 직접 복사합니다.",
+                    "Only sessions verified by this folder’s hook and board can be selected. Copy manually for now.",
+                  )
             : l(
                 "자동 전달이 꺼져 있습니다. 메모를 복사해 " + name + "에 직접 붙여 넣으세요.",
                 "Automatic delivery is off. Copy your note and paste it into " + name + ".",
@@ -1352,14 +1440,16 @@ function Handoff({
       <div className="ag-actions">
         <button
           className="sf-solid"
-          disabled={!target || !input.trim() || oversized}
-          onClick={() => void deliver(!enabled)}
+          disabled={missingRecipient || !target || !input.trim() || oversized}
+          onClick={() => void deliver(!selectedSession && !nextStartup)}
         >
-          {enabled
-            ? l("다음 " + name + " 세션에 전달", "Share with the next " + name + " session")
-            : l("메모 복사", "Copy note")}
+          {nextStartup
+            ? l("다음 새 " + name + " 세션에 예약", "Queue for the next new " + name + " session")
+            : selectedSession
+              ? l("이 " + name + " 세션에만 예약", "Queue for this " + name + " session")
+              : l("메모 복사", "Copy note")}
         </button>
-        {enabled && (
+        {(selectedSession || nextStartup) && (
           <button
             className="sf-soft"
             disabled={!input.trim() || oversized}
@@ -1730,7 +1820,11 @@ export default function AgentDesk({
                 profile={() => jump("setup")}
               />
             ) : (
-              <Handoff {...ready} start={carried} jump={(key) => setTab(key)} />
+              <Handoff
+                {...ready}
+                start={{ ...carried, sessionLabels: start.sessionLabels ?? {} }}
+                jump={(key) => setTab(key)}
+              />
             )}
           </fieldset>
         </BoundManager>

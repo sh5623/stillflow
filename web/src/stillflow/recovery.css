@@ -1,0 +1,151 @@
+/* The recovery screen stands in for the whole board, so it carries its own
+   root. Colors come from the shared light and night variables. Each rule
+   names the root so the shared paragraph rules do not override it. */
+.sf.sf-recovery {
+  --edge: clamp(14px, 3vw, 40px);
+  overflow: auto;
+  background: var(--soft);
+  padding: var(--edge);
+}
+.sf-recovery .sf-recovery-card {
+  width: min(700px, 100%);
+  margin: auto;
+  display: grid;
+  gap: 16px;
+  padding: clamp(20px, 3.4vw, 40px);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 23px;
+}
+.sf-recovery .sf-recovery-card > h2 {
+  font-weight: 695;
+  font-size: clamp(21px, 1.8vw, 29px);
+  letter-spacing: -0.043em;
+  line-height: 1.3;
+}
+.sf-recovery .sf-recovery-kicker {
+  color: var(--needs);
+  font-weight: 680;
+  font-size: 0.95em;
+}
+.sf-recovery .sf-recovery-foot {
+  display: grid;
+  gap: 2px;
+  color: var(--quiet);
+  font-size: 0.9em;
+}
+.sf-recovery .sf-recovery-copies {
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* Two copies sit side by side, so the first records stay in view below them. */
+@media (min-width: 640px) {
+  .sf-recovery .sf-recovery-copies:has(label + label) {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.sf-recovery .sf-recovery-copies legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--main);
+  font-weight: 680;
+}
+.sf-recovery .sf-recovery-copies label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.sf-recovery .sf-recovery-copies label:has(input:checked) {
+  border-color: var(--main);
+  background: var(--glow);
+}
+.sf-recovery .sf-recovery-copies:disabled label {
+  cursor: default;
+  opacity: 0.6;
+}
+.sf-recovery .sf-recovery-copies input {
+  width: 16px;
+  height: 16px;
+  margin: 4px 0 0;
+  accent-color: var(--main);
+}
+.sf-recovery .sf-recovery-copies b,
+.sf-recovery .sf-recovery-preview li b {
+  display: block;
+  font-weight: 680;
+}
+.sf-recovery .sf-recovery-copies small {
+  display: block;
+  color: var(--quiet);
+  font-size: 0.92em;
+}
+.sf-recovery .sf-recovery-preview {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.sf-recovery .sf-recovery-preview h3 {
+  margin: 0;
+  color: var(--main);
+  font-size: 1em;
+  font-weight: 680;
+}
+.sf-recovery .sf-recovery-preview ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sf-recovery .sf-recovery-preview li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.sf-recovery .sf-recovery-preview li:first-child {
+  border-top: 0;
+}
+.sf-recovery .sf-recovery-preview li small,
+.sf-recovery .sf-recovery-preview p {
+  color: var(--quiet);
+  font-size: 0.92em;
+}
+.sf-recovery .sf-recovery-left li,
+.sf-recovery .sf-recovery-note,
+.sf-recovery .sf-recovery-confirm > p {
+  color: var(--needs);
+  font-weight: 680;
+}
+/* Stays at the window's bottom edge while the preview is longer than the window. */
+.sf-recovery .sf-recovery-bar {
+  position: sticky;
+  bottom: calc(var(--edge) * -1);
+  display: grid;
+  gap: 10px;
+  margin: -6px 0;
+  padding: 12px 0;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.sf-recovery .sf-recovery-bar:empty {
+  display: none;
+}
+.sf-recovery .sf-recovery-confirm {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--pink);
+}
+.sf-recovery .sf-recovery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}

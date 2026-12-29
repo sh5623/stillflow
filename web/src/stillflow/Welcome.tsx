@@ -17,7 +17,7 @@ import { Agent } from "./Agent";
 import { request } from "@/desktop/bridge";
 import type { Target, Response } from "./continuity";
 import { providerName } from "./continuity";
-import { Picker, SourceForm, type Localize } from "./Forms";
+import { Picker, SourceForm, botLabel, type Localize } from "./Forms";
 import { SetupCancelled, type SourceSettings } from "./store";
 import { Example } from "./Example";
 import { Thread } from "./Thread";
@@ -393,9 +393,9 @@ export function Onboarding(
                   }}
                 >
                   <option value="">{l("봇 선택", "Choose bot")}</option>
-                  {sources.profiles.map((v, i) => (
+                  {sources.profiles.map((v) => (
                     <option key={v} value={v}>
-                      {sources.botNames?.[v] ?? l("프로필 ", "Profile ") + (i + 1)}
+                      {botLabel(sources, v, l)}
                     </option>
                   ))}
                 </Picker>
@@ -434,7 +434,7 @@ export function Onboarding(
             ) : (
               <>
                 <div className="sf-example-thread">
-                  <Thread stage="reply" minutes={60} />
+                  <Thread stage="reply" />
                 </div>
                 <h3>{l("분홍 매듭이 내 차례예요.", "A pink knot marks your turn.")}</h3>
                 <p>
@@ -580,8 +580,8 @@ export function Ready({
         <h3>{l("업무를 마친 뒤", "After your first task")}</h3>
         <p>
           {l(
-            "업무를 열고 더보기에서 다음 세션용 메모를 남기세요. 다음에도 쓸 교훈은 기억에 추가하고 내 차례의 나중에 검토에서 검토하세요.",
-            "Open More actions on a task to leave a note for a later session. Save a lesson in Memory and review it under Your turn → Review later.",
+            "업무의 더보기에서 인계할 메모를 복사하거나 받는 세션을 지정하세요. 다음에도 쓸 교훈은 기억에 추가하고 내 차례에서 검토하세요.",
+            "Open More actions on a task to copy a note or choose a session. Save a lesson in Memory and review it under Your turn → Review later.",
           )}
         </p>
       </div>

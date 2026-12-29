@@ -57,11 +57,20 @@ actor SessionFeed {
       if var rows = pulse["rows"] as? [[String: Any]] {
         rows.removeAll { ($0["id"] as? String)?.hasPrefix("thread:") == true }
         if !failed, let routes = SlackRouting.load(sources, now: SlackLedger.now) {
+          pulse["scope"] = MemoryAccess.version("results/" + routes.bot)
+          pulse["answered"] = QuestionRoute.AnswerIndex.summary(
+            routes.bot, ledger: routes.ledger, defaults: .standard, now: routes.now)
           pulse["handled"] = routes.decorate(
             rows: &rows, jobs: result["waitingEvents"] as? [String: [String: Any]] ?? [:])
         }
         let sessions = cursors.compactMap { $0 as? [String: Any] }
-        for i in rows.indices where rows[i]["state"] as? String == "reply" {
+        for i in rows.indices {
+          if let id = rows[i]["id"] as? String, let separator = id.firstIndex(of: ":"),
+            ["codex", "claude", "orca"].contains(String(id[..<separator])) {
+            let key = String(id[..<separator]) + "/" + String(id[id.index(after: separator)...])
+            rows[i]["resultKey"] = MemoryAccess.version(key)
+          }
+          guard rows[i]["state"] as? String == "reply" else { continue }
           guard let id = rows[i]["id"] as? String, id.hasPrefix("claude:") || id.hasPrefix("codex:")
           else { continue }
           let cursor =
@@ -127,5 +136,23 @@ actor SessionFeed {
     }
     guard targets.count == 1, let requested = targets.first else { throw ContinuityError.stale }
     return (requested, all)
+  }
+
+  func hasDestination(_ proof: String, provider: String) async throws -> Bool {
+    let json = try await read()
+    return Self.hasDestination(proof, provider: provider, json: json)
+  }
+
+  static func hasDestination(_ proof: String, provider: String, json: String) -> Bool {
+    guard ProjectAgent.targets.contains(provider), !proof.isEmpty,
+      let pulse = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+      let unavailable = pulse["unavailable"] as? [String], !unavailable.contains(provider),
+      let rows = pulse["rows"] as? [[String: Any]] else { return false }
+    let matches = rows.filter { $0["resultKey"] as? String == proof }
+    guard matches.count == 1, let item = matches.first,
+      let id = item["id"] as? String, id.hasPrefix(provider + ":"),
+      (item["sources"] as? [String])?.contains(provider) == true,
+      item["approval"] as? Bool != true else { return false }
+    return MemoryAccess.version(provider + "/" + String(id.dropFirst(provider.count + 1))) == proof
   }
 }
