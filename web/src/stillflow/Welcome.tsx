@@ -18,7 +18,9 @@ import { request } from "@/desktop/bridge";
 import type { Target, Response } from "./continuity";
 import { providerName } from "./continuity";
 import { Picker, SourceForm, type Localize } from "./Forms";
-import type { SourceSettings } from "./store";
+import { SetupCancelled, type SourceSettings } from "./store";
+import { Example } from "./Example";
+import { Thread } from "./Thread";
 import word from "./assets/Grove-Wordmark.svg?no-inline";
 
 export type Route = "existing" | "local" | "board";
@@ -76,32 +78,38 @@ export function Paths({
     </div>
   );
 }
-export function Onboarding({
-  l,
-  sources,
-  language,
-  apply,
-}: {
-  l: Localize;
-  sources: SourceSettings;
+type FirstSetup = {
   language: () => Promise<void>;
   apply: (s: SourceSettings, agent: StartAgent | null) => Promise<void>;
-}) {
+};
+type ProjectSetup = {
+  back: () => void;
+  connect: (setup: NonNullable<SourceSettings["learningSetup"]>) => Promise<void>;
+};
+export function Onboarding(
+  props: { l: Localize; sources: SourceSettings } & (FirstSetup | ProjectSetup),
+) {
+  const { l, sources } = props;
+  const quick = "connect" in props;
   const tools = sources.installed ?? [];
   const bot = sources.cli && sources.profiles.length > 0;
   const [mode, pick] = useState<"learn" | "existing" | "board">(
-    bot ? "existing" : tools.length ? "learn" : "board",
+    quick ? "learn" : bot ? "existing" : "board",
   );
-  const [manager, choose] = useState<Target>(tools[0] ?? "claude");
+  const initial = quick ? tools.filter((t) => sources[t]) : tools;
+  const [manager, choose] = useState<Target>(initial[0] ?? tools[0] ?? "claude");
   const reviewer = useReviewer(manager);
-  const [selected, setTools] = useState<Target[]>(tools);
+  const [selected, setTools] = useState<Target[]>(initial);
   const [interviews, setInterviews] = useState(false);
   const [profile, setProfile] = useState(sources.profile);
   const [chosen, assign] = useState<{ token: string; project: string }>();
   const [advanced, expand] = useState(false);
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
-  if (advanced)
+  const [folder, setFolder] = useState("");
+  const [demo, preview] = useState(false);
+  const [cancelled, cancel] = useState(false);
+  if (advanced && !quick)
     return (
       <div className="sf sf-welcome">
         <SourceForm
@@ -112,32 +120,57 @@ export function Onboarding({
             claude: selected.includes("claude"),
             codex: selected.includes("codex"),
           }}
-          onLanguage={language}
+          onLanguage={props.language}
           back={() => expand(false)}
-          onApply={(s) => apply(s, null)}
+          onApply={(s) => props.apply(s, null)}
         />
       </div>
     );
-  const selectFolder = async () => {
+  const selectFolder = async (knowledge = false) => {
+    wait(true);
+    fail("");
+    cancel(false);
     try {
+      if (knowledge) {
+        const token = await request<string>("choose");
+        if (token) setFolder(token);
+        return;
+      }
       const result = await request<Response>("agent", { op: "choose" });
       if (result.ok && result.project && result.token)
         assign({ project: result.project, token: result.token });
       else if (result.error !== "cancelled") throw Error();
     } catch {
-      fail(l("프로젝트 폴더를 열 수 없어요.", "Could not open the project folder."));
+      fail(l("폴더를 열 수 없어요.", "Could not open the folder."));
+    } finally {
+      wait(false);
     }
   };
   const start = async () => {
+    cancel(false);
     wait(true);
     fail("");
     try {
       const local = mode === "learn",
         external = mode === "existing";
-      await apply(
+      const setup =
+        local && chosen && selected.includes(manager)
+          ? {
+              token: chosen.token,
+              provider: manager,
+              inputs: selected,
+              ...reviewer.options,
+            }
+          : undefined;
+      if (local && !setup) return;
+      if (quick) {
+        if (setup) await props.connect(setup);
+        return;
+      }
+      await props.apply(
         {
           ...sources,
-          folder: "builtin",
+          folder: external && folder ? folder : "builtin",
           manage: local && !!sources.fresh && !sources.writeLocked,
           profile: external ? profile : "",
           orca: external,
@@ -145,21 +178,25 @@ export function Onboarding({
           claude: selected.includes("claude"),
           codex: selected.includes("codex"),
           orcaAgents: false,
-          ...(local && chosen
-            ? {
-                learningSetup: {
-                  token: chosen.token,
-                  provider: manager,
-                  inputs: selected,
-                  ...reviewer.options,
-                },
-              }
-            : {}),
+          ...(setup ? { learningSetup: setup } : {}),
           ...(external ? { useExisting: true } : {}),
         },
         null,
       );
-    } catch {
+    } catch (err) {
+      if (err instanceof SetupCancelled) {
+        cancel(true);
+        return;
+      }
+      if (quick) {
+        fail(
+          l(
+            "폴더와 검토 도구를 확인하세요. 기존 담당자와 겹치는 폴더는 연결할 수 없어요.",
+            "Check the folder and reviewer. Projects managed by another profile cannot be linked.",
+          ),
+        );
+        return;
+      }
       fail(
         l(
           "연결을 완료하지 않았어요. 폴더와 도구를 확인하거나 ‘업무만 보기’를 선택하세요.",
@@ -175,29 +212,44 @@ export function Onboarding({
       <section className="sf-form sf-first">
         <div className="sf-panelhead">
           <img src={word} width="142" alt="Stillflow" />
-          <button
-            disabled={busy}
-            onClick={() =>
-              void language().catch(() =>
-                fail(l("언어를 저장하지 못했어요.", "Could not save the language.")),
-              )
-            }
-          >
-            {l("English", "한국어")}
-          </button>
+          {!quick && (
+            <button
+              disabled={busy}
+              onClick={() =>
+                void props
+                  .language()
+                  .catch(() => fail(l("언어를 저장하지 못했어요.", "Could not save the language.")))
+              }
+            >
+              {l("English", "한국어")}
+            </button>
+          )}
         </div>
         <div>
-          <h2>{l("일하면서 배운 점을 다음에도 쓸까요?", "Keep what works for next time?")}</h2>
+          <h2>
+            {quick
+              ? l("프로젝트 기준 만들기", "Set up project guidelines")
+              : l("지금 내 답이 필요한 일을 한눈에", "See which work needs your reply")}
+          </h2>
           <p>
-            {l(
-              "도구를 연결하면 진행 중인 일과 내 차례를 한곳에서 봅니다.",
-              "Connect your tools to see active tasks and questions in one place.",
-            )}
+            {quick
+              ? l(
+                  "선택한 프로젝트에서만 결과를 검토합니다. 보드의 출처와 지식 폴더는 그대로 유지합니다.",
+                  "Review results only in this project. Board sources and knowledge folders stay as they are.",
+                )
+              : l(
+                  "여러 AI의 질문을 모아 보고, 다음에도 쓸 결정만 프로젝트 기준으로 남기세요.",
+                  "Find questions across your AI tools. Keep only the decisions you want to share with future sessions.",
+                )}
           </p>
         </div>
         <div className="sf-first-grid">
           <div>
-            <h3>{l("이 Mac에서 찾은 도구", "Tools on this Mac")}</h3>
+            <h3>
+              {quick
+                ? l("결과를 검토할 도구", "Tools to review")
+                : l("보드에서 볼 도구", "Tools on your board")}
+            </h3>
             {!tools.length && (
               <small>
                 {l(
@@ -219,52 +271,59 @@ export function Onboarding({
                       : [...selected, tool];
                     setTools(next);
                     if (!next.includes(manager) && next[0]) choose(next[0]);
-                    if (!next.length && mode === "learn") pick("board");
+                    if (!quick && !next.length && mode === "learn") pick("board");
                   }}
                 />
               </label>
             ))}
-            <small>
-              {l(
-                "선택한 도구의 업무를 표시합니다. 기본 agent를 쓰면 이 도구들의 결과를 검토합니다.",
-                "Show work from these tools. The default agent also reviews results from the selected tools.",
-              )}
-            </small>
-            <div className="sf-first-options">
-              {bot && (
+            {quick ? (
+              <small>
+                {l(
+                  "선택한 도구의 최종 응답을 검토하고, 승인한 기준을 같은 폴더의 새 세션에 전달합니다.",
+                  "Review final responses from these tools and share approved guidelines with new sessions in this exact folder.",
+                )}
+              </small>
+            ) : (
+              <div className="sf-first-options">
                 <button
-                  onClick={() => pick("existing")}
-                  aria-pressed={mode === "existing"}
+                  onClick={() => pick("board")}
+                  aria-pressed={mode === "board"}
                   disabled={busy}
                 >
-                  <Link2 />
-                  {l("기존 봇 사용", "Use existing bot")}
+                  <Layers2 />
+                  {l("업무만 보기", "View work only")}
                 </button>
-              )}
-              {!!tools.length && (
-                <button
-                  onClick={() => pick("learn")}
-                  aria-pressed={mode === "learn"}
-                  disabled={!selected.length || busy}
-                >
-                  <Bot />
-                  {l("기본 agent 사용", "Use default agent")}
-                </button>
-              )}
-              <button onClick={() => pick("board")} aria-pressed={mode === "board"} disabled={busy}>
-                <Layers2 />
-                {l("업무만 보기", "View only")}
-              </button>
-            </div>
+                {bot && (
+                  <button
+                    onClick={() => pick("existing")}
+                    aria-pressed={mode === "existing"}
+                    disabled={busy}
+                  >
+                    <Link2 />
+                    {l("기존 Orca 봇 연결", "Connect existing Orca bot")}
+                  </button>
+                )}
+                {!!tools.length && (
+                  <button
+                    onClick={() => pick("learn")}
+                    aria-pressed={mode === "learn"}
+                    disabled={!selected.length || busy}
+                  >
+                    <Bot />
+                    {l("프로젝트 기준 만들기", "Set up project guidelines")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <div className="sf-first-summary">
             {mode === "learn" ? (
               <>
-                <h3>{l("이 프로젝트에서 배운 점", "Learn from this project")}</h3>
+                <h3>{l("어느 프로젝트에 남길까요?", "Choose a project")}</h3>
                 <p>
                   {l(
-                    "결과에 근거가 있을 때만 기준을 제안합니다. 승인한 기준은 다음 세션에서 활용할 수 있어요.",
-                    "Your agent proposes a rule only with supporting evidence. Approved rules are shared with future sessions.",
+                    "연결 후 기준을 직접 적거나 작업 결과에서 제안을 받으세요. 승인한 기준만 이 폴더의 새 세션에 전달합니다.",
+                    "Write a guideline or review suggestions from your work. Only approved guidelines go to new sessions in this folder.",
                   )}
                 </p>
                 <button
@@ -276,7 +335,9 @@ export function Onboarding({
                   <FolderOpen />
                   {chosen?.project ?? l("프로젝트 폴더 선택", "Choose project folder")}
                 </button>
-                {selected.length > 1 ? (
+                {!selected.length ? (
+                  <b>{l("도구를 하나 이상 선택하세요.", "Select at least one tool.")}</b>
+                ) : selected.length > 1 ? (
                   <label>
                     {l("검토 담당", "Review with")}
                     <Picker
@@ -296,19 +357,35 @@ export function Onboarding({
                     {providerName(manager)} · {l("검토 담당", "Reviewer")}
                   </b>
                 )}
-                <ReviewerOptions key={manager} {...reviewer} l={l} disabled={busy} />
-                <small>
-                  {l(
-                    "마지막 결과가 검토 담당 AI로 전달됩니다. 24시간에 최대 3회 사용량이 발생하며, 시작 전에 설정 변경을 확인합니다.",
-                    "Final results go to the reviewing AI. Up to 3 calls per 24 hours may incur charges. Review changes before enabling.",
-                  )}
-                </small>
+                {!!selected.length && (
+                  <>
+                    <ReviewerOptions key={manager} {...reviewer} l={l} disabled={busy} />
+                    <small>
+                      {l(
+                        selected.map(providerName).join(" · ") +
+                          " 최종 응답 → " +
+                          providerName(manager) +
+                          " 검토",
+                        "Final responses from " +
+                          selected.map(providerName).join(" · ") +
+                          " → " +
+                          providerName(manager),
+                      )}
+                      <br />
+                      {l(
+                        "프로젝트당 24시간에 최대 3회 AI 사용량이 발생합니다.",
+                        "Up to 3 reviews per project in 24 hours may use your quota.",
+                      )}
+                    </small>
+                  </>
+                )}
               </>
             ) : mode === "existing" ? (
               <>
                 <h3>{l("쓰던 봇이 계속 담당합니다.", "Keep your current manager.")}</h3>
                 <Picker
                   value={profile}
+                  aria-label={l("담당 봇", "Manager bot")}
                   disabled={busy}
                   onChange={(e) => {
                     setProfile(e.target.value);
@@ -324,16 +401,26 @@ export function Onboarding({
                 </Picker>
                 <p>
                   {l(
-                    "기억과 인터뷰, 자동화는 기존 봇이 맡아요. Stillflow가 별도 AI를 실행하거나 같은 질문을 만들지 않습니다.",
-                    "Your bot keeps its memory, interviews and automations. Stillflow won’t start another reviewer or repeat its questions.",
+                    "처음에는 이 봇이 모든 프로젝트를 맡습니다. 원래 기억과 인터뷰, 위임, 자동화를 유지하고 로컬 AI는 따로 검토하지 않아요.",
+                    "Your bot initially manages all projects. It keeps its memory, interviews, delegation and schedules. Local reviews stay off.",
                   )}
                 </p>
                 <small>
                   {l(
-                    "모델과 effort는 봇과 자동화 설정을 따릅니다. Stillflow는 지식 폴더를 읽기 전용으로 엽니다.",
-                    "The bot and its automations control model and effort. Stillflow opens knowledge read-only.",
+                    "봇의 모델과 권한은 그대로입니다. 기존 지식 폴더는 읽기 전용으로 열 수 있어요.",
+                    "Your bot keeps its model and permissions. You can open an existing knowledge folder read-only.",
                   )}
                 </small>
+                <button
+                  className="sf-soft"
+                  disabled={busy}
+                  onClick={() => (folder ? setFolder("") : void selectFolder(true))}
+                >
+                  <FolderOpen />
+                  {folder
+                    ? l("폴더 선택 취소 · 읽기 전용", "Clear read-only folder selection")
+                    : l("기존 지식 폴더 연결 · 선택", "Link a knowledge folder · optional")}
+                </button>
                 <label className="sf-switch">
                   <input
                     type="checkbox"
@@ -346,36 +433,95 @@ export function Onboarding({
               </>
             ) : (
               <>
-                <h3>{l("먼저 업무부터 확인하세요.", "Start with your work.")}</h3>
+                <div className="sf-example-thread">
+                  <Thread stage="reply" minutes={60} />
+                </div>
+                <h3>{l("분홍 매듭이 내 차례예요.", "A pink knot marks your turn.")}</h3>
                 <p>
                   {l(
-                    "AI 검토나 설정 변경 없이 시작합니다. 지식 폴더 쓰기는 나중에 설정에서 켤 수 있어요.",
-                    "No AI review or hook changes. Enable knowledge writing later in Settings.",
+                    "질문과 승인 요청을 찾아 원래 작업 창에서 답하세요. AI 검토나 훅 설치 없이 시작하고 프로젝트 기준은 나중에 만들 수 있어요.",
+                    "Find questions and approvals, then return to the original window to answer. Start without AI reviews or hooks. Set up guidelines later.",
                   )}
                 </p>
               </>
             )}
+            {mode === "board" && (
+              <small>
+                {!selected.length
+                  ? l(
+                      "선택한 도구가 없어요. 일을 직접 기록하거나 다른 출처를 연결하세요.",
+                      "No tools selected. Record tasks yourself or connect other sources.",
+                    )
+                  : selected
+                      .map((t) =>
+                        t === "claude"
+                          ? l(
+                              "Claude Code는 대기 중인 창으로 안내합니다.",
+                              "Claude Code points you to the waiting window.",
+                            )
+                          : l(
+                              "Codex는 확인된 질문과 선택지도 보여줍니다.",
+                              "Codex can also show structured questions and choices.",
+                            ),
+                      )
+                      .join(" ")}
+              </small>
+            )}
           </div>
         </div>
+        {cancelled && (
+          <p role="status">
+            {l(
+              "연결을 취소했어요. 프로젝트 학습은 꺼져 있습니다.",
+              "Connection cancelled. Project learning is off.",
+            )}
+          </p>
+        )}
         {error && <p role="alert">{error}</p>}
         <div className="sf-first-actions">
-          <button className="ag-back" disabled={busy} onClick={() => expand(true)}>
-            {l("다른 출처 · 기존 폴더", "Other sources & folders")}
-          </button>
+          {quick ? (
+            <button className="ag-back" disabled={busy} onClick={props.back}>
+              {l("보드로 돌아가기", "Back to board")}
+            </button>
+          ) : (
+            <>
+              <button
+                className="ag-back"
+                disabled={busy}
+                onClick={() => {
+                  // Native folder selection has a single token shared with SourceForm.
+                  setFolder("");
+                  expand(true);
+                }}
+              >
+                {l("다른 출처 · 기존 폴더", "Other sources & folders")}
+              </button>
+              <button className="sf-demo-link" disabled={busy} onClick={() => preview(true)}>
+                {l("예시로 체험하기", "Try an example")}
+              </button>
+            </>
+          )}
           <button
             className="sf-solid"
-            disabled={busy || (mode === "learn" && !chosen) || (mode === "existing" && !profile)}
+            disabled={
+              busy ||
+              (mode === "learn" && (!chosen || !selected.length)) ||
+              (mode === "existing" && !profile)
+            }
             onClick={() => void start()}
           >
             {mode === "learn"
-              ? l("연결 내용 확인", "Review connection")
+              ? !chosen
+                ? l("먼저 폴더를 선택하세요", "Choose a folder first")
+                : l("연결 내용 확인", "Review connection")
               : mode === "existing"
                 ? l("기존 봇으로 시작", "Continue with bot")
-                : l("시작하기", "Get started")}
+                : l("보드 열기", "Open board")}
             <ArrowRight />
           </button>
         </div>
       </section>
+      {demo && <Example l={l} close={() => preview(false)} />}
     </div>
   );
 }

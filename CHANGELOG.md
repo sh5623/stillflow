@@ -1,5 +1,12 @@
 # Releases
 
+## [0.8.0](https://github.com/sh5623/stillflow/releases/tag/v0.8.0)
+
+- Try a sample decision and see how choosing Just once or saving a guideline changes the next session. The example makes no AI calls and saves no data.
+- Start with the board or keep an existing Orca bot and link a knowledge folder read-only. Existing bots retain their assignments, interviews and memory.
+- Set up a first local project from an unassigned board without changing existing feeds or folder permissions. Cancelling the initial learning prompt leaves the built-in notes folder untouched.
+- Write a first guideline, review it and check delivery from the board or Memory. Delivery and confirmed use remain separate.
+
 ## [0.7.0](https://github.com/sh5623/stillflow/releases/tag/v0.7.0)
 
 - Choose a project reviewer, keep an existing Orca bot, or start in view-only mode. Set local model and effort options per tool. Existing bots keep their own settings.

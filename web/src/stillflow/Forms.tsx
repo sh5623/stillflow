@@ -89,10 +89,10 @@ export function SourceForm({
         {l(
           existing
             ? "봇의 기억과 자동화는 유지됩니다. 인터뷰 기록은 해당 기능이 있는 봇만 켜세요."
-            : "표시할 업무를 선택하세요. 담당자와 자동 학습은 ‘기준과 전달’에서 따로 설정합니다.",
+            : "보드에 표시할 업무를 선택하세요. 출처를 꺼도 학습과 전달은 계속됩니다. 중지는 agent → 기준과 전달에서 설정하세요.",
           existing
             ? "Your bot keeps its memory and automations. Enable interview history only if the bot has a queue."
-            : "Choose what to show. Manage reviewers and learning separately in Rules & delivery.",
+            : "Hiding a source keeps reviews and delivery active. Stop them under agent → Rules & delivery.",
         )}
       </p>
       <div className="sf-feed-options">

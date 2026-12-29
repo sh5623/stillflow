@@ -32,6 +32,16 @@ import Foundation
       defaults.set(try JSONEncoder().encode(live), forKey: "liveSources")
     }
     try persist()
+    var emptyBoard = ContinuityBook(profiles: [])
+    check(emptyBoard.canStartFirstProject(sources), "a view-only board can opt into one project")
+    var observed = sources
+    observed.orca = true
+    check(!emptyBoard.canStartFirstProject(observed), "bot feeds keep their own setup path")
+    observed.orca = false
+    observed.ledgers = true
+    check(!emptyBoard.canStartFirstProject(observed), "interviews never opt into a reviewer")
+    emptyBoard.unreadable = 1
+    check(!emptyBoard.canStartFirstProject(sources), "unknown ownership blocks the shortcut")
     let stub = dir.appendingPathComponent("collector")
     let count = dir.appendingPathComponent("calls")
     let answer = """
@@ -249,6 +259,7 @@ import Foundation
     let external = ProjectAgent(
       root: "", name: "agent", icon: "sprout", provider: "orca", purpose: "")
     try store.change { $0.profiles.append(external) }
+    check(try !store.load().canStartFirstProject(disabled), "hidden bot still owns the board")
     runner.synchronize()
     check(!runner.listening, "switching to a bot closes intake")
     check(try make(event) == nil, "no bot work enters local review")

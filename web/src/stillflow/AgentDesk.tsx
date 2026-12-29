@@ -45,6 +45,7 @@ import {
   Status,
 } from "./OrcaStatus";
 import { DeliveryStatus, RecordStatusBadge } from "./DeliveryStatus";
+import { receipt, registered } from "./ProjectStep";
 import "./agent.css";
 
 const icons = { sprout: Sprout, sun: Sun, moon: Moon, cat: Cat, bird: Bird, bot: Bot };
@@ -715,7 +716,9 @@ function ProjectReview({ p, run, l, hub }: Props) {
       "이미 검토한 내용이라 다시 묻지 않았어요.",
       "Already reviewed. No duplicate suggestion.",
     ),
-    proposed: l("검토할 기준을 제안했어요.", "A proposal is ready for review."),
+    proposed: pendingOf(p).length
+      ? l("검토할 기준을 제안했어요.", "A proposal is ready for review.")
+      : l("이전 제안을 검토했어요.", "You reviewed the previous suggestion."),
     auth: l(
       "검토 도구에서 로그인한 뒤 다시 연결하세요.",
       "Sign in with the reviewing tool, then reconnect.",
@@ -729,7 +732,11 @@ function ProjectReview({ p, run, l, hub }: Props) {
     <div className="ag-call sf-project-review">
       <div className="ag-row">
         <strong>{l("프로젝트 학습", "Project learning")}</strong>
-        <small>{cfg && !p.botManaged ? label + " · " + cfg.today + "/3" : l("꺼짐", "Off")}</small>
+        <small>
+          {cfg && !p.botManaged
+            ? label + " · " + l("최근 24시간 ", "Last 24h ") + cfg.today + "/3"
+            : l("꺼짐", "Off")}
+        </small>
       </div>
       <p>
         {p.botManaged
@@ -794,6 +801,17 @@ function ProjectReview({ p, run, l, hub }: Props) {
           {cfg.checked > 0 && " · " + new Date(cfg.checked * 1000).toLocaleString()}
         </small>
       )}
+      {cfg && !p.botManaged && (
+        <details>
+          <summary>{l("새 제안이 없을 때", "Why there may be no suggestion")}</summary>
+          <small>
+            {l(
+              "앱을 실행하고 이 프로젝트의 최상위 폴더에서 작업하세요. 세션별 1회, 프로젝트당 24시간에 3회까지 검토합니다. 24자 미만, UTF-8 8,500바이트 초과 또는 일부 민감 정보가 포함된 응답은 건너뜁니다. 검토 후에도 새 근거가 없으면 제안하지 않습니다.",
+              "Keep Stillflow running and work at the project root. Reviews run once per session, up to three per project in 24 hours. Responses under 24 characters, over 8,500 UTF-8 bytes or matching certain sensitive patterns are skipped. A review needs new evidence to suggest a guideline.",
+            )}
+          </small>
+        </details>
+      )}
       <div className="ag-actions">
         {cfg?.queued && !p.botManaged && (
           <button className="sf-solid" onClick={() => void run({ op: "reviewNow", id: p.id })}>
@@ -825,7 +843,8 @@ function ProjectReview({ p, run, l, hub }: Props) {
   );
 }
 
-function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run: Run }) {
+function RecordCard({ r, p, l, run, hub }: Props & { r: Recall }) {
+  const tools = registered(p, hub).map(providerName).join(" · ");
   const [edit, setEdit] = useState(false);
   const [value, write] = useState(r.text);
   const decide = (action: string, message?: string) =>
@@ -875,7 +894,37 @@ function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run:
           {l("관련 업무", "Sources")} · {r.origins.length}
         </small>
       )}
-      {!!r.sessions.length && (
+      {r.status === "rule" && !p.botManaged && p.provider !== "orca" && (
+        <div className="sf-rule-next">
+          {!!r.sessions.length && <strong>{receipt(r, l)}</strong>}
+          <small>
+            {tools && r.sessions.length
+              ? r.usedAt != null
+                ? l("연결한 도구 · " + tools, "Connected tools · " + tools)
+                : l(
+                    "결과에 반영됐는지 확인한 뒤 ‘실제로 사용했어요’를 누르세요.",
+                    "Check the result before you choose Confirm use.",
+                  )
+              : tools
+                ? l(
+                    p.project +
+                      " 폴더에서 " +
+                      tools +
+                      " 새 세션을 여세요. 처음에는 /hooks에서 신뢰 확인이 필요할 수 있어요.",
+                    "Start a new " +
+                      tools +
+                      " session in " +
+                      p.project +
+                      ". You may need to approve the hook in /hooks.",
+                  )
+                : l(
+                    "아래 ‘새 세션에 자동 전달’에서 연결 상태를 확인하세요.",
+                    "Check your connections under Automatic context below.",
+                  )}
+          </small>
+        </div>
+      )}
+      {r.kind === "handoff" && !!r.sessions.length && (
         <small>
           {l("세션 시작 훅에 제공", "Shared with session hook")} · {r.sessions.length}
           {!r.usedAt && l(" · 적용 여부 미확인", " · Use not confirmed")}
@@ -890,7 +939,19 @@ function RecordCard({ r, p, l, run }: { r: Recall; p: Profile; l: Localize; run:
               onClick={() =>
                 void decide(
                   "approve",
-                  l("이 프로젝트의 기준으로 저장했습니다.", "Saved as a project rule."),
+                  l(
+                    p.project +
+                      " 기준으로 저장했어요. " +
+                      (tools
+                        ? "연결한 도구의 새 세션에서 확인하세요."
+                        : "자동 전달 연결을 확인하세요."),
+                    "Saved for " +
+                      p.project +
+                      ". " +
+                      (tools
+                        ? "Check it in a new connected session."
+                        : "Check automatic delivery."),
+                  ),
                 )
               }
             >
@@ -970,11 +1031,18 @@ export function Review({
   l,
   hub,
   record,
+  compose,
   profile,
-}: Props & { record?: string | undefined; profile?: () => void }) {
+}: Props & { record?: string | undefined; compose?: boolean | undefined; profile?: () => void }) {
   p = appearance(p, useOrca().identity);
+  const [selectedRecord, selectRecord] = useState(record);
+  const top = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (selectedRecord) top.current?.scrollIntoView?.({ block: "start" });
+  }, [selectedRecord]);
   const focus = p.records.find(
-    (r) => r.id === record && ((!p.botManaged && p.provider !== "orca") || r.kind === "handoff"),
+    (r) =>
+      r.id === selectedRecord && ((!p.botManaged && p.provider !== "orca") || r.kind === "handoff"),
   );
   const [text, setText] = useState("");
   const history = p.records.filter(
@@ -991,14 +1059,14 @@ export function Review({
             {title} · {items.length}
           </h3>
           {items.map((r) => (
-            <RecordCard key={r.id} r={r} p={p} run={run} l={l} />
+            <RecordCard key={r.id} r={r} p={p} run={run} l={l} hub={hub} />
           ))}
         </section>
       )
     );
   };
   return (
-    <div className="ag-content">
+    <div className="ag-content" ref={top}>
       <div className="ag-heading">
         <Avatar icon={p.icon} picture={p.picture} emoji={p.emoji} />
         <div>
@@ -1012,7 +1080,7 @@ export function Review({
       {focus && (
         <section>
           <h3>{l("선택한 기록", "Selected record")}</h3>
-          <RecordCard key={focus.id} r={focus} p={p} l={l} run={run} />
+          <RecordCard key={focus.id} r={focus} p={p} l={l} run={run} hub={hub} />
         </section>
       )}
       {p.provider === "orca" ? (
@@ -1026,10 +1094,10 @@ export function Review({
         </div>
       ) : (
         <>
-          <ProjectReview p={p} run={run} l={l} hub={hub} />
+          {!compose && <ProjectReview p={p} run={run} l={l} hub={hub} />}
           {!p.botManaged && (
             <>
-              <h3>{l("다음에도 이 기준을 쓸까요?", "Use this next time?")}</h3>
+              <h3>{l("프로젝트 기준 적기", "Write a project guideline")}</h3>
               <p>
                 {l(
                   "여러 번 확인된 사실이나 직접 정한 기준만 남기세요. 이번 일의 승인이나 권한은 따로 관리합니다.",
@@ -1040,10 +1108,11 @@ export function Review({
               <div className="ag-compose">
                 <textarea
                   placeholder={l(
-                    "재사용할 기준을 직접 제안해도 돼요.",
-                    "Suggest a reusable guideline",
+                    "예) 초대장 제목은 날짜로 시작한다.",
+                    "Example: Start invitation subjects with the date.",
                   )}
                   aria-label={l("기준 제안", "Suggest a guideline")}
+                  autoFocus={!!compose}
                   maxLength={400}
                   rows={2}
                   value={text}
@@ -1055,19 +1124,24 @@ export function Review({
                   onClick={() =>
                     void run(
                       { op: "record", id: p.id, kind: "candidate", text },
-                      () => setText(""),
+                      (result) => {
+                        setText("");
+                        selectRecord(result.reviewRecord);
+                        top.current?.scrollIntoView?.({ block: "start" });
+                      },
                       l(
-                        "후보를 확인하세요. 같은 제안은 중복 저장하지 않습니다.",
-                        "Review the proposal. Duplicates are not stored.",
+                        "선택한 기록을 확인하세요. 승인한 기준만 전달됩니다.",
+                        "Review the selected record. Only approved guidelines are shared.",
                       ),
                     )
                   }
                 >
-                  {l("후보 추가", "Add candidate")}
+                  {l("기준 검토하기", "Review guideline")}
                 </button>
               </div>
             </>
           )}
+          {compose && <ProjectReview p={p} run={run} l={l} hub={hub} />}
           {!p.botManaged && group(l("프로젝트 기준", "Project guidelines"), rulesOf(p))}
           {!!p.pins?.length && (
             <section>
@@ -1649,7 +1723,12 @@ export default function AgentDesk({
                 }}
               />
             ) : tab === "review" ? (
-              <Review {...ready} record={carried.record} profile={() => jump("setup")} />
+              <Review
+                {...ready}
+                record={carried.record}
+                compose={carried.compose}
+                profile={() => jump("setup")}
+              />
             ) : (
               <Handoff {...ready} start={carried} jump={(key) => setTab(key)} />
             )}

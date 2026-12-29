@@ -103,7 +103,7 @@ it("preserves a linked bot selection during first-run onboarding without auto-en
     expect(node.textContent).toContain("Keep your current manager.");
     expect(node.textContent).not.toContain("opaque");
     expect(node.querySelector(".sf-first-options [aria-pressed='true']")?.textContent).toContain(
-      "Use existing bot",
+      "Connect existing Orca bot",
     );
     await act(async () =>
       node.querySelector<HTMLButtonElement>(".sf-first-actions .sf-solid")!.click(),

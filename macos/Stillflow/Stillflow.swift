@@ -366,15 +366,30 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let existing=input["useExisting"] as? Bool==true
             let learning=input["learningSetup"] as? [String:Any]
             guard !(existing && learning != nil) else {throw ContinuityError.invalid}
+            if let setup=learning {
+                guard previous==nil, key=="builtin", !orca, !ledgers,
+                      setup["id"] == nil, let reviewer=setup["provider"] as? String,
+                      let inputs=setup["inputs"] as? [String], inputs.contains(reviewer)
+                else {throw ContinuityError.invalid}
+            }
             var grant:MemoryAccess?
+            var prepareNotes:(() throws -> Void)?
             let book=try hub.store.load()
             if let path=folder, !existing, input["manage"] as? Bool==true {
                 let memory=MemoryAccess(root:URL(fileURLWithPath:path,isDirectory:true))
                 if let current=MemoryAccess.writable(prior,book:book), current.matches(path) {
                     grant=current
                 } else if MemoryAccess.standard.matches(path), !FileManager.default.fileExists(atPath:path) {
-                    grant=try memory.createNew(en:language=="en",book:book)
+                    if learning != nil {
+                        prepareNotes = {
+                            grant=try memory.createNew(en:self.language=="en",book:try self.hub.store.load())
+                        }
+                    } else {
+                        grant=try memory.createNew(en:language=="en",book:book)
+                    }
                 } else {
+                    // A folder that appeared since detection must never be adopted on first setup.
+                    guard learning==nil else {throw ContinuityError.stale}
                     let proposed=try memory.authorized(book:book)
                     guard await hub.confirm(text("이 폴더에 새 지식을 저장할까요?","Save new knowledge in this folder?"),
                         text("분류 폴더와 편집 이력을 보관하는 숨김 폴더 .stillflow를 추가합니다. 기존 문서는 그대로 둡니다. 동기화나 자동화로 새 메모가 공유될 수 있습니다. 다른 도구가 inbox를 자동 처리하면 취소하세요.","Stillflow adds missing sections and .stillflow for history. Existing files stay in place. Notes may sync with others. Cancel if another tool automatically processes inbox.")+"\n\n"+path,
@@ -396,7 +411,8 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             }
             if previous==nil {
                 if let setup=learning {
-                    _=try await hub.enableLearning(setup,en:language=="en")
+                    do { _=try await hub.enableLearning(setup,en:language=="en",prepareNotes:prepareNotes) }
+                    catch ContinuityError.cancelled { return NSNull() }
                 } else if existing {
                     try await hub.connectExisting(sources)
                 }

@@ -144,7 +144,7 @@ import WebKit
     }
   }
 
-  func enableLearning(_ values: [String: Any], en: Bool)
+  func enableLearning(_ values: [String: Any], en: Bool, prepareNotes: (() throws -> Void)? = nil)
     async throws -> String
   {
     let id = values["id"] as? String ?? ""
@@ -168,6 +168,14 @@ import WebKit
       !current.profiles.contains(where: { $0.root == root && $0.id != id })
     else { throw ContinuityError.busy }
     let managerName = manager == "claude" ? "Claude Code" : "Codex"
+    let tools = inputs.map { $0 == "claude" ? "Claude Code" : "Codex" }.joined(separator: " · ")
+    var scope = en ? "Results from \(tools) → \(managerName)" : "검토할 결과  \(tools) → \(managerName)"
+    if inputs.contains(where: { $0 != manager }) {
+      scope += en ? "\nThis can share final responses across providers." : "\n다른 AI 서비스로 최종 응답이 전달될 수 있습니다."
+    }
+    if prepareNotes != nil {
+      scope += en ? "\nCreates a local notes folder at ~/.stillflow/knowledge." : "\n이 Mac에 메모 폴더(~/.stillflow/knowledge)를 만듭니다."
+    }
     let details =
       en
       ? "After two quiet minutes, \(managerName) can review a session’s final result in this folder. Review uses CLI quota once per session, at most three times per project in 24 hours. Only a short quote and proposal are saved for your review. Approved rules go to new sessions. No transcripts or project files are read by this review."
@@ -185,10 +193,10 @@ import WebKit
     guard
       await confirm(
         en ? "Enable project learning?" : "프로젝트 학습을 켤까요?",
-        root + "\n" + runtime + "\n\n" + details + "\n\n" + statement + "\n\nSessionStart · Stop\n"
+        root + "\n" + scope + "\n" + runtime + "\n\n" + details + "\n\n" + statement + "\n\nSessionStart · Stop\n"
           + paths,
         en ? "Enable learning" : "학습 켜기", en)
-    else { throw ContinuityError.unavailable }
+    else { throw ContinuityError.cancelled }
     if prior != nil {
       let latest = try profile(id)
       guard latest.provider == manager, latest.options == options, latest.learning == nil
@@ -196,6 +204,11 @@ import WebKit
     } else if selection?.token != chosen?.token {
       throw ContinuityError.stale
     }
+    if values["op"] as? String == "startProject",
+      try !store.load().canStartFirstProject(Preferences.load(defaults)?.sources)
+    { throw ContinuityError.stale }
+    // No note directory or write grant on a cancelled first connection.
+    try prepareNotes?()
     let profileID = prior?.id ?? UUID().uuidString
     var written = [String]()
     do {
@@ -477,6 +490,15 @@ import WebKit
       }
       return ["ok": true, "delivery": "accepted"]
     case "state": return try state()
+    case "startProject":
+      // A later opt-in never reapplies the board's sources or changes a memory grant.
+      guard id.isEmpty, try store.load().canStartFirstProject(Preferences.load(defaults)?.sources),
+        let inputs = body["inputs"] as? [String], inputs.contains(provider)
+      else { throw ContinuityError.busy }
+      let selected = try await enableLearning(body, en: en)
+      var info = try state()
+      info["selected"] = selected
+      return info
     case "learning":
       guard Preferences.load(defaults) != nil, !id.isEmpty else {
         throw ContinuityError.invalid
@@ -834,6 +856,7 @@ import WebKit
       let k = field("kind")
       let target = field("target")
       let source = field("source")
+      var reviewRecord: String?
       guard source.utf8.count <= 512 else { throw ContinuityError.invalid }
       try store.change { book in
         let copy = k == "handoff" && body["copyNow"] as? Bool == true
@@ -847,6 +870,13 @@ import WebKit
           try p.save(
             kind: k, text: field("text"), target: target.isEmpty ? nil : target,
             source: source.isEmpty ? nil : source, copyNow: body["copyNow"] as? Bool == true)
+          if k == "candidate" {
+            let text = ProjectAgent.normalized(field("text"))
+            reviewRecord = p.records.first {
+              $0.kind == k && ["candidate", "rule"].contains($0.status)
+                && ProjectAgent.normalized($0.text) == text
+            }?.id
+          }
           if k == "handoff", body["copyNow"] as? Bool == true, let note = p.records.first {
             let board = NSPasteboard.general
             board.clearContents()
@@ -861,7 +891,9 @@ import WebKit
           }
         }
       }
-      return try state()
+      var result = try state()
+      result["reviewRecord"] = reviewRecord
+      return result
     case "decide":
       let key = field("record")
       let action = field("action")

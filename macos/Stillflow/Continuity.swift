@@ -3,7 +3,7 @@ import Foundation
 
 // The board and both SessionStart helpers share one private, atomic journal.
 // Neither this file nor a hook can edit the user's selected knowledge folder.
-enum ContinuityError: Error { case invalid, unavailable, busy, stale, limit, image, expired }
+enum ContinuityError: Error { case invalid, unavailable, busy, stale, limit, image, expired, cancelled }
 
 struct NoteReference: Codable, Sendable {
   let id: String

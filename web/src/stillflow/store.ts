@@ -42,3 +42,4 @@ export type SourceSettings = {
   cli: boolean;
 };
 export const readSources = () => request<SourceSettings>("sources");
+export class SetupCancelled extends Error {}

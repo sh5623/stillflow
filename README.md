@@ -1,46 +1,57 @@
 <p align="center"><img src="web/src/stillflow/assets/Grove-Symbol.svg" width="56" alt=""></p>
 <h1 align="center">Stillflow</h1>
-<p align="center"><strong>Switch AI tools. Keep your project guidelines.</strong><br>See what needs your reply in Claude Code, Codex and Orca. Choose which decisions to carry into the next session.</p>
+<p align="center"><strong>See which work needs your reply</strong><br>Find questions across Claude Code, Codex and Orca. Carry only the guidelines you approve into future sessions.</p>
 <p align="center">English · <a href="README.ko.md">한국어</a></p>
 <p align="center">
-  <a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip"><strong>Download for Mac</strong></a> · <a href="https://github.com/sh5623/stillflow/releases/download/v0.6.2/Stillflow-en.mp4">Download MP4 (26s)</a>
+  <a href="https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip"><strong>Download for Mac</strong></a> · <a href="https://github.com/sh5623/stillflow/releases/download/v0.6.2/Stillflow-en.mp4">Orca reply example (26s)</a>
 </p>
 
 [![Open the pink knot on an invitation task, read why the date gets cut off on phones and edit the reply before sending it through Orca.](media/stillflow-en.gif)](https://github.com/sh5623/stillflow/releases/download/v0.6.2/Stillflow-en.mp4)
 
-<p align="center"><sub>v0.6.2 · Fictional tasks<br><a href="media/light-en.png">Light</a>　<a href="media/dark-en.png">Dark</a>　<a href="media/question-en.png">Question and context</a>　<a href="media/reply-en.png">Reply preview</a></sub></p>
+<p align="center"><sub>Orca bot · v0.6.2 · Fictional tasks<br><a href="media/light-en.png">Light</a>　<a href="media/dark-en.png">Dark</a>　<a href="media/question-en.png">Question and context</a>　<a href="media/reply-en.png">Reply preview</a></sub></p>
 
-A bot preparing a gallery invitation asks, **“The date gets cut off on phones. Which subject line should we use?”** Open the pink knot to see the context and options.
+**A pink knot marks your turn.** Find the work waiting for your answer or approval. Claude Code points you to the waiting window. Codex can also show structured questions and choices. Approve commands in the original window. For an Orca bot question, you can review and send a reply in Stillflow when the receiving conversation is verified.
 
-For this invitation, you reply, “Move the date to the front.” If that should apply to future shows, save **“Start invitation subject lines with the date”** as a project guideline. You can draft in Claude Code and give Codex the same guideline for the next show.
+Suppose the date at the end of an invitation subject gets cut off on phones. You move it to the front for this show. Whether to keep that order for future shows is a separate decision. Choose **Just once** to keep the answer with this invitation.
 
 ## Get started
 
-Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip) and open **Stillflow.app**. Requires **Apple silicon and macOS 14 or later**. This locally signed beta has no Apple notarization, so macOS may block it. See the [release checksums](https://github.com/sh5623/stillflow/releases/latest) or [build from source](CONTRIBUTING.md).
+Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/download/Stillflow-macOS.zip), move **Stillflow.app** to Applications and open it. Requires **Apple silicon and macOS 14 or later**. This locally signed beta has no Apple notarization. If macOS blocks the app, review the [release and SHA-256 checksums](https://github.com/sh5623/stillflow/releases/latest) and [Apple’s guidance](https://support.apple.com/guide/mac-help/mh40616/mac). You can also [build from source](CONTRIBUTING.md).
 
-| Choose a starting point | What you get |
+Choose **Try an example** on the first screen. Pick a subject line, then decide whether to keep a guideline for next time. The example sends no replies, saves no guidelines and makes no AI calls.
+
+| What you want | Where to start |
 | --- | --- |
-| **Use default agent** | Pick the tools you work with and choose a project folder. Review the changes to enable one reviewer for that project. |
-| **Use existing bot** | Keep your bot's memory, interviews, schedules, permissions and Slack connection. Stillflow pauses local reviews when the bot manages your work. |
-| **View only** | Start without AI calls or hooks. Other sources and an existing knowledge folder are also available. |
+| See what’s happening | **View work only → Open board** shows work from the tools you pick. No reviews or hook installation. |
+| Keep your bot and shared knowledge | **Connect existing Orca bot**. Choose a bot and optionally show existing interviews. You can also link an existing knowledge folder read-only. |
+| Give future sessions your guidelines | **Set up project guidelines**. Pick your tools, folder and reviewer. Check what will be shared, quota use and settings before enabling reviews. |
+
+[First screen](media/setup-en.png) · [Existing bot](media/bot-en.png) · [Guideline delivery](media/delivery-en.png)
+
+**Already working with a bot and shared knowledge?** Your bot keeps its delegation, interviews, schedules, permissions, Slack connection and memory. A newly connected bot initially manages all projects. Bot-managed scopes exclude local reviews and session delivery. Linking a shared knowledge folder keeps files in place and does not copy them into project guidelines. Enable interview history only for a bot that uses it.
 
 **Upgrading?** Quit Stillflow before replacing the app. Existing knowledge folders open read-only. To save notes there again, check **Source settings → Allow writing notes here**. Stillflow keeps the folder read-only if a bot manages all projects.
 
 **Source settings** controls which work you see. Hiding a feed leaves approved reviews and delivery active. Stop each separately under **agent → Rules & delivery**. In **Profile → Assigned bot**, leave the folder blank to assign all projects or choose a folder to limit the assignment. A paused or disconnected bot never triggers local reviews.
 
-### From a finished result to the next session
+### Save your first guideline and check delivery
 
-1. Choose **Review connection** to check the project, tools, reviewer, cost and settings. After confirmation, Stillflow registers session start and stop hooks. The CLI may require trust approval.
-2. Keep Stillflow running and open a new session at that project's root. After two quiet minutes, the designated AI can review the most recent result. Each project allows three calls per rolling 24 hours, one per session. Review sooner or turn it off under **agent → Rules & delivery**.
-3. Open **Review** for a proposal and its supporting quote. A short question can clarify scope or a change to an existing rule. Approve, edit or choose **Just once**. These proposals do not increase the pending reply count.
-4. Approved rules appear under **Memory → Guidelines** and reach connected tools in new project sessions. Revisions require approval again. Keep, edit or revoke a rule. Rules come up for review after 30 days. Delivery and confirmed use are tracked separately.
+1. Choose **Set up project guidelines**. If you started in view-only mode and have no manager yet, use the same shortcut under **Activity**. This keeps your board sources and knowledge permissions intact. **Record a task** adds a local entry on this Mac.
+2. Select tools and a project folder, then choose **Review connection**. Check which AI will receive your final responses. **Enable learning** registers session start and stop hooks in the selected tools. Reviews may share results across providers and use CLI quota.
+3. Choose **Write your first guideline** on the board or open **agent → Rules & delivery**. Enter “Start invitation subjects with the date.” Choose **Review guideline**, check the wording, then choose **Save as guideline** or **Just once**. You can do this before you receive any suggestions.
+4. Under **Automatic context**, check for **Hook registered**. Use **Connect sessions** only for tools that are still disconnected. Check `/hooks` in each CLI and approve only hooks you trust. Open a new session at the exact project root. Subfolders and other worktrees are outside its scope.
+5. Open **Memory → Guidelines → Check delivery, edit or revoke** to see delivery receipts. **Use unconfirmed** means you still need to check whether the AI followed the guideline. Choose **Confirm use** after seeing it in the result. Choose **Revoke** to stop future delivery.
 
-**What the reviewer receives** includes the last response, approved guidelines and up to eight previous proposals to avoid repeats. Choosing a reviewer from another provider can share data across services. Displaying a conversation does not save it to Memory. [Review data and permissions](PRIVACY.md)
+**Suggestions from your work** are optional. With Stillflow running, the selected AI can review the final response after two quiet minutes. Reviews are limited to one per session and three per project in a rolling 24 hours. Use **agent → Rules & delivery** to review a pending result sooner or stop learning. Very short or long results and some sensitive patterns are skipped. A review may find no new evidence.
+
+Open **Review** to read the evidence, edit or approve the proposal. Suggestions stay separate from the pending reply count. Revisions also require approval. Revisit guidelines after 30 days.
+
+The reviewer receives the final response, approved guidelines and up to eight earlier proposals to prevent duplicates. [Review data and permissions](PRIVACY.md)
 
 <details>
 <summary>First launch, profiles and Slack</summary>
 
-![First launch with an existing manager available](media/setup-en.png)
+![First launch with local tools available](media/setup-en.png)
 
 - **Source settings** lets you choose active Claude Code sessions, recent local Codex activity, Orca sessions and the selected bot’s tasks and assignments. With the Orca CLI installed, use **Add integration** to select a profile.
 - Set the model and effort per tool during setup or under **Profile → Model and effort**. Stillflow passes only explicit options to the local CLI. Unset options use the isolated CLI defaults. The account or model may differ from your terminal. Orca manages model and effort for existing bots.
@@ -49,14 +60,6 @@ Unzip the [Mac download](https://github.com/sh5623/stillflow/releases/latest/dow
 - Orca manages the Slack identity. Creating a local profile or changing its photo leaves Slack unchanged. Create your first bot in Orca. To connect an existing bot to Slack, request a connection card from **Profile** and approve it in Orca.
 
 </details>
-
-### Share a guideline across Claude Code and Codex without a bot
-
-1. Select **Use default agent**, choose a project folder and pick a reviewer. You can start with just one tool.
-2. Under **agent → Rules & delivery**, enter “Start invitation subject lines with the date.” Choose **Add candidate → Save as guideline**. Choose **Just once** to leave it out of future sessions.
-3. Under **Automatic context**, choose **Connect sessions** for each tool that should receive the guideline. Review the hook in your CLI, then start a fresh session at the project root.
-
-Each connected session receives approved guidelines. A handoff note goes to the next new session once. Choose **Disconnect** to stop delivery to a tool or **Revoke** to retire one guideline.
 
 ## When it’s your turn
 
@@ -109,9 +112,9 @@ Open **Settings (⌘,) → Reply notifications**, allow macOS notifications and 
 
 Click the menu bar icon to open **Your turn**. Menu bar and Dock counts cover all visible spaces. By default, closing the window keeps background checks running. If Slack already alerts you, you can mute just the connected bot’s notifications in Stillflow. **⌘Q** stops monitoring and notifications. External bots and installed session hooks run independently.
 
-## Keep what helps next time
+## Keep a document in Memory
 
-**Sending a reply does not automatically save it to Memory.** Permission to send one invitation applies once. A guideline such as “Start with the date and check the subject line on a phone” can help with every show.
+Use **Rules & delivery** for a project guideline. The steps below are for writing a Markdown note in a folder you have allowed Stillflow to manage and reusing it across projects. Permission to send one invitation applies once. A guideline such as “Start with the date and check the subject line on a phone” can help with every show.
 
 [![Write a guideline for invitation titles, approve it and link the reviewed version to a local agent’s Gallery project.](media/memory-en.gif)](media/memory-en.png)
 
@@ -126,7 +129,7 @@ Each project can use up to three notes of 400 characters each, excluding evaluat
 
 **Source settings → Connect existing folder** reads your Markdown in place. Switching folders leaves both collections intact.
 
-A new default agent can start with a fresh collection in <code>~/.stillflow/knowledge</code>. Existing folders open read-only. Review write access again in **Source settings** after upgrading. A bot assigned to all projects locks folder writes. Project learning rules are stored separately in the project profile.
+Enabling learning at first launch can create a fresh collection in <code>~/.stillflow/knowledge</code>. Existing folders open read-only. Review write access again in **Source settings** after upgrading. A bot assigned to all projects locks folder writes. Project learning rules are stored separately in the project profile.
 
 **Allow writing notes here** adds the required folders and <code>.stillflow</code>. Stillflow edits only notes it created. Keep the folder read-only if another tool acts on files in <code>inbox</code>.
 

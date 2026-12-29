@@ -61,7 +61,9 @@ import {
   type Stage,
   type Task,
 } from "./model";
-import { readBook, readSources, writeBook, type SourceSettings } from "./store";
+import { readBook, readSources, writeBook, SetupCancelled, type SourceSettings } from "./store";
+import { Example } from "./Example";
+import { projectStep, ProjectStep } from "./ProjectStep";
 import AgentDesk from "./AgentDesk";
 import { Onboarding } from "./Welcome";
 import { useStudio, pendingOf, type StartAgent } from "./continuity";
@@ -78,6 +80,7 @@ import { assignTones, singleFlow, type Tones } from "./tones";
 
 import "./stillflow.css";
 import "./knowledge.css";
+import "./first-use.css";
 
 const areas = ["work", "personal"] as const;
 type Pane =
@@ -175,7 +178,8 @@ export default function Stillflow() {
       </div>
     );
   const configure = async (values: SourceSettings) => {
-    const applied = await request<SourceSettings>("configure", { values });
+    const applied = await request<SourceSettings | null>("configure", { values });
+    if (!applied) throw new SetupCancelled();
     await queryClient.cancelQueries({ queryKey: flowKeys.snapshot() });
     queryClient.removeQueries({ queryKey: flowKeys.snapshot() });
     await queryClient.cancelQueries({ queryKey: feedKeys });
@@ -230,6 +234,8 @@ function Board({
   en: boolean;
 }) {
   const hub = useStudio();
+  const [example, preview] = useState(false);
+  const [quick, setQuick] = useState(false);
   const [desk, openDesk] = useState<StartAgent | null>(initialDesk);
   const presence = useOrcaPresence(sources, hub.state.profiles, !!desk);
   const manager = selectedAgent(hub.state.profiles, presence.identity);
@@ -455,7 +461,7 @@ function Board({
     memory: l("기억", "Memory"),
     find: l("검색", "Search"),
     settings: l("설정", "Settings"),
-    new: l("새로운 일", "New task"),
+    new: l("할 일 직접 기록", "Record a task"),
     edit: l("수정", "Edit task"),
     sources: l("출처 설정", "Source settings"),
   };
@@ -556,6 +562,7 @@ function Board({
   }, [msg]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (quick) return;
       if (
         document.querySelector("dialog[open]") ||
         seed ||
@@ -594,10 +601,13 @@ function Board({
         }
       }
     };
-    const settings = () => show("settings");
+    const settings = () => {
+      if (!quick && !document.querySelector("dialog[open]")) show("settings");
+    };
     const yourTurn = () => {
       refresh();
       if (
+        quick ||
         seed ||
         busy ||
         document.querySelector("dialog[open]") ||
@@ -1056,6 +1066,29 @@ function Board({
             ? wakeLabel(t.nextCheck)
             : status[t.stage];
 
+  if (sources && quick)
+    return (
+      <Onboarding
+        sources={{ ...sources, installed: hub.state.installed }}
+        l={l}
+        back={() => setQuick(false)}
+        connect={async (setup) => {
+          const result = await hub.dispatch({ op: "startProject", ...setup });
+          if (result.error === "cancelled") throw new SetupCancelled();
+          if (!result.ok || !result.selected) throw Error();
+          setQuick(false);
+          openDesk({ id: result.selected, tab: "review", compose: true });
+        }}
+      />
+    );
+  const step =
+    sources && hub.loaded && space !== "personal" && !filter
+      ? projectStep(hub, sources, l, openDesk, () => setQuick(true))
+      : undefined;
+  const loading = (desktop && query.isPending) || (enabled && live.isPending);
+  const firstProject = step && !hub.state.profiles.length;
+  const bot =
+    contact?.provider === "orca" && !hub.error && !hub.state.managerHold ? contact : undefined;
   const view = (
     <div
       className={`sf ${night ? "night" : ""} ${motion.paused ? "still" : ""} ${focus || pane !== "activity" ? "peek" : ""}`}
@@ -1093,7 +1126,7 @@ function Board({
           )}
           <button
             disabled={space === "personal"}
-            aria-pressed={!!reader}
+            aria-pressed={!!reader && !desk}
             onClick={() => show("memory")}
             title={header.memory}
             aria-label={header.memory}
@@ -1243,6 +1276,7 @@ function Board({
       )}
       {desk ? (
         <AgentDesk
+          key={desk.record ?? desk.id ?? "desk"}
           hub={hub}
           start={desk}
           l={l}
@@ -1261,6 +1295,17 @@ function Board({
           loading={desktop && query.isPending}
           connect={sources ? () => show("sources") : undefined}
           projectFor={(id) => visible.find((t) => t.id === id)?.live?.project}
+          manageRule={(record) => {
+            const p = hub.state.profiles.find(
+              (p) =>
+                p.provider !== "orca" &&
+                !p.botManaged &&
+                p.records.some((r) => r.id === record && r.status === "rule"),
+            );
+            return p && !hub.error && !hub.state.managerHold
+              ? () => openDesk({ id: p.id, tab: "review", record })
+              : undefined;
+          }}
         />
       ) : (
         <div className="sf-layout">
@@ -1284,33 +1329,85 @@ function Board({
               </div>
             ) : rolling.length === 0 ? (
               <div className="sf-empty">
+                {!loading && space !== "personal" && (
+                  <div className="sf-example-thread">
+                    <Thread stage="running" minutes={60} />
+                  </div>
+                )}
                 <h2>
-                  {(desktop && query.isPending) || (enabled && live.isPending)
+                  {loading
                     ? l("기록을 불러오고 있어요", "Loading tasks")
-                    : enabled
-                      ? l("연결한 도구에서 일을 시작하세요.", "Start work in a connected tool.")
+                    : enabled && space !== "personal"
+                      ? broken
+                        ? l("출처 연결을 확인하세요", "Check your sources")
+                        : l(
+                            "지금은 내 답을 기다리는 일이 없어요",
+                            "Nothing needs your reply right now",
+                          )
                       : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
                 </h2>
-                <p>
-                  {hub.state.profiles.some((p) => p.learning && !p.botManaged)
-                    ? l(
-                        "선택한 폴더에서 새 세션을 여세요. /hooks에서 연결을 확인할 수 있어요.",
-                        "Open a new session in your chosen folder. Check the connection in /hooks.",
-                      )
-                    : enabled
-                      ? l(
-                          "작업과 질문이 생기면 여기에 표시됩니다.",
-                          "Your work and questions will appear here.",
+                {!loading && space !== "personal" && (
+                  <>
+                    <p>
+                      {broken
+                        ? l(
+                            "연결이 끊긴 동안에는 일부 질문을 확인할 수 없어요.",
+                            "Some questions may be missing while offline.",
+                          )
+                        : bot
+                          ? l(
+                              "기존 봇이 위임과 기억을 관리합니다. 등록한 질문은 내 차례에서 확인하세요.",
+                              "Your bot manages delegation and memory. Registered questions appear under Your turn.",
+                            )
+                          : enabled
+                            ? l(
+                                "연결한 도구에서 일을 시작하세요. 내 차례가 되면 분홍 매듭이 생깁니다.",
+                                "Start work in a connected tool. A pink knot marks your turn.",
+                              )
+                            : l(
+                                "직접 기록하거나 예시로 질문과 기준을 살펴보세요.",
+                                "Record a task or try the example.",
+                              )}
+                    </p>
+                    <div className="ag-actions">
+                      {broken ? (
+                        <button className="sf-solid" onClick={() => show("sources")}>
+                          {header.sources}
+                        </button>
+                      ) : bot ? (
+                        <button
+                          className="sf-solid"
+                          onClick={() => openDesk({ id: bot.id, tab: "review" })}
+                        >
+                          {l("봇 연결 확인", "Check bot connection")}
+                          <ArrowRight />
+                        </button>
+                      ) : (
+                        step &&
+                        !firstProject && (
+                          <button className="sf-solid" onClick={step.action}>
+                            {step.title}
+                            <ArrowRight />
+                          </button>
                         )
-                      : l(
-                          "AI에게 맡긴 일과 직접 하는 일을 한곳에서 관리하세요.",
-                          "Track tasks you handle and work you delegate.",
-                        )}
-                </p>
-                <button className="sf-solid" onClick={() => show("new")}>
-                  <Plus size={17} />
-                  {header.new}
-                </button>
+                      )}
+                      <button
+                        className={
+                          broken || bot || (step && !firstProject) ? "sf-soft" : "sf-solid"
+                        }
+                        onClick={() => preview(true)}
+                      >
+                        {l("예시로 체험하기", "Try an example")}
+                      </button>
+                    </div>
+                  </>
+                )}
+                {!loading && (!enabled || space === "personal") && (
+                  <button className="sf-soft" onClick={() => show("new")}>
+                    <Plus />
+                    {header.new}
+                  </button>
+                )}
               </div>
             ) : (
               <div className="sf-tracks">
@@ -1449,7 +1546,8 @@ function Board({
                     <small>{l("모든 출처", "All sources")}</small>
                   </div>
                 )}
-                {!list.length && (
+                {pane === "activity" && step && !loading && <ProjectStep step={step} />}
+                {!list.length && !(pane === "activity" && step) && (
                   <p className="sf-note">
                     {pane === "mine"
                       ? l("지금 확인할 일이 없어요.", "Nothing needs your attention right now.")
@@ -1661,6 +1759,7 @@ function Board({
           {motion.paused ? <Play /> : <Pause />}
         </button>
       </div>
+      {example && <Example l={l} close={() => preview(false)} />}
       {seed && managed && (
         <LearningDialog
           hub={hub}

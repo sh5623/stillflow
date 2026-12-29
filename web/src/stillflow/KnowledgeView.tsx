@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   BookOpen,
   BookText,
@@ -262,8 +263,8 @@ function StartGuide({ l, connect }: { l: Localize; connect?: (() => void) | unde
       <h2>{l("다음 업무에 필요한 지식", "Knowledge for your next task")}</h2>
       <p>
         {l(
-          "폴더를 연결하면 문서를 원래 위치에서 읽습니다. 처음이라면 아래 분류에 맞춰 마크다운 문서를 준비하세요.",
-          "Connect a folder to read your notes in place. To start a collection, organize Markdown files in these folders.",
+          "승인한 프로젝트 기준은 ‘판단 기준’에서 확인하세요. 기존 지식 폴더를 연결하면 공통 문서는 원래 위치에서 읽습니다. 아래 분류는 폴더를 쓸 때만 필요합니다.",
+          "Find approved project rules under Guidelines. Link an existing knowledge folder to read shared documents in place. The sections below are for Markdown collections.",
         )}
       </p>
       <dl>
@@ -291,7 +292,15 @@ function StartGuide({ l, connect }: { l: Localize; connect?: (() => void) | unde
   );
 }
 
-function RecordDetail({ entry: e, index, open, l, en, project }: LinksProps) {
+function RecordDetail({
+  entry: e,
+  index,
+  open,
+  l,
+  en,
+  project,
+  manage,
+}: LinksProps & { manage?: (() => void) | undefined }) {
   const [raw, setRaw] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const trace = index.traces.get(e.id);
@@ -325,8 +334,18 @@ function RecordDetail({ entry: e, index, open, l, en, project }: LinksProps) {
       {e.id.startsWith("rule:") && (
         <p className="kb-call">
           {l(
-            "프로젝트에서 승인한 기준입니다. agent의 ‘기준과 전달’에서 수정하거나 철회할 수 있습니다.",
-            "An approved project guideline. Change or revoke it in agent → Rules & delivery.",
+            manage
+              ? "이 프로젝트에서 승인한 기준입니다. 연결한 도구의 전달 기록을 확인할 수 있어요."
+              : "프로젝트에서 승인한 기준입니다. 담당자와 전달 상태를 확인하세요.",
+            manage
+              ? "An approved project guideline. Check delivery to connected tools below."
+              : "An approved project guideline. Check the manager and delivery status.",
+          )}
+          {manage && (
+            <button className="sf-soft" onClick={manage}>
+              {l("전달 확인 · 수정 · 철회", "Check delivery, edit or revoke")}
+              <ArrowRight />
+            </button>
           )}
         </p>
       )}
@@ -454,6 +473,7 @@ function RecordDetail({ entry: e, index, open, l, en, project }: LinksProps) {
 type Page = { shelf: Shelf | "search"; id: string; term: string };
 export type ReaderStart = { id?: string; term?: string; shelf?: Shelf };
 type Props = {
+  manageRule?: (record: string) => (() => void) | undefined;
   index: Knowledge;
   start: ReaderStart;
   en: boolean;
@@ -466,6 +486,7 @@ type Props = {
 };
 
 export function KnowledgeView({
+  manageRule,
   index,
   start,
   en,
@@ -671,6 +692,9 @@ export function KnowledgeView({
             <StartGuide l={l} connect={connect} />
           ) : selected ? (
             <RecordDetail
+              manage={
+                selected.id.startsWith("rule:") ? manageRule?.(selected.id.slice(5)) : undefined
+              }
               entry={selected}
               index={index}
               open={follow}

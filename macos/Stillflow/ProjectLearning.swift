@@ -55,6 +55,13 @@ struct LearningSettings: Codable, Sendable {
 }
 
 extension ContinuityBook {
+  // This shortcut is only for a board without an assigned manager. Connecting
+  // other projects or changing an existing owner goes through the profile UI.
+  func canStartFirstProject(_ sources: Sources?) -> Bool {
+    guard let sources else { return false }
+    return profiles.isEmpty && unreadable == 0 && !sources.orca && !sources.ledgers
+  }
+
   // A saved manager owns its scope even if the bot is offline or hidden.
   // Ambiguous or overlapping roots must never start a second writer.
   func botOwns(_ root: String) -> Bool {

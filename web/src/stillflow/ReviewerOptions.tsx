@@ -51,7 +51,8 @@ export function ReviewerOptions({
   return (
     <details className="ag-advanced sf-reviewer" open={expanded}>
       <summary>
-        {l("모델과 effort", "Model and effort")} · {reviewLabel(options, l)}
+        {l("모델과 effort", "Model and effort")} ·{" "}
+        {model || effort ? reviewLabel(options, l) : l("선택 사항", "Optional")}
       </summary>
       <div className="ag-pair">
         <label>

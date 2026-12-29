@@ -71,6 +71,7 @@ export type Studio = {
   writable?: boolean;
 };
 export type StartAgent = {
+  compose?: boolean;
   setupRoute?: "existing" | "local";
   id?: string;
   tab?: AgentTab;
@@ -86,6 +87,7 @@ export type Response = {
   ok: boolean;
   error?: string;
   selected?: string;
+  reviewRecord?: string;
   picture?: string | undefined;
   imageToken?: string;
   profileName?: string;
@@ -166,12 +168,14 @@ export function agentError(code: string, l: Localize) {
 }
 export function useStudio() {
   const [state, set] = useState<Studio>(empty);
+  const [loaded, setLoaded] = useState(false);
   const [error, fail] = useState(false);
   const latest = useRef(0);
   const mutating = useRef(0);
   const dispatch = useCallback(async (args: Command): Promise<Response> => {
     if (args.op === "state" && mutating.current > 0) return { ok: true };
     const mutation = [
+      "startProject",
       "learning",
       "reviewNow",
       "save",
@@ -190,6 +194,7 @@ export function useStudio() {
       const result = await request<Response>("agent", args);
       if (result?.profiles && result.ok && (args.op !== "state" || turn === latest.current)) {
         set(result as Studio);
+        setLoaded(true);
         fail(false);
       }
       if (args.op === "state" && !result?.ok) fail(true);
@@ -215,9 +220,9 @@ export function useStudio() {
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [dispatch]);
-  return { state, error, dispatch };
+  return { state, error, dispatch, loaded };
 }
-export type Hub = ReturnType<typeof useStudio>;
+export type Hub = Pick<ReturnType<typeof useStudio>, "state" | "error" | "dispatch">;
 
 // An active tool or an explicit assignee is evidence. A manager chosen to
 // draft the note is not evidence of which tool was doing the work.
