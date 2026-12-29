@@ -37,6 +37,7 @@ struct PendingWork {
     var pending = [String: String]()
     var reliable = true
     var cleared = Set<String>()
+    var receipts = Set<String>()
     var count: Int { Set(pending.keys.map { $0.components(separatedBy: "|").first! }).count }
   }
   var groups = [Feed: Group]()
@@ -89,6 +90,9 @@ struct PendingWork {
         groups[feed]?.cleared.insert(item.id)
         continue
       }
+      // A returned receipt counts for inspection. Only a fresh request
+      // should notify, including when it arrives in the same refresh.
+      if feed == .agent, item.delivery != nil { groups[feed]?.receipts.insert(item.id) }
       if feed == .agent, let revision = item.questionRevision {
         waiting.insert(item.id)
         groups[feed]?.pending[item.id] = revision.split(separator: ".").dropLast().joined(
@@ -173,7 +177,7 @@ struct ReminderState {
         generations(group, now: now), now: now, reliable: group.reliable, foreground: silent)
       ledgers[source] = ledger
       if group.reliable { counts[source] = group.count }
-      if !silent && !changed.isEmpty { alert = true }
+      if !silent && changed.contains(where: { !group.receipts.contains($0) }) { alert = true }
     }
     return (counts.values.reduce(0, +), alert)
   }

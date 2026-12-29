@@ -94,6 +94,20 @@ import Foundation
       [["id": "job:20", "state": "reply"]],
       [["id": "job:20", "kind": "job", "status": "needs_you", "replyEvent": "sample.3"]])
     check(sample(withEvent, 63) == (1, false), "late event metadata stays silent")
+    do {
+      var receipts = ReminderState()
+      func observe(_ status: String?, _ event: String, _ seconds: Double) throws -> (Int, Bool) {
+        var row = ["id": "job:10", "state": "reply", "questionRevision": event]
+        row["delivery"] = status
+        return receipts.update(
+          try read([row]), now: start.addingTimeInterval(seconds), visible: false, botNotices: true)
+      }
+      _ = try observe(nil, "ask.1", 0)
+      check(try observe("accepted", "ask.1", 3) == (0, false), "active processing is quiet")
+      check(try observe("responded", "ask.2", 6) == (1, false),
+        "a receipt back for inspection is not a second request")
+      check(try observe(nil, "followup.3", 9) == (1, true), "a new event still alerts")
+    }
     var clean = ReminderState()
     _ = clean.update(empty, now: start, visible: false, botNotices: true)
     let raw = try JSONSerialization.data(withJSONObject: [
