@@ -14,7 +14,7 @@
 
 Suppose the date at the end of an invitation subject gets cut off on phones. You move it to the front for this show. Whether to keep that order for future shows is a separate decision. Choose **Just once** to keep the answer with this invitation.
 
-## In development · 0.10.0
+## [What’s new in 0.10.0](https://github.com/sh5623/stillflow/releases/tag/v0.10.0)
 
 **Three strands represent one task.** A pink knot marks your turn. A dashed line marks a wait or interruption. Assignment counts and the last update time appear separately. Open a task to see the available creation, session or turn time.
 

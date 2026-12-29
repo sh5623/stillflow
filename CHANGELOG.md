@@ -1,6 +1,6 @@
 # Releases
 
-## 0.10.0 · In development
+## [0.10.0](https://github.com/sh5623/stillflow/releases/tag/v0.10.0)
 
 - Keep board rows in place across session updates. Sort once on demand. The three strands show activity, the pink knot marks a pending reply, and the Updated column shows the time.
 - Read recent activity without a second scrollbar. Open **See all** to search the full list and return to your place. Choose Orca sources by bot name.
