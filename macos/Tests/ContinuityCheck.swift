@@ -10,6 +10,44 @@ import UniformTypeIdentifiers
   }
   @MainActor static func main() async throws {
     try await SlackResultCheck.run()
+    do {
+      var global = ProjectAgent(root: "", name: "First", icon: "bot", provider: "orca", purpose: "")
+      global.externalID = UUID().uuidString
+      var other = ProjectAgent(root: "/sample/Second", name: "Second", icon: "bot", provider: "orca", purpose: "")
+      other.externalID = UUID().uuidString
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let store = ContinuityStore(directory: root)
+      try store.change { $0.profiles.append(global) }
+      let initial = try store.load()
+      do {
+        try initial.checkAssignment("", editing: "", bot: other.externalID)
+        fatalError("a second global assignment was accepted")
+      } catch ContinuityError.projectRequired {}
+      try initial.checkAssignment(other.root, editing: "", bot: other.externalID)
+      try store.change { book in
+        try book.checkAssignment(other.root, editing: "", bot: other.externalID)
+        book.profiles.append(other)
+      }
+      let book = try store.load()
+      try book.checkAssignment(global.root, editing: global.id, bot: global.externalID)
+      try book.checkAssignment(other.root, editing: other.id, bot: other.externalID)
+      try book.checkAssignment("/another/Second", editing: "", bot: other.externalID)
+      do {
+        try store.change { try $0.checkAssignment(other.root, editing: "", bot: global.externalID) }
+        fatalError("another bot could take a project")
+      } catch ContinuityError.projectTaken {}
+      let saved = try store.load()
+      check(saved.unreadable == 0 && saved.profiles.count == 2
+        && saved.profiles.contains { $0.id == global.id && $0.externalID == global.externalID && $0.root.isEmpty }
+        && saved.profiles.contains { $0.id == other.id && $0.externalID == other.externalID && $0.root == other.root },
+        "adding a project manager preserves the original bot across reloads")
+      do {
+        try ContinuityBook(profiles: [other]).checkAssignment("", editing: "", bot: other.externalID)
+        fatalError("an additional project link became global")
+      } catch ContinuityError.projectRequired {}
+    }
     let labels = BotLabels(names: ["Demo Bot"])
     check(labels.displayText("Demo Bot의 결과") == "agent의 결과"
       && labels.displayText("Demo Botany") == "Demo Botany", "mask bot aliases in report text")

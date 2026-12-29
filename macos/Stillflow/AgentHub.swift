@@ -135,9 +135,7 @@ import UniformTypeIdentifiers
     else { throw ContinuityError.unavailable }
     try store.change { book in
       if book.profiles.contains(where: { $0.externalID == identity && $0.external }) { return }
-      guard book.unreadable == 0, !book.profiles.contains(where: { $0.root.isEmpty }) else {
-        throw ContinuityError.busy
-      }
+      try book.checkAssignment("", editing: "", bot: identity)
       var profile = ProjectAgent(
         root: "", name: "agent", icon: "sprout", provider: "orca", purpose: "")
       profile.externalID = identity
@@ -698,6 +696,9 @@ import UniformTypeIdentifiers
       }
       let root = url.resolvingSymlinksInPath().standardizedFileURL
       guard root.path != "/", root.path != Sources.home.path else { throw ContinuityError.invalid }
+      if body["assignment"] as? Bool == true {
+        try store.load().checkAssignment(root.path, editing: id)
+      }
       let token = UUID().uuidString
       selection = (token, root.path)
       return ["ok": true, "token": token, "project": root.lastPathComponent]
@@ -810,8 +811,10 @@ import UniformTypeIdentifiers
       let external = manager?.0
       if external?.paused == true { throw ContinuityError.unavailable }
       let selectedRoot = selection?.token == field("token") ? selection?.root : nil
+      guard field("token").isEmpty || selectedRoot != nil else { throw ContinuityError.stale }
       let root = old.flatMap { $0.root.isEmpty ? nil : $0.root } ?? selectedRoot ?? ""
       guard !root.isEmpty || provider == "orca" else { throw ContinuityError.invalid }
+      try store.load().checkAssignment(root, editing: id, bot: external?.id)
       var next =
         old
         ?? ProjectAgent(root: root, name: name, icon: icon, provider: provider, purpose: purpose)
@@ -822,14 +825,15 @@ import UniformTypeIdentifiers
         let scope = root.isEmpty ? l("모든 프로젝트", "All projects") : root
         guard
           await confirm(
-            l("담당자를 변경할까요?", "Switch the manager?"),
+            old == nil ? l("이 봇을 담당자로 추가할까요?", "Add this bot as a manager?")
+              : l("담당자를 변경할까요?", "Switch the manager?"),
             (try manager.map { (try OrcaLink.metadata($0.1)["name"] as? String ?? "agent") + " · " }
               ?? "") + scope + "\n"
               + l(
                 "기록은 남기고 해당 범위의 자동 학습과 세션 연결을 끕니다. 대기 중인 인계는 취소하고 봇 담당 폴더는 읽기 전용으로 엽니다.",
                 "Records stay here. Automatic reviews and session delivery stop in this scope and queued handoffs are cancelled. Bot-managed folders open read-only."
               ),
-            l("변경", "Switch"), en)
+            old == nil ? l("추가", "Add") : l("변경", "Switch"), en)
         else { return cancel }
       } else if changeReview {
         guard
@@ -847,11 +851,7 @@ import UniformTypeIdentifiers
       }
       let before = try store.load()
       try store.change { book in
-        guard book.unreadable == 0,
-          !book.profiles.contains(where: { $0.id != id && $0.root == root })
-        else {
-          throw ContinuityError.busy
-        }
+        try book.checkAssignment(root, editing: id, bot: external?.id)
         if let old {
           guard let latest = book.profiles.first(where: { $0.id == old.id }),
             latest.root == old.root, latest.provider == old.provider,

@@ -148,6 +148,40 @@
   font-size: 1.7em;
   letter-spacing: -0.045em;
 }
+.ag-bot-chooser section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.sf .ag-bot-chooser .ag-add-bot {
+  justify-content: flex-start;
+  text-align: left;
+  min-height: 52px;
+}
+.ag-add-bot svg:last-child {
+  margin-left: auto;
+}
+.ag-linked-bot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.ag-linked-bot :is(b, span),
+.ag-add-bot b {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.ag-linked-bot span {
+  color: var(--quiet);
+}
+.ag-linked-bot button {
+  font-size: 0.93em;
+}
+.ag-bot-chooser .ag-back {
+  align-self: flex-start;
+}
 .ag-content h3 {
   font-size: 1.1em;
   color: var(--main);

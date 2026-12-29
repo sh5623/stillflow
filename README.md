@@ -18,7 +18,8 @@ Suppose the date at the end of an invitation subject gets cut off on phones. You
 
 **Three strands represent one task.** A pink knot marks your turn. A dashed line marks a wait or interruption. Assignment counts and the last update time appear separately. Open a task to see the available creation, session or turn time.
 
-- Updates keep tasks in place. **Sort by update** reorders the board once. Activity shows whole rows that fit. **See all** opens the searchable list and remembers your place when you close a detail.
+- Tasks stay in place by default. Turn on **Sort by update** to keep new and updated tasks at the top of each space. Stillflow remembers the setting across launches. Turn it off to stop sorting at the current positions.
+- Activity shows whole rows that fit. **See all** opens the searchable list and remembers your place when you close a detail.
 - Source settings show the actual bot name. Changing the visible source preserves the project manager. After 30 seconds away, you can inspect tasks whose state changed.
 - **Recent replies** shows the current Orca item and available closing note or assignment reports. Where several questions share an item, the report is shown as related work. For a session, select **Track result** from its details. A finished turn is separate from a reviewed result.
 - Under **Review results**, compare the request with available evidence. Check a phrase in a file you select or an excerpt you paste. **Follow up** prepares an editable decision, next step and check. **Later** returns a result to the list in 1, 4 or 24 hours without sending another notification.
@@ -39,7 +40,9 @@ Choose **Try an example** on the first screen. Pick a subject line, then decide 
 
 [First screen](media/setup-en.png) · [Existing bot](media/bot-en.png) · [Guideline delivery](media/delivery-en.png)
 
-**Already working with a bot and shared knowledge?** Your bot keeps its delegation, interviews, schedules, permissions, Slack connection and memory. A newly connected bot initially manages all projects. Bot-managed scopes exclude local reviews and session delivery. Linking a shared knowledge folder keeps files in place and does not copy them into project guidelines. Enable interview history only for a bot that uses it.
+**Already working with a bot and shared knowledge?** Your bot keeps its delegation, interviews, schedules, permissions, Slack connection and memory. A bot connected during initial setup manages all projects. Bot-managed scopes exclude local reviews and session delivery. Linking a shared knowledge folder keeps files in place and does not copy them into project guidelines. Enable interview history only for a bot that uses it.
+
+**To add a bot**, choose **Add agent → Connect an existing bot** and pick an available bot. If needed, create one in Orca and click **Refresh bots**. If a bot already manages all projects, choose a project folder for the new bot. To reuse a bot, choose **Already connected → Add to another project**. Your board sources stay the same.
 
 **Upgrading?** Quit Stillflow before replacing the app. Existing knowledge folders open read-only. To save notes there again, check **Source settings → Allow writing notes here**. Stillflow keeps the folder read-only if a bot manages all projects.
 

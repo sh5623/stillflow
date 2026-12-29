@@ -9,6 +9,7 @@ import {
   ImagePlus,
   Moon,
   Plus,
+  RefreshCw,
   Send,
   Settings2,
   Sprout,
@@ -17,7 +18,7 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { RepeatCounts } from "./results";
-import type { Localize } from "./Forms";
+import { botLabel, type Localize } from "./Forms";
 import {
   agentError,
   initialProfile,
@@ -80,17 +81,141 @@ type ConfigProps = Omit<Props, "p"> & {
   p?: Profile | undefined;
   saved: (id: string) => void;
   connect: () => void;
+  pickProfile: (id: string) => void;
 };
+
+function botNames(bots: NonNullable<Hub["state"]["bots"]>) {
+  return {
+    profiles: bots.map((b) => b.key),
+    botNames: Object.fromEntries(bots.map((b) => [b.key, b.name])),
+  };
+}
+// A source feed is independent of project ownership. Match only opaque
+// manager keys, never the selected feed, display names or list order.
+function BotChooser({
+  hub,
+  l,
+  run,
+  pickProfile,
+  choose,
+  local,
+}: ConfigProps & {
+  choose: (key: string) => void;
+  local: () => void;
+}) {
+  const bots = hub.state.bots ?? [];
+  const linked = hub.state.profiles.filter((p) => p.provider === "orca");
+  const unused = bots.filter((b) => !linked.some((p) => p.managerKey === b.key));
+  const labels = botNames(bots);
+  const groups = new Map<string, Profile[]>();
+  for (const p of linked) {
+    const key = p.managerKey || p.id;
+    const existing = groups.get(key) ?? [];
+    existing.push(p);
+    groups.set(key, existing);
+  }
+  return (
+    <div className="ag-content ag-bot-chooser">
+      <div className="ag-row">
+        <h2>{l("연결할 Orca 봇", "Connect an Orca bot")}</h2>
+        <button type="button" className="sf-soft" onClick={() => void run({ op: "state" })}>
+          <RefreshCw />
+          {l("목록 새로고침", "Refresh bots")}
+        </button>
+      </div>
+      {unused.length ? (
+        <section>
+          <h3>{l("새로 연결할 봇", "Available bots")}</h3>
+          {unused.map((b) => (
+            <button
+              type="button"
+              className="sf-soft ag-add-bot"
+              key={b.key}
+              onClick={() => choose(b.key)}
+            >
+              <Bot />
+              <b>{botLabel(labels, b.key, l)}</b>
+              <ArrowRight />
+            </button>
+          ))}
+        </section>
+      ) : (
+        <div className="ag-call ag-project">
+          <div>
+            <strong>{l("새로 연결할 봇이 없어요.", "No unlinked bots found.")}</strong>
+            <p>
+              {l(
+                "Orca에서 새 봇을 만든 뒤 목록을 새로고침하세요.",
+                "Create a bot in Orca, then refresh this list.",
+              )}
+            </p>
+          </div>
+          <button type="button" className="sf-soft" onClick={local}>
+            <Plus />
+            {l("새 로컬 agent 만들기", "Create a local agent")}
+          </button>
+        </div>
+      )}
+      {!!linked.length && (
+        <section>
+          <h3>{l("이미 연결한 봇", "Already connected")}</h3>
+          {Array.from(groups, ([id, profiles]) => {
+            const key = profiles[0]!.managerKey;
+            const found = key && bots.some((b) => b.key === key);
+            const label = found ? botLabel(labels, key, l) : profiles[0]!.name;
+            return (
+              <div key={id} className="ag-linked-bot">
+                <div className="ag-row">
+                  <b>
+                    {label}
+                    {!found && l(" · 연결 확인 필요", " · Check connection")}
+                  </b>
+                  {found && (
+                    <button type="button" onClick={() => choose(key)}>
+                      <Plus />
+                      {l("다른 프로젝트에 추가", "Add to another project")}
+                    </button>
+                  )}
+                </div>
+                {profiles.map((p) => (
+                  <div className="ag-row" key={p.id}>
+                    <span>
+                      {!p.followOrca && p.name !== label && p.name + " · "}
+                      {p.project || l("모든 프로젝트", "All projects")}
+                    </span>
+                    <button type="button" className="sf-soft" onClick={() => pickProfile(p.id)}>
+                      {l("프로필 열기", "Open profile")}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+        </section>
+      )}
+      <button type="button" className="ag-back" onClick={() => pickProfile("")}>
+        ← {l("방식 다시 선택", "Change setup")}
+      </button>
+    </div>
+  );
+}
 function Setup(props: ConfigProps) {
   const { p, hub, route } = props;
   const [provider, setProvider] = useState<Provider>(
     p?.provider ?? (route === "existing" ? "orca" : (hub.state.installed[0] ?? "claude")),
   );
   const bots = hub.state.bots ?? [];
-  const [managerKey, selectManager] = useState(
-    p?.provider === "orca" ? (p.managerKey ?? "") : bots.length === 1 ? bots[0]!.key : "",
-  );
+  const [managerKey, selectManager] = useState(p?.provider === "orca" ? (p.managerKey ?? "") : "");
   const reviewer = useReviewer(provider, p);
+  if (!p && provider === "orca" && !bots.some((b) => b.key === managerKey)) {
+    return (
+      <BotChooser
+        {...props}
+        choose={selectManager}
+        local={() => setProvider(hub.state.installed[0] ?? "claude")}
+      />
+    );
+  }
   const content = (
     <ProfileEditor {...props} {...{ provider, setProvider, managerKey, selectManager, reviewer }} />
   );
@@ -172,6 +297,8 @@ function ProfileEditor({
   const { identity, refresh } = useOrca();
   const [requested, requestSent] = useState(false);
   const connection = forProfile(identity, p);
+  const labels = botNames(hub.state.bots ?? []);
+  const savedBot = p?.provider === "orca" && p.managerKey === managerKey;
   const [follow, setFollow] = useState(p?.provider === "orca" ? (p.followOrca ?? true) : true);
   const [tested, testedWith] = useState("");
   const signature = JSON.stringify([provider, model.trim(), effort]);
@@ -179,17 +306,25 @@ function ProfileEditor({
   const syncing = isOrca && follow;
   const live = syncing && !!managerKey && connection.status === "connected" && !!connection.name;
   const displayName = (live ? connection.name : name) || "agent";
+  const globalOwner = hub.state.profiles.find(
+    (profile) => profile.provider === "orca" && !profile.project && profile.id !== p?.id,
+  );
+  const reuse =
+    !p &&
+    hub.state.profiles.some(
+      (profile) => profile.provider === "orca" && profile.managerKey === managerKey,
+    );
+  const needsProject = !isOrca || !!globalOwner || reuse;
   const canSave = isOrca
-    ? hub.state.orca &&
-      !!managerKey &&
-      (connection.status === "connected" || connection.status === "mismatch")
+    ? hub.state.orca && labels.profiles.includes(managerKey) && identity.status === "connected"
     : !!name.trim();
-  const missing = !p?.project && !token && !isOrca;
+  const missing = !p?.project && !token && needsProject;
   return (
     <form
       className="ag-content ag-setup"
       onSubmit={(e) => {
         e.preventDefault();
+        if (missing || !canSave) return;
         void run(
           {
             op: "save",
@@ -227,23 +362,35 @@ function ProfileEditor({
       </div>
       {isOrca && (
         <>
-          <label>
-            {l("담당 봇", "Assigned bot")}
-            <select value={managerKey} onChange={(e) => selectManager(e.target.value)}>
-              <option value="">{l("봇 선택", "Select a bot")}</option>
-              {hub.state.bots?.map((b) => (
-                <option key={b.key} value={b.key}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {p ? (
+            <label>
+              {l("담당 봇", "Assigned bot")}
+              <select value={managerKey} onChange={(e) => selectManager(e.target.value)}>
+                <option value="">{l("봇 선택", "Select a bot")}</option>
+                {hub.state.bots?.map((b) => (
+                  <option key={b.key} value={b.key}>
+                    {botLabel(labels, b.key, l)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <div className="ag-row">
+              <strong>
+                {l("담당 봇 · ", "Assigned bot · ")}
+                {botLabel(labels, managerKey, l)}
+              </strong>
+              <button type="button" className="sf-soft" onClick={() => selectManager("")}>
+                {l("다른 봇 선택", "Choose another bot")}
+              </button>
+            </div>
+          )}
           {managerKey && (
             <Status
               p={p}
               l={l}
               onLink={
-                p?.provider === "orca" && !requested
+                savedBot && !requested
                   ? () =>
                       void run({ op: "slack", id: p.id }, () => {
                         requestSent(true);
@@ -253,15 +400,18 @@ function ProfileEditor({
               }
             />
           )}
-          {managerKey && p?.provider === "orca" && <SlackTracking p={p} l={l} />}
-          {requested && connection.status === "connected" && connection.slack === false && (
-            <small>
-              {l(
-                "연결 카드를 요청했습니다. Orca에서 확인하세요.",
-                "Connection card requested. Check Orca.",
-              )}
-            </small>
-          )}
+          {managerKey && savedBot && <SlackTracking p={p} l={l} />}
+          {requested &&
+            savedBot &&
+            connection.status === "connected" &&
+            connection.slack === false && (
+              <small>
+                {l(
+                  "연결 카드를 요청했습니다. Orca에서 확인하세요.",
+                  "Connection card requested. Check Orca.",
+                )}
+              </small>
+            )}
           <div
             className="ag-choices ag-mode"
             role="group"
@@ -341,7 +491,10 @@ function ProfileEditor({
           </small>
         </>
       )}
-      <label>{l("담당 프로젝트", "Project")}</label>
+      <label>
+        {l("담당 프로젝트", "Project")}
+        {needsProject && !p?.project && l(" · 필수", " · Required")}
+      </label>
       {p?.project ? (
         <p>{project}</p>
       ) : (
@@ -349,7 +502,7 @@ function ProfileEditor({
           type="button"
           className="sf-soft"
           onClick={() =>
-            void run({ op: "choose" }, (r) => {
+            void run({ op: "choose", assignment: true, id: p?.id ?? "" }, (r) => {
               choose(r.token!);
               assign(r.project!);
             })
@@ -357,7 +510,7 @@ function ProfileEditor({
         >
           <FolderOpen />
           {project ||
-            (isOrca
+            (!needsProject
               ? l(
                   "폴더 없이 기존 봇 사용 · 폴더 선택은 선택 사항",
                   "Use existing bot · folder optional",
@@ -366,15 +519,32 @@ function ProfileEditor({
         </button>
       )}
       <small>
-        {isOrca
+        {!isOrca && globalOwner
           ? l(
-              "폴더를 비우면 모든 프로젝트를 맡습니다. 특정 폴더만 맡기려면 선택하세요.",
-              "Leave blank for all projects or choose a folder to limit the bot’s scope.",
+              "모든 프로젝트를 맡는 봇이 있어 이 로컬 프로필의 자동 학습과 세션 전달은 꺼져 있습니다.",
+              "A bot covers all projects, so automatic learning and session delivery are off for this local profile.",
             )
-          : l(
-              "폴더 하나에 담당자 한 명을 연결합니다. 선택한 프로젝트 안에 파일을 만들지 않습니다.",
-              "One manager per folder. No files are added to your project.",
-            )}
+          : p?.project
+            ? l("기존 프로젝트의 담당자 설정을 수정합니다.", "Changes apply to this project only.")
+            : isOrca && globalOwner
+              ? l(
+                  "이미 모든 프로젝트를 담당하는 봇이 있습니다. 이번 봇이 맡을 별도 폴더를 선택하세요.",
+                  "A bot already covers all projects. Choose a separate folder for this bot.",
+                )
+              : isOrca && reuse
+                ? l(
+                    "이 봇을 추가로 연결할 다른 프로젝트 폴더를 선택하세요.",
+                    "Choose another project folder for this bot.",
+                  )
+                : isOrca
+                  ? l(
+                      "폴더를 비우면 모든 프로젝트를 맡습니다. 특정 폴더만 맡기려면 선택하세요.",
+                      "Leave blank for all projects or choose a folder to limit the bot’s scope.",
+                    )
+                  : l(
+                      "폴더 하나에 담당자 한 명을 연결합니다. 선택한 프로젝트 안에 파일을 만들지 않습니다.",
+                      "One manager per folder. No files are added to your project.",
+                    )}
       </small>
       <label>{l("담당 AI", "Manager")}</label>
       <div className="ag-choices">
@@ -1690,7 +1860,11 @@ export default function AgentDesk({
               <span>
                 <b>{a.name}</b>
                 <small>
-                  {a.project && a.project + " · "}
+                  {a.project
+                    ? a.project + " · "
+                    : a.provider === "orca"
+                      ? l("모든 프로젝트 · ", "All projects · ")
+                      : ""}
                   {providerName(a.provider)}
                 </small>
               </span>
@@ -1799,6 +1973,10 @@ export default function AgentDesk({
               />
             ) : !ready || tab === "setup" ? (
               <Setup
+                pickProfile={(id) => {
+                  pick(id);
+                  if (id) jump("setup");
+                }}
                 route={route}
                 p={hub.state.profiles.find((profile) => profile.id === selected)}
                 l={l}

@@ -512,8 +512,12 @@
   margin-right: 10px;
   color: var(--main);
 }
-.sf .sf-sort:hover:not(:disabled) {
+.sf .sf-sort:hover:not(:disabled),
+.sf .sf-sort[aria-pressed="true"] {
   background: var(--glow);
+}
+.sf .sf-sort[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--main);
 }
 .sf .sf-elapsed {
   color: var(--quiet);

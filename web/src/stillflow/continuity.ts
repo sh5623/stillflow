@@ -151,6 +151,14 @@ export function agentError(code: string, l: Localize) {
       "같은 프로젝트의 프로필, 대기 중인 인계 또는 진행 중인 요청을 확인하세요.",
       "Check for a duplicate project, a queued handoff or an active request.",
     ],
+    projectTaken: [
+      "이 폴더에는 이미 담당자가 있습니다. 다른 폴더를 선택하거나 기존 프로필에서 담당자를 변경하세요.",
+      "This folder already has a manager. Choose another folder or edit the existing profile.",
+    ],
+    projectRequired: [
+      "추가할 봇이 맡을 프로젝트 폴더를 선택하세요.",
+      "Choose a project folder for the additional bot.",
+    ],
     stale: [
       "설정이나 원본이 바뀌었습니다. 연결과 파일 상태를 확인하세요.",
       "Check for changed files or a different connection.",

@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 
 // No provider calls. Exercise the built application with the same data shapes
 // as the signed bridge. The producer changes order on every simulated poll.
-async function board(page: Page, en = false) {
+async function board(page: Page, en = false, manager?: "all" | "project") {
   const l = (ko: string, english: string) => (en ? english : ko);
   const now = Date.now();
   const session = "codex:00000000-0000-4000-8000-000000000011";
@@ -42,21 +42,27 @@ async function board(page: Page, en = false) {
     ],
     visits: [{ provider: "codex", key: "proof", at: now / 1000 }],
   };
+  const bots = [{ key: "first", name: sources.botNames.forest }];
+  const existing = {
+    id: "bot",
+    provider: "orca",
+    managerKey: "first",
+    project: manager === "all" ? "" : "Another",
+    name: "agent",
+    followOrca: true,
+    records: [],
+    enabled: [],
+    botManaged: true,
+    icon: "bot",
+    purpose: "",
+    template: "coordinator",
+    model: "",
+    effort: "",
+  };
   const data = {
     ok: true,
-    profiles: [
-      profile,
-      {
-        id: "bot",
-        provider: "orca",
-        project: "Another",
-        name: "agent",
-        followOrca: true,
-        records: [],
-        enabled: [],
-        botManaged: true,
-      },
-    ],
+    profiles: manager ? [existing] : [profile, existing],
+    bots,
     hooks: ["codex"],
     installed: ["claude", "codex"],
     orca: true,
@@ -139,6 +145,7 @@ async function board(page: Page, en = false) {
         : {}),
     }));
   let mode = "initial";
+  let taken = false;
   let book = JSON.stringify({
     version: 1,
     language: en ? "en" : "ko",
@@ -160,16 +167,34 @@ async function board(page: Page, en = false) {
         return { permission: "denied" };
       case "state":
         return data;
-      case "external":
+      case "choose":
+        if (taken) return { ok: false, error: "projectTaken" };
+        return { ok: true, token: "new-folder", project: "Studio" };
+      case "save": {
+        if (!manager) throw Error("Unexpected save");
+        const added = {
+          ...existing,
+          id: "second-profile",
+          managerKey: String(message.managerKey),
+          project: message.token ? "Studio" : "",
+        };
+        data.profiles.push(added);
+        return { ...data, selected: added.id };
+      }
+      case "external": {
+        const key = message.managerKey ?? "first";
         return {
           ok: true,
           bound: true,
           paused: false,
-          linkedProfiles: ["bot"],
+          linkedProfiles: data.profiles
+            .filter((p) => "managerKey" in p && p.managerKey === key)
+            .map((p) => p.id),
           slack: true,
           slackTracking: true,
-          profileName: sources.botNames.forest,
+          profileName: bots.find((b) => b.key === key)?.name,
         };
+      }
       case "snapshot":
         return JSON.stringify({
           checked: now,
@@ -205,6 +230,21 @@ async function board(page: Page, en = false) {
           output = output
             .reverse()
             .map((r) => (r.id.startsWith("orca:") ? { ...r, updated: now - 1000 } : r));
+        if (mode === "arrival" || mode === "again") {
+          output.push({
+            project: "Gallery",
+            client: "terminal",
+            agents: ["Codex"],
+            sources: ["codex"],
+            state: "running",
+            started: now,
+            id: "codex:00000000-0000-4000-8000-000000000013",
+            resultKey: "next-proof",
+            title: l("새 초대장 작성", "New invitation"),
+            updated: now,
+          });
+          if (mode === "again") output.find((r) => r.id === session)!.updated = now + 1;
+        }
         if (mode === "end")
           output = output.map((r) =>
             r.id === session ? { ...r, updated: now - 10000, state: "done" } : r,
@@ -250,6 +290,10 @@ async function board(page: Page, en = false) {
   );
   return {
     calls,
+    addBot: (name: string) => bots.push({ key: "second", name }),
+    folderTaken: (value: boolean) => {
+      taken = value;
+    },
     change: async (next: string) => {
       mode = next;
       await page.getByRole("button", { name: l("새로고침", "Refresh"), exact: true }).click();
@@ -257,7 +301,7 @@ async function board(page: Page, en = false) {
   };
 }
 
-test("refresh updates in place, explicit sort moves rows and retains the waiting draft", async ({
+test("live sort stays selected across refreshes, filters and reload and preserves the waiting draft", async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1260, height: 800 });
@@ -282,10 +326,151 @@ test("refresh updates in place, explicit sort moves rows and retains the waiting
   await change("poll");
   await expect(entries.last().locator("time")).not.toHaveText(oldTime!);
   expect(await ids()).toEqual(before);
-  await page.getByRole("button", { name: "최신순 정리" }).click();
+  const sort = page.getByRole("button", { name: "최신순 유지" });
+  await expect(sort).toHaveAttribute("aria-pressed", "false");
+  await sort.click();
+  await expect(sort).toHaveAttribute("aria-pressed", "true");
   expect((await ids())[0]).toBe(before.at(-1));
+  await change("arrival");
+  await expect(entries.first()).toContainText("새 초대장 작성");
+  await expect(sort).toHaveAttribute("aria-pressed", "true");
+  await page.locator(".sf-feed-strip button").filter({ hasText: "Codex" }).click();
+  await expect(entries).toHaveCount(2);
+  await change("again");
+  await expect(entries.first()).toContainText("참가자 명단");
+  await page.locator(".sf-all-sources").click();
+  await expect(entries).toHaveCount(5);
+  await expect(sort).toHaveAttribute("aria-pressed", "true");
+  await page.screenshot({ path: info.outputPath("live-sort.png") });
   await expect(reply).toHaveValue("수요일로 정합니다");
   expect(calls.some((c) => c.op === "answer")).toBe(false);
+  await page.reload();
+  await expect(sort).toHaveAttribute("aria-pressed", "true");
+  await expect(entries.first()).toContainText("참가자 명단");
+  await sort.click();
+  await expect(sort).toHaveAttribute("aria-pressed", "false");
+  const held = await ids();
+  await change("poll");
+  await expect(entries).toHaveCount(4);
+  expect(await ids()).toEqual(held.filter((id) => !id?.endsWith("0013")));
+  await page.reload();
+  await expect(sort).toHaveAttribute("aria-pressed", "false");
+});
+
+test("add a second manager without selecting or replacing the global bot", async ({
+  page,
+}, info) => {
+  const { calls, addBot, folderTaken } = await board(page, true, "all");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const add = async () => {
+    await button("Add agent").click();
+    await page.getByRole("button", { name: /Connect an existing bot/ }).click();
+  };
+  await page.locator(".sf-manager").click();
+  await add();
+  await expect(page.locator(".ag-setup")).toHaveCount(0);
+  await expect(page.getByText("No unlinked bots found.")).toBeVisible();
+  await expect(page.locator(".ag-linked-bot")).toContainText("All projects");
+  await expect(button("Open profile")).toBeInViewport({ ratio: 0.9 });
+  await page.screenshot({ path: info.outputPath("existing-only.png") });
+  await button("Create a local agent").click();
+  await expect(page.locator(".ag-setup")).toContainText(
+    "automatic learning and session delivery are off",
+  );
+  await button("Existing Orca bot").click();
+  await button("Open profile").click();
+  await expect(page.locator(".ag-setup h2")).toHaveText("Bambi");
+  await add();
+  await button("Add to another project").click();
+  await expect(button("Create profile")).toBeDisabled();
+  await button("Choose another bot").click();
+  addBot("Maple");
+  await button("Refresh bots").click();
+  await expect(page.locator(".ag-add-bot")).toHaveText(["Maple"]);
+  await page.screenshot({ path: info.outputPath("agent-picker.png") });
+  await button("Maple").click();
+  await expect(page.locator(".ag-setup h2")).toHaveText("Maple");
+  await expect(button("Create profile")).toBeDisabled();
+  folderTaken(true);
+  await button("Choose project folder").click();
+  await expect(page.locator(".ag-status")).toContainText("already has a manager");
+  await expect(button("Create profile")).toBeDisabled();
+  folderTaken(false);
+  await button("Choose project folder").click();
+  await expect(button("Studio")).toBeVisible();
+  await button("Create profile").click();
+  await expect(page.locator(".ag-ready h2")).toContainText("Maple");
+  await expect(page.locator(".ag-side nav button")).toHaveCount(2);
+  await expect(page.locator(".ag-side nav button").first()).toContainText("Bambi");
+  await expect(page.locator(".ag-side nav button").last()).toContainText("Studio");
+  expect(calls.filter((c) => c.op === "save")).toMatchObject([
+    { id: "", managerKey: "second", token: "new-folder", provider: "orca" },
+  ]);
+  expect(calls.some((c) => c.command === "configure" || c.op === "archive")).toBe(false);
+  await page.screenshot({ path: info.outputPath("agent-added.png") });
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".sf-manager-label")).toHaveText("Bambi");
+  await expect(page.locator(".sf-bot-name")).toHaveText("Bambi");
+});
+
+test("same-name bots use distinct identities, only a new bot can fill the open global role", async ({
+  page,
+}, info) => {
+  const { addBot, calls } = await board(page, false, "project");
+  await page.locator(".sf-manager").click();
+  await page.getByRole("button", { name: "agent 추가" }).click();
+  await page.getByRole("button", { name: /기존 봇 연결/ }).click();
+  addBot("밤비");
+  await page.getByRole("button", { name: "목록 새로고침" }).click();
+  await expect(page.locator(".ag-linked-bot")).toContainText("밤비 · 1");
+  await expect(page.locator(".ag-add-bot")).toHaveText("밤비 · 2");
+  await page.screenshot({ path: info.outputPath("same-name.png") });
+  await page.getByRole("button", { name: "다른 프로젝트에 추가" }).click();
+  const submit = page.getByRole("button", { name: "프로필 만들기" });
+  await expect(submit).toBeDisabled();
+  await page.getByRole("button", { name: "다른 봇 선택" }).click();
+  await page.locator(".ag-add-bot").click();
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  await expect(page.locator(".ag-ready")).toBeVisible();
+  expect(calls.filter((c) => c.op === "save")).toMatchObject([
+    { id: "", managerKey: "second", token: "" },
+  ]);
+});
+
+test("Personal keeps a manually labeled task separate from live sessions and agent profiles", async ({
+  page,
+}, info) => {
+  const { calls, change } = await board(page, true);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.setViewportSize({ width: 1200, height: 940 });
+  await button("Personal").click();
+  await expect(page.locator(".sf-entry")).toHaveCount(0);
+  await page.locator(".sf-add").click();
+  await expect(page.getByRole("combobox", { name: "Space" })).toHaveValue("personal");
+  await page.getByRole("textbox", { name: "Title" }).fill("Plan a day trip");
+  await button("Codex").click();
+  await expect(page.getByText(/Labels the task only/)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("personal-label.png") });
+  await button("Add task").click();
+  await change("arrival");
+  await expect(page.locator(".sf-entry")).toHaveCount(1);
+  await expect(page.locator(".sf-entry")).toContainText("Plan a day trip");
+  const saved = JSON.parse(String(calls.find((c) => c.command === "store")?.value));
+  expect(saved.tasks).toMatchObject([
+    { space: "personal", agent: "Codex", stage: "running", title: "Plan a day trip" },
+  ]);
+  expect(saved.tasks[0]).not.toHaveProperty("managerKey");
+  expect(saved.tasks[0]).not.toHaveProperty("resultKey");
+  expect(
+    calls.some(
+      (c) =>
+        c.command === "configure" || ["save", "record", "answer", "hook"].includes(String(c.op)),
+    ),
+  ).toBe(false);
+  await button("Work").click();
+  await expect(page.locator(".sf-entry")).toHaveCount(5);
+  await expect(page.locator(".sf-board")).not.toContainText("Plan a day trip");
 });
 
 test("named source, workflow and verified links remain accessible without changing assignments", async ({
@@ -506,15 +691,52 @@ test("a visible change of scope in the example leaves the real board untouched",
   await button("설정").click();
   await page.locator(".sf-settings").getByText("예시로 체험하기").click();
   await expect(page.locator(".demo-preview")).toBeVisible();
+  const preview = page.locator(".demo-preview strong");
+  await expect(preview).toHaveText("봄 특별전 초대 · 4월 12일");
+  expect(await preview.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath("example-question.png") });
   await button("날짜를 앞으로").click();
-  await expect(page.locator(".demo-compare")).toContainText("4월 12일");
+  await expect(page.locator(".demo-compare b")).toHaveText([
+    "봄 특별전 초대 · 4월 12일",
+    "4월 12일 · 봄 특별전 초대",
+  ]);
   await page.screenshot({ path: info.outputPath("example-decision.png") });
   await button("프로젝트 기준으로 저장").click();
   await expect(page.locator(".demo-transition")).toContainText("5월 18일");
   await page.screenshot({ path: info.outputPath("example-next.png") });
   await button("체험 마치기").click();
   expect(calls.some((c) => c.op === "answer" || c.op === "record" || c.command === "store")).toBe(
+    false,
+  );
+});
+
+test("the phone cuts off the date, the decision keeps the full original and both choices", async ({
+  page,
+}, info) => {
+  const { calls } = await board(page, true);
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await button("Settings").click();
+  for (const change of [true, false]) {
+    await page.locator(".sf-settings").getByText("Try an example").click();
+    const preview = page.locator(".demo-preview strong");
+    await expect(preview).toHaveText("Spring show · April 12");
+    expect(await preview.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+    if (change) await page.screenshot({ path: info.outputPath("phone.png") });
+    await button(change ? "Date first" : "Keep the subject").click();
+    const titles = page.locator(".demo-compare b");
+    await expect(titles).toHaveText(
+      change ? ["Spring show · April 12", "April 12 · Spring show"] : ["Spring show · April 12"],
+    );
+    expect(await titles.evaluateAll((es) => es.every((e) => e.scrollWidth <= e.clientWidth))).toBe(
+      true,
+    );
+    await page.screenshot({
+      path: info.outputPath(change ? "full-original.png" : "unchanged.png"),
+    });
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".sf-example")).toHaveCount(0);
+  }
+  expect(calls.some((c) => c.command === "store" || c.op === "answer" || c.op === "record")).toBe(
     false,
   );
 });

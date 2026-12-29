@@ -97,6 +97,23 @@ it("keeps all 30 board rows in place across repeated updates and moves them only
   expect(clockText({ ...newer, start: null }, 5000, l)).toBe("Start unknown");
   expect(clockText({ ...job, start: 1000, updated: 61000 }, 9000000, l)).toContain("1m");
 });
+it("sorts incoming and changed work continuously, keeps ties stable and freezes on exit", () => {
+  const a = item("a", 10),
+    b = item("b", 9),
+    c = item("c", 12);
+  const start = arrange([], [a, b], true);
+  const next = arrange(start, [b, c, a], true);
+  expect(next).toEqual(["c", "a", "b"]);
+  b.updated = 13;
+  const sorted = arrange(next, [a, c, b], true);
+  expect(sorted).toEqual(["b", "c", "a"]);
+  c.updated = 13;
+  expect(arrange(sorted, [c, b, a], true)).toBe(sorted);
+  a.updated = 80_000;
+  expect(arrange(sorted, [a, c, b], true, 200)).toBe(sorted);
+  expect(arrange(sorted, [a, c, b])).toBe(sorted);
+  expect(arrange(sorted, [a, c, b, item("d", 99)])).toEqual([...sorted, "d"]);
+});
 it("binds answers to a scoped task and treats unattributable work as related", () => {
   const r = summarize([job], index, [], pulse, 4000, l)[0]!;
   expect(r.headline).toBe("Changed the title");

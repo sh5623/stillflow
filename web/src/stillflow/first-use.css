@@ -149,17 +149,25 @@
   border-color: var(--main);
 }
 .demo-preview {
+  align-self: center;
+  width: 12em;
+  max-width: 100%;
   border-radius: 22px;
   border: 3px solid var(--ink);
   padding: 16px;
   display: grid;
-  grid-template-columns: 20px 1fr;
+  grid-template-columns: 20px minmax(0, 1fr);
   gap: 8px;
   min-width: 0;
 }
 .demo-preview > div,
 .demo-preview > strong {
   grid-column: 1/-1;
+}
+.demo-preview > strong {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 .demo-preview > div {
   display: flex;
@@ -184,11 +192,17 @@
 }
 .demo-compare > div {
   display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1;
   gap: 6px;
   padding: 16px;
   background: var(--soft);
   border-radius: 12px;
+}
+.demo-compare > div > small:last-child {
+  font-weight: 400;
+  color: var(--quiet);
 }
 .demo-compare > div:last-child {
   background: var(--glow);

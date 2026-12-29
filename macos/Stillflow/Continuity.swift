@@ -3,7 +3,10 @@ import Foundation
 
 // The board and both SessionStart helpers share one private, atomic journal.
 // Neither this file nor a hook can edit the user's selected knowledge folder.
-enum ContinuityError: Error { case invalid, unavailable, busy, stale, limit, image, expired, cancelled }
+enum ContinuityError: Error {
+  case invalid, unavailable, busy, stale, limit, image, expired, cancelled
+  case projectTaken, projectRequired
+}
 
 struct NoteReference: Codable, Sendable {
   let id: String
@@ -197,6 +200,20 @@ struct ContinuityBook: Codable, Sendable {
   var version = 1
   var unreadable = 0
   var profiles: [ProjectAgent] = []
+
+  // Only one fallback manager and one assignment per canonical project.
+  // The picker and locked write must agree, even if a profile changed
+  // while the owner was reviewing a connection.
+  func checkAssignment(_ root: String, editing id: String, bot: String? = nil) throws {
+    guard unreadable == 0 else { throw ContinuityError.busy }
+    if profiles.contains(where: { $0.id != id && $0.root == root }) {
+      throw root.isEmpty ? ContinuityError.projectRequired : ContinuityError.projectTaken
+    }
+    if id.isEmpty, root.isEmpty, let bot,
+      profiles.contains(where: { $0.external && $0.externalID == bot }) {
+      throw ContinuityError.projectRequired
+    }
+  }
 
   mutating func update(_ id: String, _ body: (inout ProjectAgent) throws -> Void) throws {
     guard let i = profiles.firstIndex(where: { $0.id == id }) else { throw ContinuityError.stale }

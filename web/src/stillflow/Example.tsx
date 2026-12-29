@@ -15,9 +15,8 @@ export function Example({ l, close }: { l: Localize; close: () => void }) {
     panel.showModal();
     return () => panel.close();
   }, []);
-  const title = first
-    ? l("4월 12일 · 봄 특별전 초대", "April 12 · Spring show")
-    : l("봄 특별전 초대 · 4월 12일", "Spring show · April 12");
+  const original = l("봄 특별전 초대 · 4월 12일", "Spring show · April 12");
+  const title = first ? l("4월 12일 · 봄 특별전 초대", "April 12 · Spring show") : original;
   const rule = first
     ? l("초대장 제목은 날짜로 시작한다.", "Start invitation subjects with the date.")
     : l(
@@ -77,7 +76,7 @@ export function Example({ l, close }: { l: Localize; close: () => void }) {
                 <b>{l("갤러리", "Gallery")}</b>
                 <span>{l("오전 9:10", "9:10 AM")}</span>
               </div>
-              <strong>{l("봄 특별전 초대 · 4월…", "Spring show · April…")}</strong>
+              <strong>{original}</strong>
             </div>
             <div className="demo-question">
               <Thread stage="reply" />
@@ -131,14 +130,26 @@ export function Example({ l, close }: { l: Localize; close: () => void }) {
         ) : (
           <div className="demo-decision">
             <div className="demo-compare">
+              {first && (
+                <>
+                  <div>
+                    <small>{l("처음 받은 제목", "Original")}</small>
+                    <b>{original}</b>
+                    <small>
+                      {l("휴대폰에서는 날짜가 잘려요.", "The date gets cut off on phones.")}
+                    </small>
+                  </div>
+                  <ArrowRight />
+                </>
+              )}
               <div>
-                <small>{l("처음 받은 제목", "Original")}</small>
-                <b>{l("봄 특별전 초대 · 4월…", "Spring show · April…")}</b>
-              </div>
-              <ArrowRight />
-              <div>
-                <small>{l("내가 고른 제목", "Selected")}</small>
+                <small>
+                  {first
+                    ? l("내가 고른 제목", "Selected")
+                    : l("처음 받은 제목 유지", "Original · Unchanged")}
+                </small>
                 <b>{title}</b>
+                {first && <small>{l("날짜가 먼저 보여요.", "The date appears first.")}</small>}
               </div>
             </div>
             <p>

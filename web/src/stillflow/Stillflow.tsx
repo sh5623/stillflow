@@ -382,7 +382,10 @@ function Board({
   const tones = useMemo(() => assignTones(assigned, all), [assigned, all]);
   if (tones !== assigned) remember(tones);
   const { releases, accept } = useReplyMotion(all, motion.paused);
-  const order = useBoardOrder(all);
+  const byUpdate = book.sortByUpdate === true;
+  const order = useBoardOrder(all, byUpdate, now);
+  // Reading a reply or reviewing completed work must not change its neighbours.
+  const panelOrder = useBoardOrder(all);
   const visible = all
     .filter(
       (t) => (book.personal || t.space !== "personal") && (space === "all" || t.space === space),
@@ -420,7 +423,7 @@ function Board({
   const away = useReturnToBoard(filtered, JSON.stringify([space, filter, sources?.profile]));
   const [catchup, catchUp] = useState(false);
   const questions = groupReplies(
-    visible.filter((t) => t.stage === "reply" && t.source !== "memory").sort(order.compare),
+    visible.filter((t) => t.stage === "reply" && t.source !== "memory").sort(panelOrder.compare),
     index,
   );
   const mine = replyQueue(questions);
@@ -434,10 +437,10 @@ function Board({
         ((byOutcome.get(t.id)?.state === "checked" && t.stage !== "reply") ||
           (t.stage === "done" && !sessionEnded(t) && !byOutcome.has(t.id))),
     )
-    .sort(order.compare);
+    .sort(panelOrder.compare);
   const turns = filtered
     .filter((t) => sessionEnded(t) && byOutcome.get(t.id)?.state !== "checked")
-    .sort(order.compare);
+    .sort(panelOrder.compare);
   const reviewCount = space === "personal" ? 0 : learningCount + candidates.length;
   const replies = useRef<Drafts>(new Map());
   const activityTime = useActivityTimes(all);
@@ -473,11 +476,18 @@ function Board({
     includeWaiting || !primary.length
       ? active.length
         ? active
-        : filter
-          ? filtered.slice(0, 4)
-          : [...turns, ...done].slice(0, 4)
+        : byUpdate
+          ? (filter ? [...filtered] : [...turns, ...done]).sort(order.compare).slice(0, 4)
+          : (filter ? filtered : [...turns, ...done]).slice(0, 4)
       : primary;
-  const scope = JSON.stringify([space, filter, book.personal, sources?.profile, includeWaiting]);
+  const scope = JSON.stringify([
+    space,
+    filter,
+    book.personal,
+    sources?.profile,
+    includeWaiting,
+    byUpdate,
+  ]);
   const { rows: rolling, animating } = releaseRows(liveRows, releases, scope);
   const accepted = (item: Item) => accept(item, rolling, scope);
   const vary = singleFlow(rolling);
@@ -1619,14 +1629,27 @@ function Board({
               <button
                 type="button"
                 className="sf-sort"
-                onClick={order.sortNow}
-                title={l(
-                  "현재 목록을 한 번만 최신순으로 정렬합니다. 이후에는 자리를 유지해요.",
-                  "Sort once by latest change. Rows then stay in place.",
-                )}
+                aria-pressed={byUpdate}
+                disabled={busy}
+                onClick={() => {
+                  const next = { ...book, sortByUpdate: !byUpdate };
+                  if (readOnly) setBook(next);
+                  else void persist(next);
+                }}
+                title={
+                  byUpdate
+                    ? l(
+                        "최신순 유지 중 · 누르면 자동 정렬 끄기",
+                        "Sorting by latest update. Click to stop automatic sorting.",
+                      )
+                    : l(
+                        "업무가 추가되거나 바뀔 때마다 최신순으로 정렬",
+                        "Keep new and updated tasks at the top",
+                      )
+                }
               >
-                {l("최신순 정리", "Sort by update")}
-                <ArrowDownWideNarrow size={14} />
+                {l("최신순 유지", "Sort by update")}
+                {byUpdate ? <Check size={14} /> : <ArrowDownWideNarrow size={14} />}
               </button>
               <small>{l("최근 변경", "Updated")}</small>
             </div>

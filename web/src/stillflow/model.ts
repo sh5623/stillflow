@@ -24,6 +24,7 @@ export type Book = {
   language: "ko" | "en";
   theme: "light" | "dark" | "system";
   personal: boolean;
+  sortByUpdate?: boolean;
   tasks: Task[];
   results?: import("./results").ReviewMark[];
 };
