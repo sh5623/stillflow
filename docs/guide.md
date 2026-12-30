@@ -2,9 +2,9 @@
 
 [한국어](guide.ko.md) · [Overview](../README.md) · [Build instructions](../CONTRIBUTING.md)
 
-## Install the 0.12.0 beta
+## Install the 0.12.1 beta
 
-On an Apple silicon Mac running macOS 14 or later, download the [ZIP](https://github.com/sh5623/stillflow/releases/download/v0.12.0/Stillflow-macOS.zip), unzip it and move Stillflow into Applications. Quit the previous app first. This beta is locally signed and not notarized by Apple. If macOS blocks launch, review the [checksums](https://github.com/sh5623/stillflow/releases/download/v0.12.0/SHA256SUMS) and [Apple guidance](https://support.apple.com/en-us/102445). You can also [try the board](https://seungho-apps.vercel.app/stillflow#turn) in a browser.
+On an Apple silicon Mac running macOS 14 or later, download the [ZIP](https://github.com/sh5623/stillflow/releases/download/v0.12.1/Stillflow-macOS.zip), unzip it and move Stillflow into Applications. Quit the previous app first. This beta is locally signed and not notarized by Apple. If macOS blocks launch, review the [checksums](https://github.com/sh5623/stillflow/releases/download/v0.12.1/SHA256SUMS) and [Apple guidance](https://support.apple.com/en-us/102445). You can also [try the board](https://seungho-apps.vercel.app/stillflow#turn) in a browser.
 
 ## Get started
 
@@ -12,7 +12,8 @@ Choose Claude, Codex, Gemini or Grok and click **View flow**. Only then does Sti
 
 ![Agent picker](../media/setup-en.png)
 
-- The most recently updated task appears first. Three strands in motion represent a working session. Their length and speed do not measure progress.
+- **The flow is ordered by session start, oldest first.** A new event or question leaves the session in place. History stays sorted by latest activity. Three strands in motion represent a working session. Their length and speed do not measure progress.
+- The clock shows elapsed time since the current task began, including time waiting for input. A new task in the same session resets the timer. If the task start is missing, **Session** or **Seen** identifies a timer based on the session start or first observation.
 - The left side shows working sessions and requests that need input, approval or a status check. Idle, completed and stopped sessions appear only in History. Resuming a task brings it back into the flow.
 - **History** previews up to six recent sessions including current work. Use **See all** or **⌘F** to browse everything and search by task name, project, agent or status. Close a detail to return to the same search.
 - Use the moon or sun button to switch between dark and light mode. Choose **Appearance → System** in Settings to follow macOS again.
@@ -24,7 +25,7 @@ Choose Claude, Codex, Gemini or Grok and click **View flow**. Only then does Sti
 
 ## What stays in History
 
-Stillflow keeps one local summary per observed session starting with this build. It does not import entire chat histories or save questions or answers. Confirmed completed or stopped sessions retain that status after leaving the live window. If the outcome is unknown, the record becomes a **Past session**. Deselecting an agent hides its history. [Storage details](../PRIVACY.md)
+Stillflow keeps one local summary per observed session starting with version 0.12.0. It does not import entire chat histories or save questions or answers. Confirmed completed or stopped sessions retain that status after leaving the live window. If the outcome is unknown, the record becomes a **Past session**. Deselecting an agent hides its history. [Storage details](../PRIVACY.md)
 
 ## How sessions are counted
 
@@ -53,6 +54,6 @@ Questions and choices are read-only. If available, use **Go to app** or **Go to 
 
 ## Upgrading
 
-The first launch of 0.12.0 preselects any saved Claude and Codex choices. Confirm them before detection starts. Previous task and knowledge files remain in place and are outside the new board.
+Version 0.12.1 keeps 0.12.0 preferences and history. For earlier releases, the picker preselects any saved Claude and Codex choices. Confirm them before detection starts. Previous task and knowledge files remain in place and are outside the new board.
 
 Hooks and Slack bot integrations that you opted into in older versions may still run independently. If you no longer use them, disable them in the earlier version before upgrading. Stillflow leaves external settings untouched. [Storage and migration details](../PRIVACY.md)

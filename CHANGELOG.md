@@ -1,5 +1,11 @@
 # Releases
 
+## [0.12.1 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.1)
+
+- Keep the left-hand flow in session start order, oldest first. Activity and questions no longer reshuffle the list. History still shows the latest activity first.
+- Display elapsed time for the current task. Label session-start and first-observation fallbacks when the provider omits the task start.
+- Preserve existing history and preferences. Keep the original session time across new turns and restarts.
+
 ## [0.12.0 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.0)
 
 - Show active work on the left, sorted by latest activity. Search all observed sessions in a local history panel. Switch appearance from the board.

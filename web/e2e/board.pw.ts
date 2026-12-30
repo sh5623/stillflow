@@ -253,9 +253,7 @@ test("browser mode is honest about the absent native reader", async ({ page }) =
   await expect(page.locator(".sf-entry,.live")).toHaveCount(0);
 });
 
-test("identical project titles stay distinguishable when a new question moves up", async ({
-  page,
-}) => {
+test("identical project titles keep their positions when a question arrives", async ({ page }) => {
   const f = demo("en", true);
   f.feed.rows = [f.feed.rows[1], { ...f.feed.rows[1], id: "claude:second-1234" }];
   await start(page, f);
@@ -268,7 +266,8 @@ test("identical project titles stay distinguishable when a new question moves up
     window.fixture.feed.rows[1].updated = window.fixture.feed.checked + 1;
     window.dispatchEvent(new Event("focus"));
   });
-  await expect(page.locator(".sf-entry").first().locator(".session-tag")).toHaveText("#1234");
+  await expect(page.locator(".sf-entry.reply .session-tag")).toHaveText("#1234");
+  await expect(tags).toHaveText(previous);
   await expect(page.locator(".sf-knot")).toHaveCount(1);
 });
 
@@ -292,6 +291,7 @@ test("the flow keeps only work, questions, approvals and unconfirmed requests", 
     ...working,
     id: "claude:approval",
     title: "Install packages",
+    sessionStarted: f.feed.checked - 1900000,
     approval: true,
     state: "waiting",
     updated: f.feed.checked - 240_000,
@@ -302,6 +302,7 @@ test("the flow keeps only work, questions, approvals and unconfirmed requests", 
       ...ask,
       id: "codex:unknown",
       title: "Check one more screen",
+      sessionStarted: f.feed.checked - 1800000,
       state: "unconfirmed",
       updated: f.feed.checked - 300_000,
     },
@@ -532,30 +533,62 @@ test("switch appearance in place, keeping selection and restoring the manual the
   await expect(page.locator(".sf:not(.night) .board")).toBeVisible();
 });
 
-test("newer updates move above older questions without changing the selected session", async ({
+test("the flow stays in session start order across activity, new turns and filters while history reorders", async ({
   page,
 }) => {
   const f = demo("en", true);
   f.feed.rows[2].updated = f.feed.checked;
   await start(page, f);
   const titles = page.locator(".tasks .task-title");
-  await expect(titles).toHaveText([
-    f.feed.rows[2].title,
-    f.feed.rows[0].title,
-    f.feed.rows[1].title,
-  ]);
+  const expected = f.feed.rows.map((x) => x.title);
+  await expect(titles).toHaveText(expected.slice(0, 3));
+  await expect(page.locator(".history-title strong").first()).toHaveText(expected[2]);
   await page.locator(".sf-entry.reply").click();
   await page.evaluate(() => {
-    window.fixture.feed.rows[3].state = "running";
-    window.fixture.feed.rows[3].updated = window.fixture.feed.checked + 1;
+    const { rows, checked } = window.fixture.feed;
+    rows[3].state = "running";
+    rows[3].updated = checked + 2;
+    rows[1].started = checked - 1000;
+    rows[1].updated = checked + 1;
+    rows.reverse();
     window.dispatchEvent(new Event("focus"));
   });
-  await expect(titles.first()).toHaveText(f.feed.rows[3].title);
-  await expect(page.locator(".details h2")).toHaveText(f.feed.rows[0].title);
+  await expect(titles).toHaveText(expected);
+  await expect(page.locator(".details h2")).toHaveText(expected[0]);
   await page.locator(".needs").click();
-  await expect(titles).toHaveText([f.feed.rows[0].title]);
+  await expect(titles).toHaveText([expected[0]]);
   await page.getByText("Show all tasks").click();
-  await expect(titles.first()).toHaveText(f.feed.rows[3].title);
+  await expect(titles).toHaveText(expected);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".history-title strong").first()).toHaveText(expected[3]);
+});
+
+test("elapsed time ticks without updates, reflects the new request, and labels fallbacks", async ({
+  page,
+}) => {
+  const f = demo("ko", true);
+  await page.clock.install({ time: new Date(f.feed.checked - 3000) });
+  await page.clock.pauseAt(new Date(f.feed.checked));
+  f.feed.rows[0].started = f.feed.checked - 59000;
+  Object.assign(f.feed.rows[1], { started: null, sessionStarted: f.feed.checked - 3610000 });
+  Object.assign(f.feed.rows[2], {
+    started: null,
+    sessionStarted: null,
+    firstSeen: f.feed.checked - 120000,
+  });
+  await start(page, f);
+  const clocks = page.locator(".tasks .elapsed");
+  await expect(clocks).toHaveText(["59초", "세션 1시간 00분", "감지 2분 00초"]);
+  await page.clock.fastForward(2000);
+  await expect(clocks.first()).toHaveText("1분 01초");
+  await page.evaluate(() => {
+    const { rows } = window.fixture.feed;
+    rows[0].started = Date.now();
+    rows[0].state = "running";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(clocks.first()).toHaveText("0초");
+  await expect(page.locator(".tasks .task-title").first()).toHaveText(f.feed.rows[0].title);
 });
 
 test("a failed quick preference save leaves the previous mode and can be retried", async ({

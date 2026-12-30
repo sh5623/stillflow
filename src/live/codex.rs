@@ -2,7 +2,7 @@
 use super::{
     Session,
     chat::{recent, regular},
-    claude::{project_name, safe_title},
+    claude::{project_name, safe_title, valid_time},
     valid_id,
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,8 @@ pub(super) struct Cursor {
     inode: u64,
     offset: u64,
     updated: i64,
+    #[serde(default)]
+    session_started: i64,
     started: i64,
     state: String,
     turn: Option<String>,
@@ -352,6 +354,25 @@ fn completed_item(c: &mut Cursor, item: &Value) {
     }
 }
 
+fn is_start(event: &Value) -> bool {
+    event["type"] == "event_msg"
+        && matches!(
+            event["payload"]["type"].as_str(),
+            Some("task_started" | "turn_started")
+        )
+}
+
+fn work_start(event: &Value, at: i64, session_started: i64) -> Option<i64> {
+    // The payload's started_at is in seconds. The envelope timestamp has
+    // millisecond precision and can disambiguate a same-second session start.
+    let valid = |t: &i64| valid_time(*t, at) && *t >= session_started;
+    event["payload"]["started_at"]
+        .as_i64()
+        .and_then(|seconds| seconds.checked_mul(1000))
+        .filter(valid)
+        .or_else(|| crate::sources::time(&event["timestamp"]).filter(valid))
+}
+
 fn record(c: &mut Cursor, line: &[u8], at: i64) {
     if line.len() > RECORD {
         return;
@@ -373,15 +394,17 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
     let p = &v["payload"];
     let turn = p["turn_id"].as_str().filter(|s| valid_id(s));
     let kind = p["type"].as_str().unwrap_or_default();
-    let time = crate::sources::time(&v["timestamp"]).unwrap_or(at).min(at);
-    if v["type"] == "event_msg" && matches!(kind, "task_started" | "turn_started") {
+    if is_start(&v) {
         if turn.is_some() && turn == c.turn.as_deref() {
             return;
         }
         c.turn = turn.map(String::from);
         c.approval = false;
         c.pending.clear();
-        c.started = time;
+        c.started = work_start(&v, at, c.session_started).unwrap_or(0);
+        if c.session_started == 0 {
+            c.session_started = c.started;
+        }
         c.state = "running".into();
         return;
     }
@@ -509,6 +532,11 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Opt
     let m = file.metadata()?;
     let mut cursor = if let Some(c) = previous.get(&m.ino()).filter(|c| {
         c.device == m.dev()
+            && (c.session_started == 0 || valid_time(c.session_started, at))
+            && (c.started == 0
+                || (c.session_started > 0
+                    && c.started >= c.session_started
+                    && valid_time(c.started, at)))
             && (c.offset < m.len() || (c.offset == m.len() && c.updated == at))
             && c.updated <= at
             && path
@@ -521,7 +549,8 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Opt
         c.clone()
     } else {
         let mut first = Vec::new();
-        BufReader::new(file.by_ref().take(HEADER)).read_until(b'\n', &mut first)?;
+        let mut header = BufReader::new(file.by_ref().take(HEADER));
+        header.read_until(b'\n', &mut first)?;
         let meta: Value = serde_json::from_slice(&first)?;
         let p = &meta["payload"];
         let id = p["id"]
@@ -539,6 +568,24 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Opt
         if background(p) {
             return Ok(None);
         }
+        let mut session_started = [&p["timestamp"], &meta["timestamp"]]
+            .into_iter()
+            .filter_map(crate::sources::time)
+            .find(|t| valid_time(*t, at))
+            .unwrap_or(0);
+        // For older metadata, recover the first task within the existing
+        // header budget even when only the very end of a long log is replayed.
+        if session_started == 0 && m.len() > WINDOW {
+            first.clear();
+            header.read_to_end(&mut first)?;
+            session_started = first
+                .split_inclusive(|b| *b == b'\n')
+                .filter(|line| line.ends_with(b"\n") && line.len() <= RECORD)
+                .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+                .filter(is_start)
+                .find_map(|event| work_start(&event, at, 0))
+                .unwrap_or(0);
+        }
         let project = project_name(p["cwd"].as_str().unwrap_or_default());
         Cursor {
             device: m.dev(),
@@ -546,6 +593,7 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Opt
             id: id.to_owned(),
             inode: m.ino(),
             updated: at,
+            session_started,
             project,
             ..Default::default()
         }
@@ -555,8 +603,8 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Opt
     let begin = cursor.offset.max(m.len().saturating_sub(WINDOW + 1));
     let gap = begin != cursor.offset;
     if gap {
-        // Never reuse pre-gap evidence, even if the new tail contains only
-        // part of a record. The skipped bytes could have resolved the call.
+        // Keep the original session start. A skipped region can change
+        // the active turn or resolve a question, never the session identity.
         cursor.turn = None;
         cursor.approval = false;
         cursor.state.clear();
@@ -648,6 +696,7 @@ pub(super) fn scan(
                     .cloned()
                     .unwrap_or_else(|| c.project.clone()),
                 state: state.into(),
+                session_started: c.session_started,
                 started: c.started,
                 updated: at,
                 pid: None,
@@ -974,6 +1023,86 @@ mod tests {
     }
 
     #[test]
+    fn session_time_survives_resume_new_tasks_and_cursor_roundtrip() {
+        use std::io::Write;
+        let f = super::super::chat::Fixture::new();
+        let now = f.now;
+        let first = now - 86_400_000;
+        let second = now - 120_000;
+        let iso = chrono::DateTime::from_timestamp_millis(first)
+            .unwrap()
+            .to_rfc3339();
+        let header = |id: &str, payload: Value, envelope: i64| {
+            json!({"type":"session_meta","timestamp":envelope,
+                "payload":{"source":"cli","id":id,"timestamp":payload}})
+        };
+        let turn = |id: &str, at: i64| {
+            json!({"type":"event_msg","timestamp":at,
+                "payload":{"type":"task_started","turn_id":id}})
+        };
+        let path = f.write(
+            "sessions/2026/12/27/rollout-first.jsonl",
+            format!(
+                "{}\n{}\n",
+                header("first", json!(iso), now - 60_000),
+                turn("a", first + 2000)
+            ),
+        );
+        // A malformed payload should not obscure the valid header timestamp.
+        f.write(
+            "sessions/2026/12/27/rollout-second.jsonl",
+            format!(
+                "{}\n{}\n",
+                header("second", json!(i64::MAX), second),
+                turn("b", second + 2000)
+            ),
+        );
+        let (mut rows, old, _) = scan(&f.root, vec![], now).unwrap();
+        rows.sort_by_key(|s| s.session_started);
+        assert_eq!(
+            (rows[0].session_started, rows[0].started),
+            (first, first + 2000)
+        );
+        assert_eq!(
+            (rows[1].session_started, rows[1].started),
+            (second, second + 2000)
+        );
+        let old = serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        let mut log = OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(
+            log,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}})
+        )
+        .unwrap();
+        writeln!(log, "{}", header("first", json!(now - 1000), now)).unwrap();
+        writeln!(log, "{}", turn("c", now - 500)).unwrap();
+        for cached in [old, vec![]] {
+            let (mut resumed, _, _) = scan(&f.root, cached, now + 1000).unwrap();
+            resumed.sort_by_key(|s| s.session_started);
+            assert_eq!(resumed[0].id, "first");
+            assert_eq!(resumed[0].session_started, first);
+            assert_eq!(resumed[0].started, now - 500);
+            assert_eq!(resumed[1].session_started, second);
+        }
+    }
+
+    #[test]
+    fn unknown_timestamps_do_not_use_file_modification_time_as_a_start() {
+        let f = super::super::chat::Fixture::new();
+        let header = json!({"type":"session_meta","timestamp":i64::MAX,
+            "payload":{"id":"safe","timestamp":i64::MIN}});
+        let event = json!({"type":"event_msg","timestamp":-5,
+            "payload":{"type":"turn_started","turn_id":"a","started_at":i64::MAX}});
+        f.write(
+            "sessions/2026/12/27/rollout-safe.jsonl",
+            format!("{header}\n{event}\n"),
+        );
+        let (rows, _, _) = scan(&f.root, vec![], f.now).unwrap();
+        assert_eq!((rows[0].session_started, rows[0].started), (0, 0));
+    }
+
+    #[test]
     fn long_rollouts_recover_the_current_turn_and_drop_pre_gap_waits() {
         use std::io::Write;
         let root = std::env::temp_dir().join(format!("sf-tail-{}", std::process::id()));
@@ -984,7 +1113,8 @@ mod tests {
         let head = json!({"type":"session_meta","payload":{"id":"safe","source":"cli",
             "instructions":"x".repeat(RECORD + 1)}});
         let event = |payload: Value| json!({"type":"event_msg","payload":payload}).to_string();
-        let start = event(json!({"type":"turn_started","turn_id":"a"}));
+        let created = chrono::Utc::now().timestamp() - 7200;
+        let start = event(json!({"type":"turn_started","turn_id":"a","started_at":created}));
         let ask = event(json!({"type":SYNC_ASK,"call_id":"call_a","turn_id":"a",
             "questions":[{"question":"Still open?"}]}));
         let other = event(json!({"type":"turn_aborted","turn_id":"b"}));
@@ -997,6 +1127,10 @@ mod tests {
         let now = chrono::Utc::now().timestamp_millis();
         let (rows, old, _) = scan(&root, vec![], now).unwrap();
         assert_eq!(rows[0].state, "reply");
+        assert_eq!(
+            (rows[0].session_started, rows[0].started),
+            (created * 1000, 0)
+        );
         assert_eq!(rows[0].questions[0].title, "Still open?");
         assert_eq!(old[0].turn.as_deref(), Some("a"));
         let (rows, old, _) = scan(&root, old, now + 16 * 60_000).unwrap();
@@ -1008,14 +1142,19 @@ mod tests {
         let (rows, old, report) = scan(&root, old, now).unwrap();
         assert!(rows.is_empty() && report.partial());
         assert!(old[0].pending.is_empty());
+        assert_eq!(old[0].session_started, created * 1000);
         writeln!(
             file,
             "\n{}",
-            event(json!({"type":"turn_started","turn_id":"c"}))
+            event(json!({"type":"turn_started","turn_id":"c","started_at":created + 3600}))
         )
         .unwrap();
         let (rows, _, report) = scan(&root, old, now + 16 * 60_000).unwrap();
         assert_eq!(rows[0].state, "waiting");
+        assert_eq!(
+            (rows[0].session_started, rows[0].started),
+            (created * 1000, (created + 3600) * 1000)
+        );
         assert!(rows[0].questions.is_empty() && !report.partial());
         fs::remove_dir_all(root).unwrap();
     }

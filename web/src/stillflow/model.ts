@@ -25,6 +25,8 @@ type Row = {
   appOnly?: boolean;
   canOpen?: boolean;
   updated: number;
+  sessionStarted?: number | null;
+  firstSeen?: number;
   started: number | null;
   questions?: Question[];
 };

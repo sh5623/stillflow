@@ -1,10 +1,11 @@
 import { Moon, Settings as Gear, Sun } from "lucide-react";
 import { useEffect, useState } from "react";
 import { desktop, request } from "../desktop/bridge";
-import { arrange, clock, duplicateLabels } from "./boardOrder";
+import { bySessionStart, clock, duplicateLabels } from "./boardOrder";
 import { activeWork, mergeHistory } from "./history";
 import { HistoryPanel } from "./HistoryPanel";
 import { useHistory } from "./useHistory";
+import { Elapsed } from "./Elapsed";
 import { Details } from "./Details";
 import { clientLabel, names, providers, status, type Settings, type Translate } from "./model";
 import { Picker } from "./Picker";
@@ -26,7 +27,7 @@ type BoardProps = {
 function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProps) {
   const { feed, failed } = useFeed(settings);
   const archive = useHistory(settings.providers, failed ? -1 : feed?.historyRevision);
-  const ordered = arrange(feed?.items ?? []);
+  const ordered = bySessionStart(feed?.items ?? []);
   const history = mergeHistory(archive.saved, ordered);
   const labels = duplicateLabels(history);
   const [query, setQuery] = useState<string | null>(null);
@@ -197,7 +198,7 @@ function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProp
                         {item.project && item.project !== title && (
                           <span className="project">{item.project}</span>
                         )}
-                        <time>{clock(item.updated)}</time>
+                        <Elapsed item={item} t={t} />
                       </span>
                       <strong className="task-title" dir="auto">
                         {title}

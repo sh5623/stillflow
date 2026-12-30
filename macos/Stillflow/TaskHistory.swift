@@ -1,6 +1,30 @@
 import Foundation
 import SQLite3
 
+// A resumed process can report a later start for the same session. Keep the
+// oldest source timestamp separate from the first observed activity.
+struct SessionTiming: Sendable, Equatable {
+  let sessionStarted: Int?
+  let firstSeen: Int
+
+  func preserving(_ old: Self?) -> Self {
+    guard let old else { return self }
+    return Self(
+      sessionStarted: [old.sessionStarted, sessionStarted].compactMap { $0 }.min(),
+      firstSeen: old.firstSeen)
+  }
+
+  func apply(to row: inout Frame.Row) {
+    row["sessionStarted"] = sessionStarted.map { $0 as Any } ?? NSNull()
+    row["firstSeen"] = firstSeen
+  }
+}
+
+struct HistoryUpdate: Sendable {
+  let revision: Int
+  let timing: [String: SessionTiming]
+}
+
 // The allowlist is also the entire storage schema. A live row, its questions
 // and the collector's private cursors never go to SQLite.
 struct TaskRecord: Sendable, Equatable {
@@ -12,6 +36,7 @@ struct TaskRecord: Sendable, Equatable {
   let started: Int
   let updated: Int
   let state: String
+  let timing: SessionTiming
 
   init?(_ row: Frame.Row) {
     guard row["appOnly"] as? Bool != true,
@@ -41,6 +66,11 @@ struct TaskRecord: Sendable, Equatable {
     client = ["terminal", "hosted", source.rawValue + "-app"].contains(kind) ? kind : ""
     started = max(0, row["started"] as? Int ?? 0)
     self.updated = updated
+    let session = row["sessionStarted"] as? Int ?? 0
+    let observed = row["firstSeen"] as? Int ?? 0
+    timing = SessionTiming(
+      sessionStarted: session > 0 && session <= updated ? session : nil,
+      firstSeen: observed > 0 ? observed : (started > 0 && started <= updated ? started : updated))
     // Only a terminal signal can establish completion. Disappearing from
     // the live window does not imply success, failure or a pending question.
     state = status == "done" || status == "issue" ? status : "past"
@@ -52,6 +82,7 @@ struct TaskRecord: Sendable, Equatable {
       "updated": updated, "state": state,
     ]
     row["started"] = started > 0 ? started as Any : NSNull()
+    timing.apply(to: &row)
     if !client.isEmpty { row["client"] = client }
     return row
   }
@@ -66,6 +97,7 @@ struct TaskRecord: Sendable, Equatable {
 actor TaskHistory {
   private let file: URL
   private var recent: [String: TaskRecord] = [:]
+  private var timing: [String: SessionTiming] = [:]
   private var revision = 0
   private var failed = false
   // A visible live row overlays its archive entry. Keep its timestamp on disk
@@ -76,18 +108,21 @@ actor TaskHistory {
     file = directory.appendingPathComponent("History.sqlite3")
   }
 
-  func merge(_ summaries: [TaskRecord]) -> Int {
+  func merge(_ summaries: [TaskRecord]) -> HistoryUpdate {
     let current = Dictionary(
       summaries.map { ($0.id, $0) },
       uniquingKeysWith: {
         $0.updated > $1.updated ? $0 : $1
       })
-    let changed = current.values.filter { $0 != recent[$0.id] }
+    let changed = current.values.filter { failed || $0 != recent[$0.id] }
+    timing = current.mapValues { $0.timing.preserving(timing[$0.id]) }
     var refresh = failed || pending.contains { current[$0] == nil }
     do {
       if !changed.isEmpty || failed {
         let store = try HistoryStore(file)
-        for item in try store.upsert(changed) {
+        let saved = try store.upsert(changed, timing: timing)
+        timing.merge(saved.timing) { _, persisted in persisted }
+        for item in saved.changed {
           if item.sameActiveTask(as: recent[item.id]) {
             pending.insert(item.id)
           } else {
@@ -105,7 +140,7 @@ actor TaskHistory {
       if !failed { revision += 1 }
       failed = true
     }
-    return revision
+    return HistoryUpdate(revision: revision, timing: timing)
   }
 
   func rows(_ selected: [Provider]) throws -> [TaskRecord] {
@@ -146,14 +181,30 @@ private final class HistoryStore {
     }
     db = connection
     sqlite3_busy_timeout(db, 250)
+    try execute("PRAGMA trusted_schema=OFF")
+    let version = try prepare("PRAGMA user_version")
+    defer { sqlite3_finalize(version) }
+    guard sqlite3_step(version) == SQLITE_ROW else { throw SourceError.unavailable }
+    let schema = sqlite3_column_int(version, 0)
+    sqlite3_reset(version)
+    if schema == 1 { return }
+    guard schema == 0 else { throw SourceError.invalid }
+    // Version 0.12.0 stored turn times. They can seed an ordering fallback
+    // only. A later official session start always takes priority over it.
     try execute(
       """
-      PRAGMA trusted_schema=OFF;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS sessions(
         id TEXT PRIMARY KEY, provider TEXT NOT NULL, title TEXT NOT NULL,
         project TEXT NOT NULL, client TEXT NOT NULL, started INTEGER NOT NULL,
         updated INTEGER NOT NULL, state TEXT NOT NULL
       ) WITHOUT ROWID;
+      ALTER TABLE sessions ADD COLUMN session_started INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE sessions ADD COLUMN first_seen INTEGER NOT NULL DEFAULT 0;
+      UPDATE sessions SET first_seen = CASE
+        WHEN started > 0 AND started <= updated THEN started ELSE updated END;
+      PRAGMA user_version=1;
+      COMMIT;
       """)
   }
 
@@ -178,11 +229,13 @@ private final class HistoryStore {
     }
   }
 
-  func upsert(_ records: [TaskRecord]) throws -> [TaskRecord] {
+  func upsert(_ records: [TaskRecord], timing: [String: SessionTiming]) throws
+    -> (changed: [TaskRecord], timing: [String: SessionTiming])
+  {
     let write = try prepare(
       """
-      INSERT INTO sessions (id,provider,title,project,client,started,updated,state)
-      VALUES (?,?,?,?,?,?,?,?)
+      INSERT INTO sessions (id,provider,title,project,client,started,updated,state,first_seen)
+      VALUES (?,?,?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET title=excluded.title, project=excluded.project,
         client=excluded.client, started=excluded.started, updated=excluded.updated, state=excluded.state
       WHERE excluded.updated > sessions.updated OR
@@ -191,9 +244,21 @@ private final class HistoryStore {
           (sessions.title,sessions.project,sessions.client,sessions.started,sessions.state))
       """)
     defer { sqlite3_finalize(write) }
+    // An older observation may prove an earlier session start without being
+    // allowed to replace the most recent turn, title or completion status.
+    let earlier = try prepare(
+      """
+      UPDATE sessions SET session_started=?2
+      WHERE id=?1 AND (session_started=0 OR session_started>?2)
+      """)
+    defer { sqlite3_finalize(earlier) }
+    let lookup = try prepare("SELECT session_started, first_seen FROM sessions WHERE id=?")
+    defer { sqlite3_finalize(lookup) }
     try execute("BEGIN IMMEDIATE")
     var changed: [TaskRecord] = []
+    var persisted: [String: SessionTiming] = [:]
     for record in records {
+      let clock = timing[record.id] ?? record.timing
       sqlite3_reset(write)
       try bind(write, 1, record.id)
       try bind(write, 2, record.provider.rawValue)
@@ -203,20 +268,36 @@ private final class HistoryStore {
       try bind(write, 8, record.state)
       guard sqlite3_bind_int64(write, 6, Int64(record.started)) == SQLITE_OK,
         sqlite3_bind_int64(write, 7, Int64(record.updated)) == SQLITE_OK,
+        sqlite3_bind_int64(write, 9, Int64(clock.firstSeen)) == SQLITE_OK,
         sqlite3_step(write) == SQLITE_DONE
       else { throw SourceError.unavailable }
-      if sqlite3_changes(db) > 0 { changed.append(record) }
+      var modified = sqlite3_changes(db) > 0
+      if let start = clock.sessionStarted {
+        sqlite3_reset(earlier)
+        try bind(earlier, 1, record.id)
+        guard sqlite3_bind_int64(earlier, 2, Int64(start)) == SQLITE_OK,
+          sqlite3_step(earlier) == SQLITE_DONE
+        else { throw SourceError.unavailable }
+        modified = modified || sqlite3_changes(db) > 0
+      }
+      if modified { changed.append(record) }
+      try bind(lookup, 1, record.id)
+      guard sqlite3_step(lookup) == SQLITE_ROW else { throw SourceError.unavailable }
+      let start = Int(sqlite3_column_int64(lookup, 0))
+      persisted[record.id] = SessionTiming(
+        sessionStarted: start > 0 ? start : nil, firstSeen: Int(sqlite3_column_int64(lookup, 1)))
+      sqlite3_reset(lookup)
     }
     // Any error closes this short-lived connection, rolling the batch back.
     try execute("COMMIT")
-    return changed
+    return (changed, persisted)
   }
 
   func read(_ selected: [Provider]) throws -> [TaskRecord] {
     let keys = Array(repeating: "?", count: selected.count).joined(separator: ",")
     let query = try prepare(
       """
-      SELECT id,provider,title,project,client,started,updated,state
+      SELECT id,provider,title,project,client,started,updated,state,session_started,first_seen
       FROM sessions WHERE provider IN (\(keys)) ORDER BY updated DESC,id
       """)
     defer { sqlite3_finalize(query) }
@@ -236,6 +317,8 @@ private final class HistoryStore {
           "id": text(0), "sources": [text(1)], "title": text(2), "project": text(3),
           "client": text(4), "started": Int(sqlite3_column_int64(query, 5)),
           "updated": Int(sqlite3_column_int64(query, 6)), "state": text(7),
+          "sessionStarted": Int(sqlite3_column_int64(query, 8)),
+          "firstSeen": Int(sqlite3_column_int64(query, 9)),
         ])
       else { throw SourceError.unavailable }
       rows.append(row)

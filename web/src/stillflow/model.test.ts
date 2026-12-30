@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { arrange } from "./boardOrder";
+import { arrange, bySessionStart, duration, elapsedOrigin } from "./boardOrder";
 import { activeWork } from "./history";
 import { snapshot, providers } from "./model";
 
@@ -57,7 +57,7 @@ describe("live sessions", () => {
     expect(items).toEqual([]);
     expect(apps).toEqual(["claude"]);
   });
-  it("always puts the most recent activity first, including completed work", () => {
+  it("history always puts the most recent activity first, including completed work", () => {
     const items = snapshot(
       feed([
         row,
@@ -104,5 +104,55 @@ describe("live sessions", () => {
   it("rejects a malformed reading", () => {
     expect(() => snapshot("{}", enabled)).toThrow();
     expect(() => snapshot("{", enabled)).toThrow();
+  });
+});
+
+describe("session lanes and task time", () => {
+  const en = (_ko: string, text: string) => text;
+  it("orders by session, ignoring latest activity and turn start when a stable time is known", () => {
+    const items = snapshot(
+      feed([
+        { ...row, id: "claude:b", sessionStarted: 20, started: 300, updated: 350 },
+        { ...row, id: "claude:a", sessionStarted: 10, started: 475, updated: 500 },
+        { ...row, id: "claude:c", firstSeen: 15, started: 450, updated: 900 },
+        { ...row, id: "claude:d", sessionStarted: null, started: null, updated: 960 },
+      ]),
+      enabled,
+    ).items;
+    expect(bySessionStart(items).map((i) => i.id)).toEqual([
+      "claude:a",
+      "claude:c",
+      "claude:b",
+      "claude:d",
+    ]);
+    expect(bySessionStart([...items].reverse())).toEqual(bySessionStart(items));
+    expect(items[0]?.id).toEqual("claude:b");
+  });
+  it("formats elapsed wall time across unit boundaries", () => {
+    expect([0, 59, 60, 3599, 3600, 3720, 86400, 90000].map((n) => duration(n, en))).toEqual([
+      "0s",
+      "59s",
+      "1m 00s",
+      "59m 59s",
+      "1h 00m",
+      "1h 02m",
+      "1d 0h",
+      "1d 1h",
+    ]);
+  });
+  it("keeps task, session and observation distinct, ignoring clock errors and last activity", () => {
+    const item = snapshot(
+      feed([{ ...row, started: 800, sessionStarted: 100, firstSeen: 250 }]),
+      enabled,
+    ).items[0]!;
+    expect(elapsedOrigin(item, 1000)).toEqual({ at: 800, kind: "task" });
+    expect(elapsedOrigin({ ...item, started: 1e9 }, 1000)).toEqual({ at: 100, kind: "session" });
+    expect(elapsedOrigin({ ...item, started: 0, sessionStarted: null }, 1000)).toEqual({
+      at: 250,
+      kind: "seen",
+    });
+    expect(
+      elapsedOrigin({ ...item, started: null, sessionStarted: null, firstSeen: NaN }, 1000),
+    ).toBeNull();
   });
 });

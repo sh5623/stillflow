@@ -11,7 +11,8 @@ export function demo(language = "en", configured = false) {
       title,
       project,
       state,
-      started: checked - 1200000,
+      sessionStarted: checked - (mins <= 7 ? 65 - 5 * mins : mins + 25) * 60000,
+      started: checked - (mins <= 7 ? 20 - 1.5 * mins : mins + 8) * 60000,
       updated: checked - mins * 60000,
     };
   }

@@ -16,7 +16,7 @@ jobs:
           node --input-type=module <<'JS'
           import assert from 'node:assert/strict'
           const site = 'https://seungho-apps.vercel.app'
-          const release = 'https://github.com/sh5623/stillflow/releases/download/v0.12.0/'
+          const release = 'https://github.com/sh5623/stillflow/releases/download/v0.12.1/'
           const check = async (url, label, method = 'GET', redirect = 'follow') => {
             const response = await fetch(url, { method, redirect, signal: AbortSignal.timeout(20000) })
             console.log(label, response.status)
@@ -28,7 +28,7 @@ jobs:
           assert.ok(page.includes('Stillflow for Mac') && page.includes('Which agent'), 'Product heading')
           assert.ok(page.includes('og:image') && page.includes('/stillflow-assets/og.png'), 'Social card')
           assert.ok(page.includes(release + 'Stillflow-macOS.zip'), 'Download destination')
-          assert.ok(page.includes('data-release="0.12.0"') && ['Claude','Codex','Gemini','Grok'].every(name => page.includes(name)), 'Release demo')
+          assert.ok(page.includes('data-release="0.12.1"') && ['Claude','Codex','Gemini','Grok'].every(name => page.includes(name)), 'Release demo')
           const legacy = await check(site + '/ello', 'Previous URL', 'GET', 'manual')
           assert.ok([301, 308].includes(legacy.status), 'Permanent redirect')
           assert.equal(new URL(legacy.headers.get('location'), site).href, site + '/stillflow')

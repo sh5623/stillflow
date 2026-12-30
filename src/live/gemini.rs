@@ -5,49 +5,97 @@ use crate::sources::time;
 use serde_json::Value;
 use std::{io, path::Path};
 
+const MIN_TIME: i64 = 1_577_836_800_000; // 2020-01-01, Unix milliseconds
+
 pub(super) fn scan(root: &Path, now: i64) -> io::Result<(Vec<Session>, bool)> {
     chat::scan(root, now, chat::Layout::Gemini, read)
 }
 
-fn latest(path: &Path) -> io::Result<(Value, Value)> {
+// Gemini also persists tool results with the user role. They continue the
+// existing turn. A user record with an invalid time still ends our search.
+fn user_start(msg: &Value) -> Option<i64> {
+    let content = &msg["content"];
+    if msg["type"] != "user"
+        || content.get("functionResponse").is_some()
+        || content
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|p| p.get("functionResponse").is_some()))
+    {
+        return None;
+    }
+    Some(time(&msg["timestamp"]).unwrap_or_default())
+}
+
+fn latest(path: &Path) -> io::Result<(Value, Value, i64)> {
     if path.extension().is_some_and(|ext| ext == "json") {
         let mut meta = chat::json(path, 2 * 1024 * 1024)?;
-        let message = meta
+        let mut messages = meta
             .get_mut("messages")
-            .and_then(Value::as_array_mut)
-            .and_then(Vec::pop)
+            .map(Value::take)
             .unwrap_or_default();
-        return Ok((meta, message));
+        let messages = messages.as_array_mut().ok_or(io::ErrorKind::InvalidData)?;
+        let started = messages
+            .iter()
+            .rev()
+            .find_map(user_start)
+            .unwrap_or_default();
+        return Ok((meta, messages.pop().unwrap_or_default(), started));
     }
     let (mut meta, buf) = chat::jsonl(path, true)?;
     let mut summary = None;
+    let mut latest = None;
+    let mut started = 0;
     for line in chat::records(&buf) {
-        let mut record = line?;
+        let mut record = match line {
+            Ok(record) => record,
+            // Older corruption can obscure the start but not a newer, intact state.
+            Err(_) if latest.is_some() => break,
+            Err(e) => return Err(e.into()),
+        };
         if let Some(update) = record.get_mut("$set") {
             if !update.is_object() {
-                return Err(io::ErrorKind::InvalidData.into());
+                if latest.is_none() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                break;
             }
             if summary.is_none() {
                 summary = update.get("summary").cloned();
             }
             if let Some(messages) = update.get_mut("messages").and_then(Value::as_array_mut) {
-                return Ok((meta, messages.pop().unwrap_or_default()));
+                started = messages
+                    .iter()
+                    .rev()
+                    .find_map(user_start)
+                    .unwrap_or_default();
+                if latest.is_none() {
+                    latest = messages.pop();
+                }
+                break;
             }
             continue;
         }
-        // Rewinds and history patches invalidate earlier pending states.
-        if let Some(summary) = summary
-            && meta.is_object()
-        {
-            meta["summary"] = summary;
+        // Don't borrow a turn from history that was rewritten or removed.
+        if record.get("$rewindTo").is_some() || record.get("$patch").is_some() {
+            break;
         }
-        return Ok((meta, record));
+        let user = user_start(&record);
+        latest.get_or_insert(record);
+        if let Some(at) = user {
+            started = at;
+            break;
+        }
     }
-    Ok((meta, Value::Null))
+    if let Some(summary) = summary
+        && meta.is_object()
+    {
+        meta["summary"] = summary;
+    }
+    Ok((meta, latest.unwrap_or_default(), started))
 }
 
 fn read(path: &Path, now: i64) -> io::Result<Option<Session>> {
-    let (meta, msg) = latest(path)?;
+    let (meta, msg, started) = latest(path)?;
     let Some(id) = meta["sessionId"].as_str().filter(|s| valid_id(s)) else {
         return Ok(None);
     };
@@ -57,6 +105,9 @@ fn read(path: &Path, now: i64) -> io::Result<Option<Session>> {
     let Some(at) = time(&msg["timestamp"]) else {
         return Ok(None);
     };
+    let session_started = time(&meta["startTime"])
+        .filter(|t| (MIN_TIME..=at).contains(t))
+        .unwrap_or_default();
     let project = path
         .parent()
         .and_then(Path::parent)
@@ -75,7 +126,12 @@ fn read(path: &Path, now: i64) -> io::Result<Option<Session>> {
             .into(),
         client: Some("terminal".into()),
         pid: None,
-        started: time(&meta["startTime"]).filter(|t| *t <= at).unwrap_or(at),
+        session_started,
+        started: if (session_started.max(MIN_TIME)..=at).contains(&started) {
+            started
+        } else {
+            0
+        },
         updated: at,
         state: "running".into(),
         approval: false,
@@ -161,6 +217,8 @@ mod tests {
         assert!(!limited);
         let row = &rows[0];
         assert_eq!(row.state, "reply");
+        // The user record was cut off by the tail limit.
+        assert_eq!((row.session_started, row.started), (f.now, 0));
         assert_eq!(row.title, "shop");
         assert_eq!(row.questions[0].title, "Which view?");
         assert_eq!(row.questions[0].options, ["List", "Grid"]);
@@ -180,6 +238,60 @@ mod tests {
         assert!(row.questions.is_empty() && row.state == "running");
         f.write(LOG, format!("{log}{}\n", json!({"$rewindTo":"m1"})));
         assert!(scan(&f.root, f.now).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn turn_clock_tracks_real_requests_through_tool_results_and_replacements() {
+        let f = chat::Fixture::new();
+        let created = f.now - 7_200_000;
+        let current = f.now - 60_000;
+        let meta = json!({"sessionId":"gem-1","startTime":created});
+        let first = json!({"type":"user","timestamp":created + 1000});
+        let prompt = json!({"type":"user","timestamp":current,"content":[{"text":"private"}]});
+        let result = json!({"type":"user","timestamp":f.now - 3000,
+            "content":[{"functionResponse":{"name":"read_file","response":{"text":"private"}}}]});
+        let ask = question(f.now);
+        let tail = format!("{result}\n{ask}\n");
+        let read = |middle: &str| {
+            f.write(LOG, format!("{meta}\n{first}\n{middle}\n{tail}"));
+            scan(&f.root, f.now).unwrap().0.pop().unwrap()
+        };
+        let row = read(&prompt.to_string());
+        assert_eq!(
+            (row.session_started, row.started, row.updated),
+            (created, current, f.now)
+        );
+        assert_eq!(row.state, "reply");
+        for boundary in [
+            json!({"$rewindTo":"deleted"}),
+            json!({"$patch":{"removeIds":["user"]}}),
+            json!({"type":"user"}),
+            json!({"type":"user","timestamp":f.now + 1000}),
+            json!({"type":"user","timestamp":created - 1000}),
+        ] {
+            let row = read(&boundary.to_string());
+            assert_eq!((row.session_started, row.started), (created, 0));
+        }
+        let row = read(&json!({"$set":{"messages":[prompt]}}).to_string());
+        assert_eq!(row.started, current);
+    }
+
+    #[test]
+    fn legacy_start_is_never_inferred_from_latest_activity() {
+        let f = chat::Fixture::new();
+        let file = "tmp/shop/chats/session-old.json";
+        let mut log = json!({"sessionId":"old","messages":[question(f.now)]});
+        f.write(file, &log);
+        let row = scan(&f.root, f.now).unwrap().0.pop().unwrap();
+        assert_eq!((row.session_started, row.started), (0, 0));
+        log["startTime"] = json!(f.now - 40_000);
+        log["messages"] = json!([{"type":"user","timestamp":f.now-2000},question(f.now)]);
+        f.write(file, &log);
+        let row = scan(&f.root, f.now).unwrap().0.pop().unwrap();
+        assert_eq!(
+            (row.session_started, row.started),
+            (f.now - 40_000, f.now - 2000)
+        );
     }
 
     #[test]

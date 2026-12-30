@@ -65,11 +65,16 @@ struct Frame: Sendable {
   let files: Set<SessionWindow.FileID>
   let summaries: [TaskRecord]
 
-  func liveJSON(historyRevision: Int) throws -> String {
-    guard var pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? Row else {
-      throw SourceError.invalid
+  func liveJSON(history: HistoryUpdate) throws -> String {
+    guard var pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? Row,
+      var rows = pulse["rows"] as? [Row]
+    else { throw SourceError.invalid }
+    for index in rows.indices {
+      guard let id = rows[index]["id"] as? String else { continue }
+      history.timing[id]?.apply(to: &rows[index])
     }
-    pulse["historyRevision"] = historyRevision
+    pulse["rows"] = rows
+    pulse["historyRevision"] = history.revision
     return String(decoding: try JSONSerialization.data(withJSONObject: pulse), as: UTF8.self)
   }
 

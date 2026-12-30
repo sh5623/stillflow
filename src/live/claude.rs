@@ -188,7 +188,11 @@ pub(super) fn scan(
 
 /// 같은 ID 는 살아 있는 PID, 최근 갱신, 최근 시작 순으로 하나만 남긴다.
 fn rank(s: &Session) -> (i64, i64, Option<u32>) {
-    (s.updated, s.started, s.pid)
+    (s.updated, s.session_started, s.pid)
+}
+
+pub(super) fn valid_time(t: i64, now: i64) -> bool {
+    (MIN_TIME..=now.saturating_add(MAX_SKEW)).contains(&t)
 }
 
 fn read_meta(path: &Path) -> Option<Meta> {
@@ -236,12 +240,11 @@ fn transcript_tail(root: &Path, meta: &Meta) -> Option<Vec<u8>> {
     chat::jsonl(&path, false).ok().map(|(_, tail)| tail)
 }
 
-fn pending_prompt(root: &Path, meta: &Meta) -> Prompt {
+fn pending_prompt(root: &Path, meta: &Meta, since: i64) -> Prompt {
     let Some(tail) = transcript_tail(root, meta) else {
         return Prompt::Missing;
     };
     let mut resolved = HashSet::new();
-    let since = meta.started_at.max(meta.prompted_at.unwrap_or(0));
     for record in chat::records(&tail) {
         let Ok(entry) = record else {
             // A partial append may be the answer. Check it on the next poll.
@@ -332,12 +335,19 @@ fn to_session(
     {
         return None;
     }
-    let valid = |t: &i64| (MIN_TIME..=now.saturating_add(MAX_SKEW)).contains(t);
+    let valid = |t: &i64| valid_time(*t, now);
     if !valid(&meta.started_at) || !is_id(&meta.session_id) {
         return None;
     }
     let times = [meta.updated_at, meta.status_updated_at, meta.prompted_at];
     let latest = times.into_iter().flatten().filter(valid).max();
+    // A new prompt starts work in the same session. Status transitions,
+    // including a tool waiting for input, do not restart its timer.
+    let started = meta
+        .prompted_at
+        .filter(valid)
+        .unwrap_or(meta.started_at)
+        .max(meta.started_at);
     let project = project_name(&meta.cwd);
     let title = meta
         .name
@@ -367,7 +377,7 @@ fn to_session(
                 } else {
                     root
                 };
-                match pending_prompt(source, &meta) {
+                match pending_prompt(source, &meta, started) {
                     Prompt::Open(q) => {
                         questions = q;
                         "reply"
@@ -396,7 +406,8 @@ fn to_session(
         title,
         project,
         state: state.to_owned(),
-        started: meta.started_at,
+        session_started: meta.started_at,
+        started,
         updated: latest.map_or(meta.started_at, |t| t.max(meta.started_at)),
         pid: Some(meta.pid),
     })
@@ -545,6 +556,58 @@ mod tests {
             (out[0].title.as_str(), out[0].project.as_str()),
             ("수집기 구현", "stillflow")
         );
+    }
+
+    #[test]
+    fn new_prompt_changes_elapsed_work_but_keeps_the_session_start() {
+        let fx = Fixture::new("prompt-time");
+        let mut older = meta(101, "first", "busy");
+        let mut newer = meta(102, "second", "busy");
+        newer["startedAt"] = json!(NOW - 4 * HOUR);
+        fx.put("102.json", &newer);
+        for (status, prompt) in [
+            ("busy", NOW - 8 * HOUR),
+            ("idle", NOW - 8 * HOUR),
+            ("busy", NOW - 2000),
+            ("needs_input", NOW - 2000),
+        ] {
+            older["status"] = json!(status);
+            older["promptedAt"] = json!(prompt);
+            older["statusUpdatedAt"] = json!(NOW - 100);
+            fx.put("101.json", &older);
+            let mut rows = fx.scan(&[101, 102]);
+            rows.sort_by_key(|r| r.session_started);
+            assert_eq!(rows[0].id, "first");
+            assert_eq!(rows[0].session_started, NOW - 9 * HOUR);
+            assert_eq!(rows[0].started, prompt);
+            assert_eq!(rows[1].started, NOW - 4 * HOUR);
+        }
+    }
+
+    #[test]
+    fn invalid_prompt_times_cannot_hide_a_question_or_change_pid_precedence() {
+        let fx = Fixture::new("invalid-prompt");
+        let mut data = meta(123, "s-123", "waiting");
+        let mut event = ask();
+        event["timestamp"] = json!(NOW - 500);
+        fx.transcript(&[&event]);
+        for invalid in [i64::MIN, NOW - 10 * HOUR, NOW + HOUR, i64::MAX] {
+            data["promptedAt"] = json!(invalid);
+            fx.put("123.json", &data);
+            let rows = fx.scan(&[123]);
+            assert_eq!(rows[0].started, NOW - 9 * HOUR);
+            assert_eq!(rows[0].questions.len(), 2);
+        }
+        data["promptedAt"] = json!(NOW - 2000);
+        fx.put("123.json", &data);
+        let mut resumed = meta(124, "s-123", "busy");
+        resumed["startedAt"] = json!(NOW - HOUR);
+        fx.put("124.json", &resumed);
+        // Equal updates still prefer the newer registered process, even when
+        // the old process has a later prompt.
+        let rows = fx.scan(&[123, 124]);
+        assert_eq!(rows[0].pid, Some(124));
+        assert_eq!(rows[0].started, NOW - HOUR);
     }
 
     #[test]

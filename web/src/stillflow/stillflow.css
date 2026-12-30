@@ -625,10 +625,19 @@
   font-weight: 600;
   font-size: clamp(12px, 1vw, 15px);
 }
-.provider time {
+.provider .elapsed {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   font-size: 0.95em;
+}
+.elapsed svg {
+  width: 1.05em;
+  height: 1.05em;
+  stroke-width: 1.85;
 }
 .project,
 .task-title,

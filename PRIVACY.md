@@ -4,7 +4,7 @@ Stillflow is a local, read-only monitor for macOS. It does not call a model, con
 
 ## Your choices
 
-On the first launch of this version, the picker must be confirmed before monitoring begins. The app remembers the four agent selections, language, appearance and menu bar and Dock preferences in macOS user defaults. macOS can also remember window geometry. The app uses a local lock file in its Application Support directory. Deselect every provider and save to stop monitoring, or quit Stillflow. When menu bar or Dock indicators are enabled, counts can continue updating with the window closed.
+First-time users must confirm the picker before monitoring begins. Version 0.12.1 keeps your existing 0.12.0 choices. The app remembers the four agent selections, language, appearance and menu bar and Dock preferences in macOS user defaults. macOS can also remember window geometry. The app uses a local lock file in its Application Support directory. Deselect every provider and save to stop monitoring, or quit Stillflow. When menu bar or Dock indicators are enabled, counts can continue updating with the window closed.
 
 ## What can be read
 
@@ -25,7 +25,7 @@ Local logs can include private information. The readers parse bounded portions o
 
 The app keeps a summary of each observed session in `~/Library/Application Support/Stillflow/History.sqlite3`, a database restricted to the current user. Stored fields are the session ID, agent, client, task title, project label, timestamps and a completed, stopped or past status. No question text, options, replies, transcripts, folder paths, terminal handles or process identities are archived. Task titles and project labels can still contain private information.
 
-The archive starts with sessions visible to this build. Entries remain on this Mac across restarts. Deselecting a provider hides its entries and stops recording new activity for it. To reset history, quit Stillflow and move only `History.sqlite3` and any matching SQLite sidecar files out of the app's support directory. Sessions still within the live window can reappear after launch.
+The archive includes sessions observed since 0.12.0. Start, first observation and last activity times let Stillflow preserve session order between launches. Entries remain on this Mac across restarts. Deselecting a provider hides its entries and stops recording new activity for it. To reset history, quit Stillflow and move only `History.sqlite3` and any matching SQLite sidecar files out of the app's support directory. Sessions still within the live window can reappear after launch.
 
 ## Leaving the board
 

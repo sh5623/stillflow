@@ -61,6 +61,8 @@ struct LiveRow {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     questions: Vec<codex::Question>,
     state: String,
+    #[serde(rename = "sessionStarted")]
+    session_started: Option<i64>,
     started: Option<i64>,
     updated: i64,
 }
@@ -73,6 +75,7 @@ struct Session {
     title: String,
     project: String,
     state: String,
+    session_started: i64,
     started: i64,
     updated: i64,
     pid: Option<u32>,
@@ -102,6 +105,7 @@ impl From<Session> for LiveRow {
             sources: vec![s.provider],
             questions: s.questions,
             state: s.state,
+            session_started: (s.session_started > 0).then_some(s.session_started),
             started: (s.started > 0).then_some(s.started),
             updated: s.updated,
         }
@@ -335,6 +339,7 @@ mod tests {
                 provider: "codex".into(),
                 title: "title".into(),
                 project: String::new(),
+                session_started: 0,
                 started: 0,
                 updated: 10,
                 pid: None,

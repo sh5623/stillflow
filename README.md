@@ -3,19 +3,20 @@
 <p align="center"><strong>When an agent asks you a question, its thread ties a pink knot.</strong><br>See Claude, Codex, Gemini and Grok working side by side on your Mac.</p>
 <p align="center">English · <a href="README.ko.md">한국어</a></p>
 
-<p align="center"><a href="https://github.com/sh5623/stillflow/releases/download/v0.12.0/Stillflow-macOS.zip"><strong>Download for Mac</strong></a> · <a href="https://seungho-apps.vercel.app/stillflow#turn">Try the live demo</a> · <a href="https://github.com/sh5623/stillflow/releases/download/v0.12.0/Stillflow-en.mp4">Watch 18 seconds</a></p>
+<p align="center"><a href="https://github.com/sh5623/stillflow/releases/download/v0.12.1/Stillflow-macOS.zip"><strong>Download for Mac</strong></a> · <a href="https://seungho-apps.vercel.app/stillflow#turn">Try the live demo</a> · <a href="https://github.com/sh5623/stillflow/releases/download/v0.12.1/Stillflow-en.mp4">Watch 18 seconds</a></p>
 
 [![Choose agents, open a Codex question and find the finished task in History](media/stillflow-en.gif)](https://seungho-apps.vercel.app/stillflow#turn)
 
-**0.12.0 public beta · Apple silicon · macOS 14+**
-Locally signed and not notarized by Apple. macOS may block launch. [Release](https://github.com/sh5623/stillflow/releases/tag/v0.12.0) · [Checksums](https://github.com/sh5623/stillflow/releases/download/v0.12.0/SHA256SUMS) · [Build from source](CONTRIBUTING.md) · [Guide](docs/guide.md) · [Apple guidance](https://support.apple.com/en-us/102445)
+**0.12.1 public beta · Apple silicon · macOS 14+**
+Locally signed and not notarized by Apple. macOS may block launch. [Release](https://github.com/sh5623/stillflow/releases/tag/v0.12.1) · [Checksums](https://github.com/sh5623/stillflow/releases/download/v0.12.1/SHA256SUMS) · [Build from source](CONTRIBUTING.md) · [Guide](docs/guide.md) · [Apple guidance](https://support.apple.com/en-us/102445)
 
 ## From live work to History
 
 1. **Pick your agents.** Click **View flow** to start watching their local sessions. No account, hooks or API key required.
-2. **Open a pink knot.** Read the question and choices when available. The menu bar and Dock count sessions that need your input.
-3. **Answer in the original conversation.** Jump to a supported window when available. A recorded answer or end of turn clears the knot.
-4. **Find past work.** Completed tasks move out of the flow. Open **History → See all** or press **⌘F** to search local session summaries.
+2. **Follow each session.** Earlier sessions stay above newer ones. The clock shows elapsed time for the current task, even as other agents update.
+3. **Open a pink knot.** Read the question and choices when available. The menu bar and Dock count sessions that need your input.
+4. **Answer in the original conversation.** Jump to a supported window when available. A recorded answer or end of turn clears the knot.
+5. **Find past work.** Completed tasks move out of the flow. Open **History → See all** or press **⌘F** to search local session summaries.
 
 ![Live work and a question on the left, searchable History on the right](media/developer-en.png)
 

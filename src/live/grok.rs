@@ -13,6 +13,18 @@ pub(super) fn scan(root: &Path, now: i64) -> io::Result<(Vec<Session>, bool)> {
     chat::scan(root, now, chat::Layout::Grok, read)
 }
 
+// The summary normally stores created_at as an RFC 3339 DateTime. The
+// updates envelope uses Unix seconds. Accept numeric milliseconds too.
+fn timestamp(value: &Value) -> Option<i64> {
+    let at = time(value)?;
+    let millis = if value.is_number() && at < 10_000_000_000 {
+        at.checked_mul(1000)?
+    } else {
+        at
+    };
+    (millis >= 1_577_836_800_000).then_some(millis)
+}
+
 fn asks_user(update: &Value) -> bool {
     let tool = &update["_meta"]["x.ai/tool"];
     if !tool.is_null() {
@@ -55,37 +67,66 @@ fn read(path: &Path, now: i64) -> io::Result<Option<Session>> {
     let mut seen = HashSet::new();
     let mut updated = None;
     let mut state = "running";
+    let mut seeking_start = false;
+    let mut user_run = None;
     for line in chat::records(&buf) {
-        let event = line?;
+        let event = match line {
+            Ok(event) => event,
+            Err(_) if seeking_start => break,
+            Err(e) => return Err(e.into()),
+        };
         let params = &event["params"];
         if params["sessionId"] != id {
             continue;
         }
         let update = &params["update"];
-        let Some(at) = event["timestamp"]
-            .as_i64()
-            .and_then(|s| s.checked_mul(1000))
-        else {
+        let Some(at) = timestamp(&event["timestamp"]) else {
+            if updated.is_some() {
+                break;
+            }
             return Ok(None);
         };
         match (event["method"].as_str(), update["sessionUpdate"].as_str()) {
-            (Some("_x.ai/session/update"), Some("turn_completed")) => {
-                if updated.is_none() {
-                    updated = Some(at);
-                    state = if !update["error_kind"].is_null() || update["stop_reason"] == "error" {
-                        "issue"
-                    } else {
-                        "done"
-                    };
-                }
+            (Some("_x.ai/session/update"), Some("rewind_marker" | "compaction_checkpoint")) => {
                 break;
             }
-            (
-                Some("session/update"),
-                Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk"),
-            ) => {
+            (Some("_x.ai/session/update"), Some("turn_completed")) => {
+                if updated.is_some() {
+                    break;
+                }
+                updated = Some(at);
+                state = if !update["error_kind"].is_null() || update["stop_reason"] == "error" {
+                    "issue"
+                } else {
+                    "done"
+                };
+                seeking_start = true;
+            }
+            (Some("session/update"), Some("user_message_chunk")) => {
                 updated.get_or_insert(at);
-                break;
+                seeking_start = true;
+                // Attachments can split one prompt into consecutive chunks.
+                // Host turns and mid-turn interjections are not new requests.
+                let flags = &update["_meta"];
+                if flags["hostTurn"] == true {
+                    break;
+                }
+                if flags["interjection"] == true {
+                    continue;
+                }
+                let index = flags["promptIndex"].as_u64();
+                if user_run.is_some_and(|(previous, _)| previous != index) {
+                    break;
+                }
+                user_run = Some((index, at));
+            }
+            _ if user_run.is_some() => break,
+            // Once a response or completion has been observed, look back
+            // only for its start. Never reopen a prior question.
+            _ if seeking_start => continue,
+            (Some("session/update"), Some("agent_message_chunk" | "agent_thought_chunk")) => {
+                updated.get_or_insert(at);
+                seeking_start = true;
             }
             (Some("session/update"), Some("tool_call" | "tool_call_update")) => {
                 updated.get_or_insert(at);
@@ -123,6 +164,15 @@ fn read(path: &Path, now: i64) -> io::Result<Option<Session>> {
     if !questions.is_empty() {
         state = "reply";
     }
+    // Updates can be rounded down to the second of session creation.
+    let session_started = timestamp(&meta["created_at"])
+        .filter(|t| *t / 1000 <= updated / 1000)
+        .unwrap_or_default();
+    let started = user_run
+        .map(|(_, at)| at)
+        .filter(|t| *t / 1000 >= session_started / 1000 && *t <= updated)
+        .map(|t| t.max(session_started))
+        .unwrap_or_default();
     Ok(Some(Session {
         id: id.into(),
         provider: "grok".into(),
@@ -130,10 +180,9 @@ fn read(path: &Path, now: i64) -> io::Result<Option<Session>> {
         title,
         client: Some("terminal".into()),
         pid: None,
-        started: time(&meta["created_at"])
-            .filter(|t| *t <= updated)
-            .unwrap_or(updated),
-        updated,
+        started,
+        session_started,
+        updated: updated.max(session_started),
         state: state.into(),
         approval: false,
         questions,
@@ -193,6 +242,7 @@ mod tests {
         let mut log = vec![ask(f.now)];
         let row = scan_log(&f, &log);
         assert_eq!(row.state, "reply");
+        assert_eq!((row.session_started, row.started), (f.now - 100_000, 0));
         assert_eq!(row.title, "Product cards");
         assert_eq!(row.project, "shop");
         assert_eq!(row.questions[0].options, ["Small", "Large"]);
@@ -222,6 +272,59 @@ mod tests {
             json!({"sessionUpdate":"turn_completed","stop_reason":"cancelled"}),
         ));
         assert_eq!(scan_log(&f, &log).state, "done");
+    }
+
+    #[test]
+    fn grok_clock_accepts_summary_dates_seconds_and_milliseconds() {
+        let f = chat::Fixture::new();
+        let at = f.now / 1000 * 1000;
+        let iso = chrono::DateTime::from_timestamp_millis(at + 384)
+            .unwrap()
+            .to_rfc3339();
+        assert_eq!(timestamp(&json!(iso)), Some(at + 384));
+        assert_eq!(timestamp(&json!(at / 1000)), Some(at));
+        assert_eq!(timestamp(&json!(at)), Some(at));
+        assert_eq!(timestamp(&json!(0)), None);
+        let mut prompt = event(at, json!({"sessionUpdate":"user_message_chunk"}));
+        prompt["timestamp"] = json!(at - 2500);
+        let row = scan_log(&f, &[prompt, ask(at)]);
+        assert_eq!((row.started, row.updated), (at - 2500, at));
+    }
+
+    #[test]
+    fn current_turn_survives_tool_updates_and_ends_at_the_previous_turn_boundary() {
+        let f = chat::Fixture::new();
+        let now = f.now / 1000 * 1000;
+        let prompt = |offset, meta: Value| {
+            event(
+                now - offset,
+                json!({"sessionUpdate":"user_message_chunk","_meta":meta}),
+            )
+        };
+        let completed = |offset| event(now - offset, json!({"sessionUpdate":"turn_completed"}));
+        let mut log = vec![
+            prompt(80_000, json!({"promptIndex":0})),
+            completed(77_000),
+            prompt(72_000, json!({"promptIndex":1})),
+            prompt(60_000, json!({"promptIndex":2})),
+            prompt(59_000, json!({"promptIndex":2})),
+            event(now - 50_000, json!({"sessionUpdate":"agent_thought_chunk"})),
+            prompt(45_000, json!({"interjection":true})),
+            ask(now - 10_000),
+        ];
+        let row = scan_log(&f, &log);
+        assert_eq!((row.started, row.updated), (now - 60_000, now - 10_000));
+        assert_eq!(row.state, "reply");
+        log.push(completed(5000));
+        let row = scan_log(&f, &log);
+        assert_eq!((row.started, row.updated), (now - 60_000, now - 5000));
+        assert!(row.questions.is_empty() && row.state == "done");
+        log.push(ask(now));
+        assert_eq!(scan_log(&f, &log).started, 0);
+        assert_eq!(
+            scan_log(&f, &[prompt(4000, json!({"hostTurn":true})), ask(now)]).started,
+            0
+        );
     }
 
     #[test]

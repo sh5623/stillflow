@@ -64,15 +64,15 @@ final class Stillflow: NSObject, NSApplicationDelegate, WKURLSchemeHandler,
       }
     }
   }
-  private func refresh(_ feed: SessionFeed) async throws -> (Frame, Int) {
+  private func refresh(_ feed: SessionFeed) async throws -> (Frame, HistoryUpdate) {
     do {
       let frame = try await feed.read()
       guard sessions === feed else { throw SourceError.stale }
       lastSample = Date()
       attention.update(frame.count)
-      let revision = await history.merge(frame.summaries)
+      let update = await history.merge(frame.summaries)
       guard sessions === feed else { throw SourceError.stale }
-      return (frame, revision)
+      return (frame, update)
     } catch {
       if sessions === feed {
         displayed.removeAll()
@@ -288,10 +288,10 @@ final class Stillflow: NSObject, NSApplicationDelegate, WKURLSchemeHandler,
       return saved.object
     case "live":
       guard let feed = sessions else { throw SourceError.unavailable }
-      let (frame, revision) = try await refresh(feed)
+      let (frame, update) = try await refresh(feed)
       guard sessions === feed else { throw SourceError.stale }
       displayed = frame.targets
-      return try frame.liveJSON(historyRevision: revision)
+      return try frame.liveJSON(history: update)
     case "history":
       guard let feed = sessions else { return ["rows": []] }
       let records = try await history.rows(settings.selected)
