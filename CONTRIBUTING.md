@@ -14,15 +14,13 @@ The script builds the Rust collector and React interface, renders the applicatio
 
 ## How the pieces fit
 
-- [macOS host](macos/Stillflow/Stillflow.swift) serves the bundled page in WKWebView, handles folder selection and stores the library.
-- [Session feed](macos/Stillflow/SessionFeed.swift) coalesces concurrent reads and holds per-source cursors in memory.
-- [Collector](src/live.rs) joins live local events and assignments. It accepts a single typed request over standard input and has no HTTP listener.
-- [Board](web/src/stillflow/Stillflow.tsx) renders tasks, questions, details, workspaces, settings and local records.
+- The [macOS host](macos/Stillflow/Stillflow.swift) serves the bundled page in WKWebView. Its bridge commands load and save preferences, read the current snapshot and session history, and open a verified destination.
+- The [session feed](macos/Stillflow/SessionFeed.swift) coalesces concurrent reads, keeps Codex cursors in memory and computes the count shown in the menu bar and Dock.
+- [Task history](macos/Stillflow/TaskHistory.swift) saves whitelisted session metadata locally. The [Orca terminal lookup](macos/Stillflow/OrcaTerminal.swift) is only used for navigation on demand.
+- The [collector](src/live.rs) accepts a bounded request over standard input. It reads selected agent records and groups snapshots by provider and session ID.
+- The [board](web/src/stillflow/Stillflow.tsx) renders the picker, flow, read-only details and preferences. A browser-only preview via `pnpm --dir web dev` has no access to native sessions.
 
-For a browser-only preview of manual tasks, run `pnpm --dir web dev`. Native sources require the Mac app.
-
-- The profile store and session helper share `macos/Stillflow/Continuity.swift`. The helper is installed only after confirmation. The native test command runs in an isolated directory.
-- Local AI requests use the collector's agent mode with bounded JSON on stdin. Test doubles must never use a real provider account or send messages.
+Use synthetic records in isolated temporary directories. The [browser fixtures](web/e2e/support/fixtures.mjs) supply a fictional bridge for testing. Never use a personal workspace, agent account or chat archive as a fixture.
 
 ## Code and artwork
 

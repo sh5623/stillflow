@@ -1,192 +1,249 @@
-import Foundation
+import AppKit
 
-// No session paths, commands, profile selectors or read offsets are accepted from web content.
-// A new feed is constructed whenever a source is changed.
-actor SessionFeed {
-  private let options: LiveSources
-  private let sources: Sources
+// Only a known bundle already running on this Mac can become an app-only row.
+// Do not enumerate windows, read screen contents or guess a question from a title.
+struct Desktop: Equatable, Sendable {
+  let pid: pid_t
+  let bundle: String
+  let launched: Date?
+
+  @MainActor static func running(_ selected: [Provider]) -> [Provider: [Desktop]] {
+    var result = [Provider: [Desktop]]()
+    for provider in selected {
+      let matches = provider.bundleIDs.flatMap {
+        NSRunningApplication.runningApplications(withBundleIdentifier: $0)
+      }.filter { !$0.isTerminated && $0.isFinishedLaunching && $0.activationPolicy != .prohibited }
+      for app in matches {
+        guard let bundle = app.bundleIdentifier,
+          provider.identifies(bundle: bundle, file: app.bundleURL?.lastPathComponent)
+        else { continue }
+        result[provider, default: []].append(
+          Desktop(pid: app.processIdentifier, bundle: bundle, launched: app.launchDate))
+      }
+    }
+    return result
+  }
+
+  @MainActor func focus() -> Bool {
+    guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+      app.bundleIdentifier == bundle, app.launchDate == launched
+    else { return false }
+    if app.isActive { return true }
+    if app.isHidden { _ = app.unhide() }
+    NSApp?.yieldActivation(to: app)
+    return app.activate(options: [])
+  }
+}
+
+enum OpenResult: String, Sendable { case opened, hostOnly, unavailable }
+
+enum Destination: Equatable, Sendable {
+  case desktop(Desktop)
+  case codexThread(UUID)
+  case terminal(SessionWindow.Owner)
+}
+
+struct QuestionCount: Equatable, Sendable {
+  let confirmed: Int
+  let incomplete: Bool
+  static let clear = Self(confirmed: 0, incomplete: false)
+  static let unknown = Self(confirmed: 0, incomplete: true)
+  var indicator: String {
+    if confirmed == 0 { return incomplete ? "?" : "" }
+    return String(confirmed) + (incomplete ? "+" : "")
+  }
+}
+
+// The page receives a display snapshot only. Keep collector offsets, file
+// identities and process IDs on the native side, in memory for this selection.
+struct Frame: Sendable {
+  typealias Row = [String: Any]
+  let json: String
+  let count: QuestionCount
+  let state: Data
+  let targets: [String: Destination]
+  let files: Set<SessionWindow.FileID>
+  let summaries: [TaskRecord]
+
+  func liveJSON(historyRevision: Int) throws -> String {
+    guard var pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? Row else {
+      throw SourceError.invalid
+    }
+    pulse["historyRevision"] = historyRevision
+    return String(decoding: try JSONSerialization.data(withJSONObject: pulse), as: UTF8.self)
+  }
+
+  static func assemble(_ raw: Data, selected: [Provider], apps: [Provider: [Desktop]]) throws
+    -> Frame
+  {
+    guard let result = try JSONSerialization.jsonObject(with: raw) as? Row,
+      let cursors = result["cursors"] as? [Row],
+      var pulse = result["pulse"] as? Row, let rows = pulse["rows"] as? [Row],
+      let partial = pulse["partialSources"] as? [String],
+      let unavailable = pulse["unavailable"] as? [String], let checked = pulse["checked"] as? Int
+    else { throw SourceError.invalid }
+
+    let owners = result["claudeOwners"] as? [String: Row] ?? [:]
+    var files = Set<SessionWindow.FileID>()
+    var cli = [String: [SessionWindow.FileID]]()
+    for cursor in cursors {
+      guard let device = cursor["device"] as? UInt64, let inode = cursor["inode"] as? UInt64,
+        inode != 0
+      else { continue }
+      let file = SessionWindow.FileID(device: device, inode: inode)
+      files.insert(file)
+      if let key = cursor["id"] as? String, cursor["client"] as? String == "terminal" {
+        cli[key, default: []].append(file)
+      }
+    }
+
+    var output = [Row]()
+    var targets = [String: Destination]()
+    var detailed = Set<Provider>()
+    var count = 0
+    let grouped = Dictionary(grouping: rows) { $0["id"] as? String ?? "" }
+    for var row in rows {
+      guard let id = row["id"] as? String, grouped[id]?.count == 1,
+        let sources = row["sources"] as? [String], sources.count == 1,
+        let provider = Provider(rawValue: sources[0]), selected.contains(provider),
+        id.hasPrefix(provider.rawValue + ":"), !unavailable.contains(provider.rawValue)
+      else { continue }
+      let key = String(id.dropFirst(provider.rawValue.count + 1))
+      guard !key.isEmpty else { continue }
+
+      // Some clients expose an explicit input request without the question body.
+      // Approvals, errors, idle sessions and plain app presence never count.
+      if row["state"] as? String == "reply" {
+        if row["approval"] as? Bool == true {
+          row["state"] = "waiting"
+          row.removeValue(forKey: "questions")
+        } else {
+          count += 1
+        }
+      }
+      let client = row["client"] as? String
+      if client == provider.rawValue + "-app" {
+        detailed.insert(provider)
+        if provider == .codex, let uuid = UUID(uuidString: key) {
+          targets[id] = .codexThread(uuid)
+        } else if let matches = apps[provider], matches.count == 1, let app = matches.first {
+          targets[id] = .desktop(app)
+        }
+      } else if provider == .claude, client == "terminal" || client == "hosted" || client == nil,
+        let owner = owners[key], let pid = owner["pid"] as? Int, pid > 1,
+        let birth = owner["birth"] as? String, !birth.isEmpty
+      {
+        targets[id] = .terminal(.claude(pid: pid, birth: birth))
+      } else if provider == .codex, client == "terminal", let matches = cli[key], matches.count == 1
+      {
+        targets[id] = .terminal(.codex(matches[0]))
+      }
+      row["canOpen"] = targets[id] != nil
+      output.append(row)
+    }
+
+    for provider in selected where !detailed.contains(provider) {
+      let name = provider.rawValue
+      let id = name + ":app"
+      guard let matches = apps[provider], !matches.isEmpty, grouped[id] == nil else { continue }
+      let started =
+        matches.compactMap(\.launched).min().map { Int($0.timeIntervalSince1970 * 1000) } ?? checked
+      output.append([
+        "id": id, "title": name.capitalized, "project": "",
+        "sources": [name], "state": "waiting", "client": name + "-app",
+        "appOnly": true, "canOpen": false, "started": started, "updated": started,
+      ])
+    }
+    pulse["rows"] = output
+    let incomplete =
+      output.contains { $0["state"] as? String == "unconfirmed" }
+      || selected.contains {
+        partial.contains($0.rawValue) || unavailable.contains($0.rawValue)
+      }
+    return Frame(
+      json: String(decoding: try JSONSerialization.data(withJSONObject: pulse), as: UTF8.self),
+      count: QuestionCount(confirmed: count, incomplete: incomplete),
+      state: try JSONSerialization.data(withJSONObject: ["cursors": cursors]),
+      targets: targets, files: files, summaries: output.compactMap(TaskRecord.init))
+  }
+}
+
+@MainActor final class SessionFeed {
+  typealias Collect = @Sendable (Data, [Provider]) async throws -> Frame
+  private let selected: [Provider]
+  private let collect: Collect
   private var state = Data("{}".utf8)
-  private var inFlight: Task<(String, Data), Error>?
+  private var inFlight: Task<Frame, Error>?
+  private var active = true
 
-  func markQuestion(id: String, stamp: String, handled: Bool) async throws {
-    let json = try await read()
-    let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
-    let list = pulse?[handled ? "rows" : "handled"] as? [[String: Any]] ?? []
-    guard id.hasPrefix("job:"),
-      list.contains(where: {
-        $0["id"] as? String == id && $0[handled ? "questionKey" : "stamp"] as? String == stamp
-          && (!handled || $0["state"] as? String == "reply")
-      })
-    else { throw ContinuityError.stale }
-    AnswerFlags.set(stamp, handled: handled, defaults: .standard, now: SlackLedger.now)
-  }
-  private let tool: URL
-
-  init(
-    _ sources: Sources, options: LiveSources,
-    tool: URL = Local.directory.appendingPathComponent("collector")
-  ) {
-    self.sources = sources
-    self.options = options
-    self.tool = tool
+  init(selected: [Provider], collect: @escaping Collect = SessionFeed.collectLocal) {
+    self.selected = selected
+    self.collect = collect
   }
 
-  func read() async throws -> String {
-    if let inFlight { return try await inFlight.value.0 }
-    let task = Task {
-      [state, sources, options, tool] () throws -> (String, Data) in
-      var selection: [String: Any] = [
-        "claude": options.claude, "codex": options.codex, "orca": options.orcaAgents,
-        "agent": sources.orca && sources.profile != nil,
-      ]
-      if let prior = try JSONSerialization.jsonObject(with: state) as? [String: Any] {
-        selection["cursors"] = prior["cursors"]
-        selection["cache"] = prior["cache"]
-      }
-      if let profile = sources.profile { selection["profile"] = profile }
-      let data = try JSONSerialization.data(withJSONObject: ["live": selection])
-      let raw = try await Local.run(tool, ["desktop"], input: data, timeout: 13)
-      guard let result = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
-        let cursors = result["cursors"] as? [Any],
-        let cache = result["cache"] as? [String: Any],
-        var pulse = result["pulse"] as? [String: Any]
-      else { throw URLError(.cannotParseResponse) }
-      // A bot report is never a second source of decisions. Keep the collector's
-      // registered items and the native provider prompts, regardless of wording.
-      let failed = (pulse["unavailable"] as? [String] ?? []).contains("agent")
-      if var rows = pulse["rows"] as? [[String: Any]] {
-        rows.removeAll { ($0["id"] as? String)?.hasPrefix("thread:") == true }
-        if !failed, let routes = SlackRouting.load(sources, now: SlackLedger.now) {
-          pulse["scope"] = MemoryAccess.version("results/" + routes.bot)
-          pulse["answered"] = QuestionRoute.AnswerIndex.summary(
-            routes.bot, ledger: routes.ledger, defaults: .standard, now: routes.now)
-          pulse["handled"] = routes.decorate(
-            rows: &rows, jobs: result["waitingEvents"] as? [String: [String: Any]] ?? [:])
-        }
-        let sessions = cursors.compactMap { $0 as? [String: Any] }
-        for i in rows.indices {
-          if let id = rows[i]["id"] as? String, let separator = id.firstIndex(of: ":"),
-            ["codex", "claude", "orca"].contains(String(id[..<separator])) {
-            let key = String(id[..<separator]) + "/" + String(id[id.index(after: separator)...])
-            rows[i]["resultKey"] = MemoryAccess.version(key)
-          }
-          guard let id = rows[i]["id"] as? String, id.hasPrefix("claude:") || id.hasPrefix("codex:")
-          else { continue }
-          let matches = id.hasPrefix("codex:")
-            ? sessions.filter { $0["id"] as? String == String(id.dropFirst(6)) } : []
-          let cursor = matches.first
-          if matches.count == 1, let cursor, let key = Self.turnKey(cursor) {
-            rows[i]["turnKey"] = key
-            if let ended = cursor["ended"] as? Int { rows[i]["endedAt"] = ended }
-          }
-          guard rows[i]["state"] as? String == "reply" else { continue }
-          if let pending = cursor?["pending"] as? [[String: Any]], !pending.isEmpty {
-            rows[i]["promptIDs"] = pending.compactMap { q -> String? in
-              guard let call = q["call"] as? String, let idx = q["index"] as? Int else {
-                return nil
-              }
-              return MemoryAccess.version(call + "." + String(idx))
-            }
-          }
-          rows[i]["questionKey"] = Self.questionKey(
-            id: id, updated: rows[i]["updated"] as? Int ?? 0, cursor: cursor)
-        }
-        pulse["rows"] = rows
-      }
-      return (
-        String(decoding: try JSONSerialization.data(withJSONObject: pulse), as: UTF8.self),
-        try JSONSerialization.data(withJSONObject: ["cursors": cursors, "cache": cache])
-      )
+  func invalidate() {
+    active = false
+    inFlight?.cancel()
+    state = Data()
+  }
+
+  static nonisolated func request(_ selected: [Provider], state: Data) throws -> Data {
+    guard var live = try JSONSerialization.jsonObject(with: state) as? Frame.Row else {
+      throw SourceError.invalid
+    }
+    for provider in Provider.allCases { live[provider.rawValue] = selected.contains(provider) }
+    return try JSONSerialization.data(withJSONObject: ["live": live])
+  }
+
+  static nonisolated func collectLocal(_ input: Data, _ selected: [Provider]) async throws -> Frame
+  {
+    let raw = try await Local.run(
+      Local.directory.appendingPathComponent("collector"), ["desktop"], input: input, timeout: 13)
+    try Task.checkCancellation()
+    let apps = await Desktop.running(selected)
+    return try Frame.assemble(raw, selected: selected, apps: apps)
+  }
+
+  func read() async throws -> Frame {
+    guard active else { throw SourceError.stale }
+    if let inFlight {
+      let frame = try await inFlight.value
+      guard active else { throw SourceError.stale }
+      return frame
+    }
+    let task = Task.detached { [state, selected, collect] in
+      try Task.checkCancellation()
+      let input = try Self.request(selected, state: state)
+      return try await collect(input, selected)
     }
     inFlight = task
     defer { inFlight = nil }
-    let (json, next) = try await task.value
-    state = next
-    return json
+    let frame = try await task.value
+    guard active else { throw SourceError.stale }
+    state = frame.state
+    return frame
   }
 
-  // Only the opaque, single-turn key and the source time cross the bridge.
-  // resultKey remains session-scoped for existing handoffs and manual tracking.
-  static func turnKey(_ cursor: [String: Any]) -> String? {
-    guard cursor["client"] as? String == "terminal",
-      let id = cursor["id"] as? String, UUID(uuidString: id) != nil,
-      let turn = cursor["turn"] as? String, !turn.isEmpty,
-      let started = cursor["started"] as? Int, started > 0,
-      let epoch = cursor["ask_epoch"] as? Int, epoch > 0,
-      let file = cursor["inode"] as? UInt64, let device = cursor["device"] as? UInt64
-    else { return nil }
-    return MemoryAccess.version("turn/\(id)/\(device)/\(file)/\(started)/\(epoch)/\(turn)")
-  }
-
-  static func resultSession(_ json: String, id: String, turnKey: String) throws -> String {
-    guard id.hasPrefix("codex:"), UUID(uuidString: String(id.dropFirst(6))) != nil,
-      !turnKey.isEmpty,
-      let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-      let unavailable = pulse["unavailable"] as? [String], !unavailable.contains("codex"),
-      let rows = pulse["rows"] as? [[String: Any]]
-    else { throw ContinuityError.stale }
-    let matches = rows.filter { $0["id"] as? String == id }
-    guard matches.count == 1, let row = matches.first,
-      row["turnKey"] as? String == turnKey, row["client"] as? String == "terminal",
-      row["sources"] as? [String] == ["codex"], row["approval"] as? Bool != true,
-      let ended = row["endedAt"] as? Int, ended > 0,
-      ["done", "issue"].contains(row["state"] as? String ?? "")
-    else { throw ContinuityError.stale }
-    return String(id.dropFirst(6))
-  }
-
-  // Background file activity must not invalidate a still-open asynchronous
-  // prompt. Opaque keys keep call identifiers out of the web view.
-  static func questionKey(id: String, updated: Int, cursor: [String: Any]?) -> String {
-    if let pending = cursor?["pending"] as? [[String: Any]], !pending.isEmpty {
-      let keys = pending.compactMap { entry -> String? in
-        guard let key = entry["call"] as? String, let idx = entry["index"] as? Int else {
-          return nil
-        }
-        return key + "." + String(idx)
-      }
-      if keys.count == pending.count {
-        return MemoryAccess.version(([id] + keys).joined(separator: "|"))
-      }
+  // The bridge accepts only a row ID. Resolve the destination again on click,
+  // and recheck terminal ownership after the potentially slow process lookup.
+  func open(_ id: String, expected: Destination) async throws -> OpenResult {
+    let current = try await read()
+    guard active, current.targets[id] == expected else { return .unavailable }
+    switch expected {
+    case .desktop(let app):
+      return app.focus() ? .opened : .unavailable
+    case .codexThread(let uuid):
+      guard let url = URL(string: "codex://threads/" + uuid.uuidString.lowercased()),
+        let app = NSWorkspace.shared.urlForApplication(toOpen: url),
+        Bundle(url: app)?.bundleIdentifier == "com.openai.codex"
+      else { return .unavailable }
+      return NSWorkspace.shared.open(url) ? .opened : .unavailable
+    case .terminal(let owner):
+      let window = try await SessionWindow.locate(owner: owner, files: current.files)
+      guard active else { return .unavailable }
+      let terminal = await window.orcaTerminal(id: id)
+      guard active, try await read().targets[id] == expected, active else { return .unavailable }
+      return try await window.focus(terminal: terminal) { self.active }
     }
-    return MemoryAccess.version(id + "|" + String(updated))
-  }
-  func filesForCLI(_ session: String) throws -> (SessionWindow.FileID, Set<SessionWindow.FileID>) {
-    let data = try JSONSerialization.jsonObject(with: state) as? [String: Any]
-    guard options.codex, let rows = data?["cursors"] as? [[String: Any]] else {
-      throw ContinuityError.unavailable
-    }
-    var targets = [SessionWindow.FileID]()
-    var all = Set<SessionWindow.FileID>()
-    for row in rows {
-      guard let dev = row["device"] as? UInt64, let inode = row["inode"] as? UInt64 else {
-        continue
-      }
-      let file = SessionWindow.FileID(device: dev, inode: inode)
-      all.insert(file)
-      if row["id"] as? String == session && row["client"] as? String == "terminal" {
-        targets.append(file)
-      }
-    }
-    guard targets.count == 1, let requested = targets.first else { throw ContinuityError.stale }
-    return (requested, all)
-  }
-
-  func hasDestination(_ proof: String, provider: String) async throws -> Bool {
-    let json = try await read()
-    return Self.hasDestination(proof, provider: provider, json: json)
-  }
-
-  static func hasDestination(_ proof: String, provider: String, json: String) -> Bool {
-    guard ProjectAgent.targets.contains(provider), !proof.isEmpty,
-      let pulse = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
-      let unavailable = pulse["unavailable"] as? [String], !unavailable.contains(provider),
-      let rows = pulse["rows"] as? [[String: Any]] else { return false }
-    let matches = rows.filter { $0["resultKey"] as? String == proof }
-    guard matches.count == 1, let item = matches.first,
-      let id = item["id"] as? String, id.hasPrefix(provider + ":"),
-      (item["sources"] as? [String])?.contains(provider) == true,
-      item["approval"] as? Bool != true else { return false }
-    return MemoryAccess.version(provider + "/" + String(id.dropFirst(provider.count + 1))) == proof
   }
 }

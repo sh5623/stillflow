@@ -9,14 +9,14 @@ body:
     id: versions
     attributes:
       label: Stillflow and macOS versions
-      placeholder: "Stillflow 0.2.1, macOS 15.4, Apple silicon"
+      placeholder: "Stillflow 0.12.0, macOS 15.4, Apple silicon"
     validations:
       required: true
   - type: dropdown
     id: source
     attributes:
       label: Affected area
-      options: ["Board", "Claude Code", "Codex", "Orca", "agent", "Notes", "Other"]
+      options: ["Board", "Claude Code", "Codex", "Gemini", "Grok", "Menu bar", "Onboarding", "Other"]
   - type: textarea
     id: details
     attributes:

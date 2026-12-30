@@ -7,10 +7,9 @@
 <key>CFBundleExecutable</key><string>Stillflow</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>Stillflow</string>
-<key>CFBundleShortVersionString</key><string>0.11.0</string>
-<key>CFBundleVersion</key><string>24</string>
+<key>CFBundleShortVersionString</key><string>0.12.0</string>
+<key>CFBundleVersion</key><string>27</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
-<key>NSDocumentsFolderUsageDescription</key><string>Stillflow reads the Markdown folder you select to show notes on your board.</string>
 <key>NSAppleEventsUsageDescription</key><string>When you choose Open, Stillflow asks the terminal to select the tab running your session. It does not type or press Return.</string>
 <key>NSHighResolutionCapable</key><true/>
 

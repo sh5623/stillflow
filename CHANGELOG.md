@@ -1,5 +1,14 @@
 # Releases
 
+## [0.12.0 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.0)
+
+- Show active work on the left, sorted by latest activity. Search all observed sessions in a local history panel. Switch appearance from the board.
+- Verify the current Claude process across profiles and activate its terminal or host app. Use exact Orca tab navigation when the agent maps to a unique local handle.
+- Choose Claude, Codex, Gemini and Grok on one screen. Monitoring starts only after confirmation.
+- Follow local work as threads. Pink knots count sessions with input requests. Read questions and choices, then return to the source conversation.
+- Group records by agent and session ID. Recognize live Claude registrations in hosted profiles without a second host feed. Separate app presence, approvals and uncertain requests from confirmed questions.
+- Remove Slack and bot messaging, in-app replies, manual tracking, gallery, knowledge, automation and review workflows from the app and its packaged helpers. Previous user files and third-party settings remain in place. See [Upgrading](docs/guide.md#upgrading).
+
 ## [0.11.0 beta](https://github.com/sh5623/stillflow/releases/tag/v0.11.0)
 
 - Check the menu bar and board for incomplete coverage. The Codex scan reports excluded files, failed reads and previously seen waits that cannot be verified.

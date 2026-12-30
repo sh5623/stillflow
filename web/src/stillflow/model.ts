@@ -1,199 +1,125 @@
-import type { Entry } from "@/lib/api/generated/Entry";
-import { needsOwner } from "@/features/flow/model";
-import type { LiveRow } from "@/lib/api/generated/LiveRow";
-import type { Snapshot } from "@/lib/api/generated/Snapshot";
-
-export const assistants = ["Claude", "Codex", "Meta Muse", "ChatGPT · dots", "Pickle"] as const;
-export type Assistant = (typeof assistants)[number];
-export type Space = "work" | "personal";
-export type Stage = "running" | "waiting" | "reply" | "done" | "issue";
-export type Task = {
-  id: string;
-  title: string;
-  space: Space;
-  agent: Assistant | null;
-  stage: Stage;
-  created: number;
-  updated: number;
-  note: string;
-  answer: string;
-  reviewedLesson?: boolean;
-};
-export type Book = {
-  version: 1;
+export const providers = ["claude", "codex", "gemini", "grok"] as const;
+export type Provider = (typeof providers)[number];
+export const names = { claude: "Claude", codex: "Codex", gemini: "Gemini", grok: "Grok" };
+export type Settings = {
+  configured: boolean;
+  providers: Record<Provider, boolean>;
   language: "ko" | "en";
-  theme: "light" | "dark" | "system";
-  personal: boolean;
-  followTurns?: boolean;
-  sortByUpdate?: boolean;
-  tasks: Task[];
-  results?: import("./results").ReviewMark[];
+  theme: "auto" | "light" | "dark";
+  menu: boolean;
+  dock: boolean;
 };
-export type Item = {
+export type Translate = (ko: string, en: string) => string;
+
+const stages = ["reply", "running", "waiting", "issue", "done"] as const;
+export type Stage = (typeof stages)[number];
+type Question = { title: string; options: string[]; recommended?: number[] };
+type Row = {
   id: string;
+  sources: Provider[];
+  client?: string;
+  state: Stage | "unconfirmed";
+  project: string;
   title: string;
-  space: Space;
-  agents: string[];
+  approval?: boolean;
+  appOnly?: boolean;
+  canOpen?: boolean;
+  updated: number;
+  started: number | null;
+  questions?: Question[];
+};
+export type Item = Omit<Row, "state"> & {
+  state: Row["state"] | "past";
   stage: Stage;
-  start: number | null;
-  updated: number | null;
-  nextCheck?: number | undefined;
-  live?: {
-    questionKey?: string | undefined;
-    resultKey?: string | undefined;
-    turnKey?: string | undefined;
-    endedAt?: number | undefined;
-    slackRoute?: string | undefined;
-    questionRevision?: string | undefined;
-    slackOnly?: boolean | undefined;
-    slackAnswered?: boolean | undefined;
-    sharedThread?: boolean | undefined;
-    delivery?: LiveRow["delivery"];
-    threadResult?: LiveRow["threadResult"];
-    approval?: boolean;
-    client?: LiveRow["client"];
-    sources: string[];
-    project: string;
-    stale: boolean;
-    questions?: LiveRow["questions"];
+  provider: Provider;
+  questions: Question[];
+};
+export type Feed = {
+  items: Item[];
+  apps: Provider[];
+  unavailable: Provider[];
+  partial: Provider[];
+  checked: number;
+  historyRevision: number;
+};
+
+// Always replace a snapshot in full. A stale question must disappear even when
+// a source fails, a newer state omits its body or the user changes selection.
+export function snapshot(raw: string, enabled: Settings["providers"]): Feed {
+  const pulse = JSON.parse(raw) as {
+    checked: number;
+    rows: Row[];
+    unavailable: Provider[];
+    partialSources?: Provider[];
+    historyRevision?: number;
   };
-  source: "manual" | "live" | "orca" | "record" | "question" | "memory";
-  details: string[];
-  links: string[];
-  task?: Task;
-  interview?: Entry[];
-};
-export const blank = (): Book => ({
-  version: 1,
-  language: "ko",
-  theme: "system",
-  personal: true,
-  tasks: [],
-});
-export const known = (name: string): Assistant | null => {
-  const s = name.toLowerCase().trim();
-  if (/^claude\b/.test(s)) return "Claude";
-  if (/^codex\b/.test(s)) return "Codex";
-  if (/^(meta )?muse$/.test(s)) return "Meta Muse";
-  if (["chatgpt · dots", "dots", "chatgpt dots"].includes(s)) return "ChatGPT · dots";
-  return s === "pickle" ? "Pickle" : null;
-};
-export function parseBook(raw: string | null): Book {
-  if (raw === null) return blank();
-  const x = JSON.parse(raw) as Book;
   if (
-    x?.version !== 1 ||
-    !["ko", "en"].includes(x.language) ||
-    !["system", "light", "dark"].includes(x.theme) ||
-    typeof x.personal !== "boolean" ||
-    !Array.isArray(x.tasks) ||
-    !x.tasks.every(
-      (t) =>
-        t &&
-        typeof t.title === "string" &&
-        typeof t.note === "string" &&
-        typeof t.answer === "string" &&
-        typeof t.id === "string" &&
-        t.id.startsWith("sf:") &&
-        (t.agent === null || assistants.includes(t.agent)) &&
-        ["personal", "work"].includes(t.space) &&
-        ["running", "waiting", "reply", "done", "issue"].includes(t.stage) &&
-        Number.isFinite(t.created) &&
-        Number.isFinite(t.updated),
-    )
+    !Number.isFinite(pulse.checked) ||
+    !Array.isArray(pulse.rows) ||
+    !Array.isArray(pulse.unavailable)
   )
-    throw new Error("Invalid Stillflow file");
-  return x;
-}
-export function localItem(t: Task): Item {
+    throw Error("Invalid feed");
+  const active = providers.filter((p) => enabled[p]);
+  const unavailable = active.filter((p) => pulse.unavailable.includes(p));
+  const partial = active.filter((p) => pulse.partialSources?.includes(p));
+  const items: Item[] = [];
+  const apps: Provider[] = [];
+  const seen = new Set<string>();
+  for (const row of pulse.rows) {
+    const provider = row.sources?.[0];
+    if (
+      !provider ||
+      row.sources.length !== 1 ||
+      !active.includes(provider) ||
+      !row.id.startsWith(provider + ":") ||
+      seen.has(row.id)
+    )
+      continue;
+    seen.add(row.id);
+    if (row.appOnly) {
+      apps.push(provider);
+      continue;
+    }
+    if (
+      unavailable.includes(provider) ||
+      (row.state !== "unconfirmed" && !stages.includes(row.state))
+    )
+      continue;
+    const stage =
+      row.state === "unconfirmed" || (row.approval && row.state === "reply")
+        ? "waiting"
+        : row.state;
+    const questions = stage === "reply" ? (row.questions ?? []).filter((q) => q.title.trim()) : [];
+    items.push({ ...row, provider, stage, questions });
+  }
   return {
-    id: t.id,
-    title: t.title,
-    space: t.space,
-    agents: t.agent ? [t.agent] : [],
-    stage: t.stage,
-    start: t.created,
-    updated: t.updated,
-    source: "manual",
-    links: [],
-    details: [t.note, t.answer].filter(Boolean),
-    task: t,
+    items,
+    apps,
+    unavailable,
+    partial,
+    checked: pulse.checked,
+    historyRevision: pulse.historyRevision ?? 0,
   };
 }
-const order: Record<Stage, number> = { reply: 0, issue: 1, running: 2, waiting: 3, done: 4 };
-export const newest = (a: Item, b: Item) => (b.updated ?? 0) - (a.updated ?? 0);
-export const priority = (a: Item, b: Item) => order[a.stage] - order[b.stage] || newest(a, b);
-export function collect(data: Snapshot | undefined): Item[] {
-  if (!data) return [];
-  const index = new Map(data.entries.map((e) => [e.id, e]));
-  const traces = new Map(data.traces.map((t) => [t.job, t]));
-  const items: Item[] = [];
-  const linked = new Set(data.traces.flatMap((t) => t.branches.map((b) => b.worker)));
-  for (const e of data.entries) {
-    const memory =
-      e.kind === "page" || e.kind === "inbox" || (e.kind === "decision" && e.status === "applied");
-    const query = e.kind === "decision" && !memory;
-    if (query && !["open", "asked", "blocking", "answered"].includes(e.status)) continue;
-    if (
-      !memory &&
-      !query &&
-      e.kind !== "job" &&
-      !(e.kind === "worker" && !linked.has(e.id) && e.status === "working") &&
-      !(e.kind === "run" && ["running", "failed"].includes(e.status))
-    )
-      continue;
-    const trace = traces.get(e.id);
-    const running = trace?.branches.filter((b) => index.get(b.worker)?.status === "working") ?? [];
-    const agents = [
-      ...new Set(
-        (running.length ? running : (trace?.branches ?? [])).flatMap((b) =>
-          b.agent ? [known(b.agent) ?? b.agent] : [],
-        ),
-      ),
-    ];
-    const finished = ["done", "completed", "closed", "applied"].includes(e.status);
-    if (!running.length && ["canceled", "dropped", "skipped", "planned"].includes(e.status))
-      continue;
-    const stage = needsOwner(e)
-      ? "reply"
-      : running.length
-        ? "running"
-        : finished
-          ? "done"
-          : ["failed", "blocked", "stopped"].includes(e.status)
-            ? "issue"
-            : ["in_progress", "running", "working", "dev", "merging"].includes(e.status)
-              ? "running"
-              : "waiting";
-    const personal = e.id.startsWith("job:local-");
-    items.push({
-      id: e.id,
-      title: e.title,
-      space: personal ? "personal" : "work",
-      agents,
-      stage,
-      start: trace?.created ?? null,
-      updated: e.at,
-      nextCheck: e.kind === "job" && e.status === "waiting" ? (e.next ?? undefined) : undefined,
-      source: memory ? "memory" : query ? "question" : personal ? "record" : "orca",
-      details: [
-        ...new Set(
-          [trace?.request, trace?.goal, ...e.info].filter((s): s is string => !!s && s !== e.title),
-        ),
-      ],
-      links:
-        e.slackUrls?.filter((u) =>
-          /^https:\/\/[\w-]+\.slack\.com\/(?:archives|client)\//.test(u),
-        ) ?? [],
-    });
-  }
-  return items;
+
+export function status(item: Item, t: Translate) {
+  if (item.state === "past") return t("이전 작업", "Past session");
+  if (item.state === "unconfirmed") return t("응답 여부 확인 필요", "Check original conversation");
+  if (item.stage === "waiting" && item.approval) return t("승인 대기", "Awaiting approval");
+  return {
+    reply: t("내 답변 필요", "Needs you"),
+    running: t("작업 중", "Working"),
+    waiting: t("대기 중", "Idle"),
+    done: t("완료", "Done"),
+    issue: t("중단됨", "Stopped"),
+  }[item.stage];
 }
-export function relative(ms: number | null, now: number, en: boolean) {
-  if (ms === null) return "—";
-  const m = Math.floor(Math.max(0, now - ms) / 60000);
-  if (m < 1) return en ? "Now" : "방금";
-  if (m < 60) return en ? m + "m" : m + "분";
-  if (m < 1440) return Math.floor(m / 60) + (en ? "h" : "시간");
-  return Math.floor(m / 1440) + (en ? "d" : "일");
+export function clientLabel(item: Item, t: Translate) {
+  const app = item.client === item.provider + "-app";
+  const suffix = app
+    ? t("앱", "app")
+    : item.client === "terminal" || item.client === "hosted"
+      ? "CLI"
+      : "";
+  return [names[item.provider], suffix].filter(Boolean).join(" ");
 }

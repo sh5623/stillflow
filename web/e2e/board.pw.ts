@@ -1,359 +1,621 @@
-import { expect, test, type Page } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
+import { bridge, demo } from "./support/fixtures.mjs";
 
-// Simulate only the native transport. All screens use the production bundle.
-async function startBoard(
-  page: Page,
-  language: string,
-  theme: string,
-  outcome = "responded",
-  firstRun = false,
-) {
-  type Message = {
-    command: string;
-    op?: string;
-    values?: Record<string, unknown>;
-    [key: string]: unknown;
-  };
-  const calls: Message[] = [];
-  const now = Date.now();
-  const session = "00000000-0000-4000-8000-000000000001";
-  const job = {
-    id: "job:42",
-    title: "Print schedule",
-    questionKey: "print",
-    questionRevision: "q.2",
-    slackRoute: "original",
-  };
-  const rows = [
-    {
-      ...job,
-      sources: ["agent"],
-      questions: [{ title: "Choose a day", options: ["Monday", "Tuesday"] }],
-    },
-    {
-      id: "claude:" + session,
-      title: "Permission check",
-      sources: ["claude"],
-      client: "terminal",
-      approval: true,
-      questionKey: "permission",
-    },
-    {
-      id: "codex:" + session,
-      title: "Cover design",
-      sources: ["codex"],
-      client: "codex-app",
-      questionKey: "cover",
-      questions: [{ title: "Paper?", options: ["Matte", "Gloss"] }],
-    },
-  ].map((row) => ({
-    ...row,
-    state: "reply",
-    agents: [],
-    started: now,
-    updated: now,
-    project: "Sample",
-  }));
-  await page.exposeFunction("nativeRequest", (message: Message) => {
-    calls.push(message);
-    switch (message.op ?? message.command) {
-      case "library":
-        return JSON.stringify({ version: 1, language, theme, personal: true, tasks: [] });
-      case "sources":
-        return {
-          configured: !firstRun,
-          installed: ["claude", "codex"],
-          claude: true,
-          codex: true,
-          orca: true,
-          profile: "demo",
-          profiles: ["demo"],
-          cli: true,
-        };
-      case "choose":
-        return "selected-folder";
-      case "configure":
-        return { ...message.values, configured: true };
-      case "state":
-        return {
-          ok: true,
-          installed: [],
-          hooks: [],
-          orca: true,
-          profiles: [
-            {
-              id: "demo",
-              name: "Studio",
-              project: "",
-              provider: "orca",
-              enabled: [],
-              records: [],
-              botManaged: true,
-              followOrca: true,
-            },
-          ],
-        };
-      case "external":
-        return {
-          ok: true,
-          bound: true,
-          linkedProfiles: ["demo"],
-          paused: false,
-          slack: true,
-          slackTracking: true,
-        };
-      case "attention":
-        return { permission: "denied" };
-      case "snapshot":
-        return JSON.stringify({
-          checked: now,
-          unavailable: [],
-          traces: [],
-          flow: [],
-          entries: [
-            {
-              id: job.id,
-              title: job.title,
-              kind: "job",
-              status: "needs_you",
-              linkedEvent: "q.2",
-              links: ["chat:" + session],
-              info: [],
-              at: now,
-              next: null,
-            },
-          ],
-        });
-      case "pulse":
-        return JSON.stringify({
-          checked: now,
-          unavailable: [],
-          limited: false,
-          rows: rows.map((row) =>
-            row.id === job.id && calls.some((c) => c.op === "replyProgress")
-              ? {
-                  ...row,
-                  // A refresh can still contain the receipt from before the bot finished.
-                  delivery:
-                    outcome === "responded"
-                      ? "accepted"
-                      : outcome === "stillOpen"
-                        ? "responded"
-                        : outcome,
-                  threadResult: outcome === "responded" ? "posted" : "requested",
-                }
-              : row,
-          ),
-        });
-      case "sessionHost":
-        return "terminal";
-      case "copyReply":
-        return true;
-      case "openQuestion":
-        return message.slackRoute ? "slack" : true;
-      case "recentAutomations":
-        return {
-          ok: true,
-          runs: [
-            {
-              id: "automation:" + session,
-              title: "Morning report",
-              text: "Review the print run",
-              stamp: "run",
-              ...(outcome === "history"
-                ? { delivery: "uncertain", slackRoute: "report-thread" }
-                : {}),
-              at: now,
-            },
-          ],
-        };
-      case "previewReply":
-        if (message.id !== job.id) return { ok: false, error: "stale" };
-        return {
-          ok: true,
-          token: "review-" + calls.filter((c) => c.op === "previewReply").length,
-          text: message.answer,
-          subject: "Stillflow · Orca #42 · q · v2",
-          conversation: "Print room",
-          report: "dm",
-        };
-      case "discardReply":
-        return { ok: true };
-      case "answer":
-        return { ok: true, delivery: "accepted", receipt: "receipt", threadResult: "requested" };
-      case "replyProgress":
-        return {
-          ok: true,
-          delivery: outcome === "stillOpen" ? "responded" : outcome,
-          threadResult: outcome === "responded" ? "posted" : "requested",
-        };
-      default:
-        throw Error("Unexpected native command " + message.command);
-    }
-  });
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      webkit: { messageHandlers: { brain: { postMessage: Reflect.get(window, "nativeRequest") } } },
-    });
-  });
+declare global {
+  interface Window {
+    fixture: {
+      calls: { command: string; id?: string }[];
+      fail?: boolean;
+      rejectSave?: boolean;
+      rejectHistory?: boolean;
+      closed?: boolean;
+      hostOnly?: boolean;
+      feed: {
+        checked: number;
+        rows: Record<string, unknown>[];
+        unavailable: string[];
+        partialSources: string[];
+        historyRevision: number;
+      };
+      history: { rows: Record<string, unknown>[] };
+    };
+  }
+}
+
+async function start(page: Page, fixture = demo("en", true)) {
+  await page.addInitScript(bridge, fixture);
   await page.goto("/");
-  if (firstRun) {
-    await page.getByRole("button", { name: /Link a knowledge folder/ }).click();
-    await page.getByLabel("Show existing interviews and answers").check();
-    await page.getByRole("button", { name: "Continue with bot" }).click();
-  }
-  await expect(page.locator(".sf-mine b")).toHaveText("3");
-  await page.locator(".sf-mine").click();
-  return (name: string) => calls.filter((call) => (call.op ?? call.command) === name);
 }
 
-test("connect an existing bot with its interviews and a read-only folder", async ({ page }) => {
-  const calls = await startBoard(page, "en", "light", "responded", true);
-  expect(calls("configure")).toHaveLength(1);
-  expect(calls("configure")[0]?.values).toMatchObject({
-    orca: true,
-    useExisting: true,
-    profile: "demo",
-    ledgers: true,
-    folder: "selected-folder",
-    manage: false,
-  });
-  expect(calls("configure")[0]?.values).not.toHaveProperty("learningSetup");
-  expect(calls("recentAutomations")).toHaveLength(0);
-  expect(calls("answer")).toHaveLength(0);
-});
-
-for (const language of ["ko", "en"]) {
-  for (const theme of ["light", "dark"]) {
-    test(
-      language + " " + theme + " · review an Orca reply and follow its Slack result",
-      async ({ page }, info) => {
-        const calls = await startBoard(page, language, theme);
-        const ko = language === "ko";
-        const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
-        await page.locator(".sf-events").getByText("Print schedule").click();
-        await click("Monday");
-        await click(ko ? "보낼 내용 확인" : "Review reply");
-        await expect(page.locator(".sf-send-check")).toContainText("Print room");
-        await click(ko ? "Slack 원문 보기" : "View in Slack");
-        expect(calls("openQuestion")[0]).toMatchObject({
-          id: "job:42",
-          slackRoute: "original",
-          event: "q.2",
-        });
-        expect(calls("copyReply")).toHaveLength(0);
-        expect(calls("answer")).toHaveLength(0);
-        await page.getByLabel(ko ? "보낼 답변" : "Final reply", { exact: true }).fill("Tuesday");
-        const send = page.getByRole("button", { name: ko ? "Orca로 보내기" : "Send via Orca" });
-        await send.scrollIntoViewIfNeeded();
-        await expect(send).toBeInViewport({ ratio: 0.9 });
-        await page.screenshot({ path: info.outputPath("review.png") });
-        await send.click();
-        await expect(page.locator(".sf-mine b")).toHaveText("2");
-        await expect(page.locator(".sf-reply-result")).toContainText(
-          ko ? "게시했습니다" : "posted the result",
-        );
-        await expect(page.locator(".sf-reply-result")).toContainText(
-          ko ? "agent 응답 완료" : "Agent responded",
-        );
-        expect(calls("previewReply").map((c) => c.answer)).toEqual(["Monday", "Tuesday"]);
-        expect(calls("answer")).toHaveLength(1);
-        expect(calls("answer")[0]?.token).toEqual("review-2");
-      },
-    );
-  }
+function requestRow(fixture: ReturnType<typeof demo>) {
+  const row = fixture.feed.rows[0];
+  if (!("questions" in row)) throw Error("Expected a question in the demo feed");
+  return row;
 }
 
-for (const [outcome, message, count] of [
-  ["processingFailed", "Processing failed", "3"],
-  ["processingUnknown", "Outcome unconfirmed", "3"],
-  ["stillOpen", "Agent responded", "3"],
-]) {
-  test("accepted reply survives reload without a resend · " + outcome, async ({ page }) => {
-    const calls = await startBoard(page, "en", "dark", outcome);
-    await page.locator(".sf-events").getByText("Print schedule").click();
-    await page.getByRole("button", { name: "Monday" }).click();
-    await page.getByRole("button", { name: "Review reply" }).click();
-    await page.getByRole("button", { name: "Send via Orca" }).click();
-    await expect(page.locator(".sf-reply-result")).toContainText(message);
-    await expect(page.locator(".sf-mine b")).toHaveText(count);
-    await page.reload();
-    await expect(page.locator(".sf-mine b")).toHaveText(count);
-    await page.locator(".sf-events").getByText("Print schedule").click();
-    await expect(page.locator(".sf-reply-result")).toContainText(message);
-    await expect(page.locator(".sf-reply-result")).not.toContainText("was not sent");
-    await expect(page.locator(".sf-reply-path textarea")).toHaveCount(0);
-    expect(calls("answer")).toHaveLength(1);
-  });
-}
-
-test("a saved automation receipt opens its verified Slack thread without resending", async ({
+test("one confirmation before any sampling, selection persists and only selected rows appear", async ({
   page,
 }) => {
-  const calls = await startBoard(page, "en", "light", "history");
-  await page.getByText("Reply to a recent automation").click();
-  await page.getByText("Morning report").click();
-  await page.getByRole("button", { name: "Refresh results" }).click();
-  await expect(page.locator(".sf-reply-result")).toContainText("Delivery unconfirmed");
-  await expect(page.locator(".sf-reply-path textarea")).toHaveCount(0);
-  await page.getByRole("button", { name: "View in Slack" }).click();
-  expect(calls("openQuestion")[0]).toMatchObject({
-    questionKey: "run",
-    slackRoute: "report-thread",
-  });
-  expect(calls("answer")).toHaveLength(0);
+  await start(page, demo("ko", false));
+  const choices = page.getByRole("checkbox");
+  await expect(choices).toHaveCount(4);
+  for (const choice of await choices.all()) await choice.uncheck();
+  await expect(page.getByRole("button", { name: "흐름 보기" })).toBeDisabled();
+  await page.getByRole("checkbox", { name: "Gemini" }).check();
+  await page.getByRole("checkbox", { name: "Grok" }).check();
+  expect(await page.evaluate(() => window.fixture.calls.map((x) => x.command))).toEqual([
+    "settings",
+  ]);
+  await page.getByRole("button", { name: "흐름 보기" }).click();
+  await expect(page.locator(".tasks .sf-entry")).toHaveCount(1);
+  await expect(page.locator(".tasks .sf-entry")).toContainText("Gemini");
+  await expect(page.locator(".history-count")).toHaveText("4");
+  await expect(page.locator(".needs")).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".tasks .sf-entry")).toHaveCount(1);
+  await page.getByRole("button", { name: "모두 보기" }).click();
+  await expect(page.locator(".history-entry")).toHaveCount(4);
+  await expect(page.locator(".history-entry")).toContainText(["Gemini", "Grok", "Gemini", "Grok"]);
+  await expect(page.getByText(/Slack|갤러리|Gallery|Orca|지식 폴더|답변 전송|훅 설치/)).toHaveCount(
+    0,
+  );
+  await expect(page.locator(".board")).not.toContainText(/Codex|Claude/);
 });
 
-test("reports stay out of the count and changed runs cannot receive replies", async ({ page }) => {
-  const calls = await startBoard(page, "en", "light");
-  expect(calls("recentAutomations")).toHaveLength(0);
-  await page.getByText("Reply to a recent automation").click();
-  await page.getByText("Morning report").click();
-  await page.getByLabel("Reply", { exact: true }).fill("Check the date");
-  await page.locator(".sf-mine").click();
-  await page.locator(".sf-mine").click();
-  await page.getByText("Reply to a recent automation").click();
-  await page.getByText("Morning report").click();
-  await expect(page.getByLabel("Reply", { exact: true })).toHaveValue("Check the date");
-  await page.getByRole("button", { name: "Review reply" }).click();
-  await expect(page.getByText(/Question changed or closed/)).toBeVisible();
-  await expect(page.locator(".sf-mine b")).toHaveText("3");
-  expect(calls("answer")).toHaveLength(0);
-});
-
-test("permissions stay in Claude and Codex drafts open the source without sending", async ({
+test("knots expose all questions and choices as text and pass only a session ID when opening", async ({
   page,
 }) => {
-  const calls = await startBoard(page, "en", "dark");
-  await page.locator(".sf-events").getByText("Permission check").click();
-  await expect(page.getByText("Review in the original window")).toBeVisible();
-  await expect(page.locator(".sf-reply-path textarea")).toHaveCount(0);
-  await page.getByRole("button", { name: "Open Terminal" }).click();
+  const f = demo("en", true);
+  const ask = requestRow(f);
+  ask.questions.push({ title: "Icon style?", options: ["Outline", "Filled"], recommended: [] });
+  await start(page, f);
+  await expect(page.locator(".sf-knot")).toHaveCount(1);
+  await expect(page.locator(".needs")).toHaveText(/Needs you\s*1/);
+  await page.locator(".needs").click();
+  await expect(page.locator(".sf-entry")).toHaveCount(1);
+  await expect(page.locator(".question li")).toHaveCount(4);
+  await expect(page.locator(".question h3")).toHaveText([ask.questions[0].title, "Icon style?"]);
+  await expect(
+    page.locator(".details").locator("input,textarea,[contenteditable],.question button"),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Go to app" }).click();
+  expect(
+    await page.evaluate(() =>
+      window.fixture.calls.filter((x) => !["settings", "live", "history"].includes(x.command)),
+    ),
+  ).toEqual([{ command: "openSession", id: ask.id }]);
   await page.keyboard.press("Escape");
-  await page.locator(".sf-events").getByText("Cover design").click();
-  await page.getByRole("button", { name: "Matte" }).click();
-  await page.getByRole("button", { name: "Copy and open thread in Codex" }).click();
-  await expect
-    .poll(() => calls("openQuestion").map((c) => c.questionKey))
-    .toEqual(["permission", "cover"]);
-  expect(calls("copyReply").map((c) => c.text)).toEqual(["Matte"]);
-  expect(calls("answer")).toHaveLength(0);
+  await expect(page.locator("aside")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".sf-entry")).toHaveCount(3);
 });
 
-test("a manual task and local reply survive a reload without native access", async ({ page }) => {
+test("synchronous resolution removes the preview, knot, menu count and stale detail", async ({
+  page,
+}) => {
+  await start(page);
+  await page.locator(".sf-entry.reply").click();
+  await expect(page.locator(".question")).toHaveCount(1);
+  await page.evaluate(() => {
+    window.fixture.feed.rows[0].state = "running";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".sf-knot,.needs,.question,.preview")).toHaveCount(0);
+  await expect(page.locator(".details .state")).toHaveText("Working");
+  await expect(page.locator("body")).not.toContainText("Pin it");
+});
+
+test("approval, waiting, app presence, completed work and prose are never questions", async ({
+  page,
+}) => {
+  const f = demo("ko", true);
+  Object.assign(f.feed.rows[0], { approval: true });
+  Object.assign(f.feed.rows[1], { appOnly: true, state: "waiting" });
+  Object.assign(f.feed.rows[2], { title: "계속할까요?", state: "waiting" });
+  await start(page, f);
+  await expect(page.locator(".sf-entry")).toHaveCount(1);
+  await expect(page.locator(".history-count")).toHaveText("7");
+  await expect(page.locator(".app-only")).toContainText("Claude");
+  await expect(page.locator(".sf-knot,.needs")).toHaveCount(0);
+  await page.locator(".tasks").getByText("승인 대기").click();
+  await expect(page.locator("aside")).toBeVisible();
+  await expect(page.locator(".question")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("결제 버튼");
+});
+
+test("a metadata-only request shows a clear fallback and a failed open never transmits content", async ({
+  page,
+}) => {
+  const f = demo("ko", true);
+  requestRow(f).questions = [];
+  await start(page, f);
+  await expect(page.locator(".needs")).toBeVisible();
+  await page.evaluate(() => {
+    window.fixture.closed = true;
+    window.dispatchEvent(new Event("stillflow-your-turn"));
+  });
+  await expect(page.locator(".sf-entry")).toHaveCount(1);
+  await page.locator(".sf-entry").click();
+  await expect(page.locator(".missing")).toContainText("질문 내용이 없어요");
+  await page.getByRole("button", { name: "앱 열기" }).click();
+  await expect(page.getByRole("alert")).toContainText("창을 찾지 못했어요");
+  expect(
+    await page.evaluate(() => window.fixture.calls.filter((x) => x.command === "openSession")),
+  ).toEqual([{ command: "openSession", id: f.feed.rows[0].id }]);
+});
+
+test("a source failure withdraws the question, recovery does not merge old data", async ({
+  page,
+}) => {
+  await start(page);
+  await page.locator(".sf-entry.reply").click();
+  await page.evaluate(() => {
+    window.fixture.feed.unavailable = ["codex"];
+    window.fixture.feed.partialSources = ["grok"];
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".warning")).toContainText("Codex");
+  await expect(page.locator(".warning")).toContainText("Grok");
+  await expect(page.locator("aside,.needs,.sf-knot")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.fixture.fail = true;
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".warning")).toContainText("Retrying");
+  await expect(page.locator(".sf-entry")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.fixture.fail = false;
+    window.fixture.feed.rows = [];
+    window.fixture.feed.unavailable = [];
+    window.fixture.feed.partialSources = [];
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".empty")).toContainText("No sessions");
+  await expect(page.locator(".warning,.sf-entry")).toHaveCount(0);
+  await expect(page.locator(".history-count")).toHaveText("4");
+});
+
+test("settings support cancel, change language and theme, turn off every source and resume", async ({
+  page,
+}) => {
+  await start(page);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("checkbox", { name: "Codex" }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".sf-knot")).toHaveCount(1);
+  await page.evaluate(() => window.dispatchEvent(new Event("stillflow-settings")));
+  await page.getByRole("button", { name: "한국어" }).click();
+  await page.locator("select").selectOption("dark");
+  for (const choice of await page.locator(".choice input").all()) await choice.uncheck();
+  await page.getByRole("button", { name: "저장" }).click();
+  await expect(page.locator(".night .empty")).toContainText("감지가 꺼져 있어요");
+  expect(await page.evaluate(() => window.fixture.calls.at(-1)?.command)).toBe("configure");
+  await page.getByText("에이전트 선택").click();
+  await page.getByRole("checkbox", { name: "Claude" }).check();
+  await page.getByRole("button", { name: "저장" }).click();
+  await expect(page.locator(".sf-entry")).toHaveCount(1);
+  await expect(page.locator(".sf-entry")).toContainText("Claude");
+  await expect(page.locator(".history-count")).toHaveText("2");
+});
+
+test("long mixed-language choices are readable on the smallest supported window in reduced motion", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  const long = "Approve? <img src=x> ".repeat(50);
+  const question = requestRow(f).questions[0];
+  question.title = long.trim();
+  question.options = ["한글".repeat(140), "B".repeat(300)];
+  await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+  await start(page, f);
+  await page.locator(".sf-entry.reply").click();
+  await expect(page.locator(".night .question h3")).toHaveText(long.trim());
+  await expect(page.locator(".question img")).toHaveCount(0);
+  expect(
+    await page
+      .locator(".detail-body")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight),
+  ).toBe(true);
+  expect(
+    await page
+      .locator(".sf-stream")
+      .first()
+      .evaluate((el) => getComputedStyle(el, "::after").display),
+  ).toBe("none");
+  await page.getByRole("button", { name: "Go to app" }).scrollIntoViewIfNeeded();
+  await expect(page.locator(".details .primary")).toBeInViewport();
+});
+
+test("failed setup stays on the picker and retries without starting a reader", async ({ page }) => {
+  await start(page, demo());
+  await page.evaluate(() => {
+    window.fixture.rejectSave = true;
+  });
+  await page.getByText("View flow").click();
+  await expect(page.getByRole("alert")).toContainText("save");
+  expect(
+    await page.evaluate(() =>
+      window.fixture.calls.some((x) => ["live", "history"].includes(x.command)),
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.fixture.rejectSave = false;
+  });
+  await page.getByText("View flow").click();
+  await expect(page.locator(".sf-entry")).toHaveCount(3);
+});
+
+test("browser mode is honest about the absent native reader", async ({ page }) => {
   await page.goto("/");
-  await page.locator(".sf-add").click();
-  await page.getByLabel("Title").fill("Poster layout");
-  await page.getByLabel("Status").selectOption("reply");
-  await page.getByRole("button", { name: "Add task" }).click();
-  await expect(page.locator(".sf-mine b")).toHaveText("1");
+  await expect(page.locator(".picker")).toContainText("Browser preview");
+  await page.getByText("View flow").click();
+  await expect(page.locator(".empty")).toContainText("requires the Mac app");
+  await expect(page.locator(".sf-entry,.live")).toHaveCount(0);
+});
+
+test("identical project titles stay distinguishable when a new question moves up", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  f.feed.rows = [f.feed.rows[1], { ...f.feed.rows[1], id: "claude:second-1234" }];
+  await start(page, f);
+  const tags = page.locator(".tasks .session-tag");
+  await expect(tags).toHaveCount(2);
+  const previous = await tags.allTextContents();
+  expect(previous[0]).not.toBe(previous[1]);
+  await page.evaluate(() => {
+    window.fixture.feed.rows[1].state = "reply";
+    window.fixture.feed.rows[1].updated = window.fixture.feed.checked + 1;
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".sf-entry").first().locator(".session-tag")).toHaveText("#1234");
+  await expect(page.locator(".sf-knot")).toHaveCount(1);
+});
+
+test("unconfirmed input stays visible without a live knot, options or badge", async ({ page }) => {
+  const f = demo("ko", true);
+  f.feed.rows[0].state = "unconfirmed";
+  await start(page, f);
+  await page.locator(".tasks").getByText("응답 여부 확인 필요").click();
+  await expect(page.locator(".details .hint")).toContainText("확인할 수 없어요");
+  await expect(page.locator(".needs,.sf-knot,.question,.preview")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText("화면 하단에 고정");
+});
+
+test("the flow keeps only work, questions, approvals and unconfirmed requests", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  const [ask, working, idle, done] = f.feed.rows;
+  idle.state = "waiting";
+  const approval = {
+    ...working,
+    id: "claude:approval",
+    title: "Install packages",
+    approval: true,
+    state: "waiting",
+    updated: f.feed.checked - 240_000,
+  };
+  f.feed.rows.push(
+    approval,
+    {
+      ...ask,
+      id: "codex:unknown",
+      title: "Check one more screen",
+      state: "unconfirmed",
+      updated: f.feed.checked - 300_000,
+    },
+    {
+      ...done,
+      id: "grok:stopped",
+      title: "Review contrast",
+      state: "issue",
+      updated: f.feed.checked - 360_000,
+    },
+  );
+  await start(page, f);
+  await expect(page.locator(".tasks .state")).toHaveText([
+    "Needs you",
+    "Working",
+    "Awaiting approval",
+    "Check original conversation",
+  ]);
+  await expect(page.locator(".needs")).toHaveText(/Needs you\s*1/);
+  await expect(page.locator(".tasks .preview")).toHaveCount(1);
+  await page.getByRole("button", { name: "See all" }).click();
+  await expect(page.locator(".history-status")).toHaveText([
+    "Needs you",
+    "Working",
+    "Idle",
+    "Awaiting approval",
+    "Check original conversation",
+    "Stopped",
+    "Done",
+    "Done",
+    "Done",
+    "Past session",
+    "Done",
+  ]);
+});
+
+test("idle work appears automatically when it asks, then leaves the flow once done", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  f.feed.rows = [{ ...f.feed.rows[0], state: "waiting" }];
+  f.history.rows = [];
+  await start(page, f);
+  await expect(page.locator(".empty")).toContainText("No sessions in progress");
+  await expect(page.locator(".history-status")).toHaveText("Idle");
+  await expect(page.locator(".sf-entry,.sf-knot,.needs")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.fixture.feed.rows[0].state = "reply";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".sf-knot")).toHaveCount(1);
+  await expect(page.locator(".needs")).toBeVisible();
+  await page.locator(".sf-entry").click();
+  await expect(page.locator(".question")).toHaveCount(1);
+  await page.evaluate(() => {
+    window.fixture.feed.rows[0].state = "done";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".details,.sf-entry,.needs")).toHaveCount(0);
+  await expect(page.locator(".history-status")).toHaveText("Done");
+  await expect(page.locator(".history-panel")).toBeVisible();
+});
+
+test("history shows the newest six at most and fits whole entries after resizing", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await start(page, f);
+  const history = page.locator(".history-panel");
+  const titles = history.locator(".history-title strong");
+  const ordered = [...f.feed.rows, ...f.history.rows].map((item) => item.title);
+  await expect(history.locator(".history-count")).toHaveText("8");
+  await expect(titles).toHaveText(ordered.slice(0, 6));
+  await page.setViewportSize({ width: 860, height: 540 });
+  await expect.poll(() => titles.count()).toBeLessThan(6);
+  await expect(titles.first()).toHaveText(ordered[0]);
+  await expect(history.locator(".history-entry").last()).toBeInViewport({ ratio: 0.98 });
+  await expect
+    .poll(() =>
+      history.locator(".history-list").evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+    )
+    .toBe(true);
+  await history.getByRole("button", { name: "See all" }).click();
+  await expect(titles).toHaveText(ordered);
+});
+
+test("search matches live and saved titles, projects, agents and status without filtering the flow", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  const live = f.feed.rows;
+  const saved = f.history.rows;
+  await start(page, f);
+  await page.getByRole("button", { name: "See all" }).click();
+  const search = page.getByRole("searchbox", { name: "Search tasks, projects, agents" });
+  const results = page.locator(".history-title strong");
+  const count = page.locator(".history-count");
+  await expect(count).toHaveText("8");
+  await search.fill("  cHeCkOUT  ");
+  await expect(results).toHaveText([live[0].title, saved[2].title]);
+  await expect(count).toHaveText("2 / 8");
+  await search.fill("storefront   DONE");
+  await expect(results).toHaveText([saved[0].title]);
+  await search.fill("catalog Codex");
+  await expect(results).toHaveText([saved[1].title]);
+  await search.fill("Gemini working");
+  await expect(results).toHaveText([live[2].title]);
+  await search.fill("Past session");
+  await expect(results).toHaveText([saved[2].title]);
+  await search.fill(requestRow(f).questions[0].options[0]);
+  await expect(page.locator(".history-empty")).toHaveText("No matching tasks.");
+  await expect(count).toHaveText("0 / 8");
+  await expect(page.locator(".tasks .sf-entry")).toHaveCount(3);
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(search).toHaveValue("");
+  await expect(results).toHaveCount(8);
+});
+
+test("an archived detail replaces history and closing restores the query and results", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  const archived = f.history.rows[1];
+  Object.assign(archived, {
+    canOpen: true,
+    questions: [{ title: "Old prompt?", options: ["Old choice"] }],
+  });
+  await start(page, f);
+  await page.getByRole("button", { name: "See all" }).click();
+  const search = page.getByRole("searchbox");
+  await search.fill("catalog");
+  const matches = [f.feed.rows[1].title, archived.title, f.history.rows[3].title];
+  const results = page.locator(".history-title strong");
+  await expect(results).toHaveText(matches);
+  await page.locator(".history-entry").filter({ hasText: archived.title }).click();
+  await expect(page.locator(".history-panel")).toBeHidden();
+  await expect(page.locator(".details h2")).toHaveText(archived.title);
+  await expect(page.locator(".details .state")).toHaveText("Done");
+  await expect(page.locator(".details .question,.details .primary")).toHaveCount(0);
+  await expect(page.locator(".details")).not.toContainText("Old prompt?");
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(search).toHaveValue("catalog");
+  await expect(results).toHaveText(matches);
+  await page.getByRole("button", { name: "Back to history" }).click();
+  await expect(search).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "See all" })).toBeVisible();
+});
+
+test("the live session wins by ID and an archived copy cannot revive its question or destination", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  const ask = requestRow(f);
+  f.history.rows.push(
+    { ...ask, title: "Previous checkout", state: "past", updated: f.feed.checked },
+    { ...ask, id: "codex:invalid", title: "Saved reply" },
+  );
+  await start(page, f);
+  await page.getByRole("button", { name: "See all" }).click();
+  await expect(page.locator(".history-entry")).toHaveCount(8);
+  await expect(page.locator(".history-panel")).not.toContainText(/Previous checkout|Saved reply/);
+  await page.locator(".history-entry").filter({ hasText: ask.title }).click();
+  await expect(page.locator(".details .question h3")).toHaveText(ask.questions[0].title);
+  await expect(page.getByRole("button", { name: "Go to app" })).toBeVisible();
+  await page.evaluate(() => {
+    window.fixture.feed.rows.shift();
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".details h2")).toHaveText("Previous checkout");
+  await expect(page.locator(".details .state")).toHaveText("Past session");
+  await expect(page.locator(".sf-knot,.needs,.question,.preview,.details .primary")).toHaveCount(0);
+  await expect(page.locator("body")).not.toContainText(ask.questions[0].title);
+});
+
+test("history refreshes by revision and retries independently while live tasks stay available", async ({
+  page,
+}) => {
+  await start(page);
+  await page.getByRole("button", { name: "See all" }).click();
+  await expect(page.locator(".history-count")).toHaveText("8");
+  const reads = () =>
+    page.evaluate(() => window.fixture.calls.filter((x) => x.command === "history").length);
+  const before = await reads();
+  await page.evaluate(() => {
+    window.fixture.rejectHistory = true;
+    window.fixture.feed.rows[1].title = "Updated keyboard controls";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".tasks")).toContainText("Updated keyboard controls");
+  expect(await reads()).toBe(before);
+  await page.evaluate(() => {
+    window.fixture.feed.historyRevision++;
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".history-error")).toContainText("Saved history unavailable");
+  await expect(page.locator(".tasks .sf-knot")).toHaveCount(1);
+  await expect(page.locator(".history-panel")).toContainText("Updated keyboard controls");
+  await page.evaluate(() => {
+    window.fixture.rejectHistory = false;
+    window.fixture.history.rows = [{ ...window.fixture.history.rows[0], title: "New saved task" }];
+  });
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator(".history-error")).toHaveCount(0);
+  await expect(page.locator(".history-count")).toHaveText("5");
+  await expect(page.locator(".history-panel")).toContainText("New saved task");
+  await expect(page.locator(".tasks .sf-entry")).toHaveCount(3);
+});
+
+test("switch appearance in place, keeping selection and restoring the manual theme after reload", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await start(page);
+  await page.locator(".sf-entry.reply").click();
+  await page.getByRole("button", { name: "Switch to light mode" }).click();
+  await expect(page.locator(".night")).toHaveCount(0);
+  await expect(page.locator(".details .question")).toBeVisible();
   await page.reload();
-  await page.locator(".sf-mine").click();
-  await page.locator(".sf-events").getByText("Poster layout").click();
-  await page.getByLabel("My reply").fill("Approved");
-  await page.getByRole("button", { name: "Save reply on this Mac" }).click();
-  await expect(page.locator(".sf-mine b")).toHaveCount(0);
-  await page.reload();
-  await page.locator(".sf-events").getByText("Poster layout").click();
-  await expect(page.getByText("Approved")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Switch to dark mode" })).toBeVisible();
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await expect(page.locator(".night .board")).toBeVisible();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.locator("select")).toHaveValue("dark");
+  await page.locator("select").selectOption("auto");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(page.locator(".sf:not(.night) .board")).toBeVisible();
+});
+
+test("newer updates move above older questions without changing the selected session", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  f.feed.rows[2].updated = f.feed.checked;
+  await start(page, f);
+  const titles = page.locator(".tasks .task-title");
+  await expect(titles).toHaveText([
+    f.feed.rows[2].title,
+    f.feed.rows[0].title,
+    f.feed.rows[1].title,
+  ]);
+  await page.locator(".sf-entry.reply").click();
+  await page.evaluate(() => {
+    window.fixture.feed.rows[3].state = "running";
+    window.fixture.feed.rows[3].updated = window.fixture.feed.checked + 1;
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(titles.first()).toHaveText(f.feed.rows[3].title);
+  await expect(page.locator(".details h2")).toHaveText(f.feed.rows[0].title);
+  await page.locator(".needs").click();
+  await expect(titles).toHaveText([f.feed.rows[0].title]);
+  await page.getByText("Show all tasks").click();
+  await expect(titles.first()).toHaveText(f.feed.rows[3].title);
+});
+
+test("a failed quick preference save leaves the previous mode and can be retried", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await start(page);
+  await page.evaluate(() => {
+    window.fixture.rejectSave = true;
+  });
+  const dark = page.getByRole("button", { name: "Switch to dark mode" });
+  await dark.click();
+  await expect(page.getByRole("alert")).toContainText("save");
+  await expect(page.locator(".night")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.fixture.rejectSave = false;
+  });
+  await dark.click();
+  await expect(page.locator(".night")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a hosted Claude session asks the native host to locate its ID, distinguishing app-only and exact navigation", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  const row = f.feed.rows[1];
+  Object.assign(row, { client: "hosted", canOpen: true });
+  await start(page, f);
+  await page.locator(".sf-entry").filter({ hasText: row.title }).click();
+  await page.evaluate(() => {
+    window.fixture.hostOnly = true;
+  });
+  const open = page.getByRole("button", { name: "Go to terminal" });
+  await open.click();
+  await expect(page.locator(".details [role=status]")).toContainText("Opened the host app");
+  await expect(page.locator(".details [role=alert]")).toHaveCount(0);
+  await page.evaluate(() => {
+    window.fixture.hostOnly = false;
+  });
+  await open.click();
+  await expect(page.locator(".details [role=status],.details [role=alert]")).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.fixture.calls.filter((x) => x.command === "openSession")),
+  ).toEqual([
+    { command: "openSession", id: row.id },
+    { command: "openSession", id: row.id },
+  ]);
+});
+
+test("the find shortcut opens a focused search and Escape restores the preview", async ({
+  page,
+}) => {
+  await start(page);
+  await expect(page.locator(".history-count")).toHaveText("8");
+  await page.keyboard.press("Meta+f");
+  await expect(page.getByRole("searchbox")).toBeFocused();
+  await page.getByRole("searchbox").fill("Grok");
+  await expect(page.locator(".history-entry")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("searchbox")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "See all" })).toBeVisible();
 });

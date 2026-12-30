@@ -7,7 +7,9 @@ struct SessionWindow: Equatable, Sendable {
     let pid: Int
     let parent: Int
     let tty: String?
-    let foreground: Bool
+    let foregroundPID: Int
+    var foreground: Bool { foregroundPID == group }
+    let group: Int
     let birth: String
     let executable: String
     let path: String
@@ -31,13 +33,16 @@ struct SessionWindow: Equatable, Sendable {
       ["--window", window, "focus-panel", "--workspace", workspace, "--panel", surface]
     }
   }
-  enum Host: String, Sendable { case terminal, iterm, ghostty, cmux, claude }
+  enum Owner: Equatable, Sendable {
+    case claude(pid: Int, birth: String)
+    case codex(FileID)
+  }
+  enum Host: String, Sendable { case terminal, iterm, ghostty, cmux, claude, orca, application }
   let process: ProcessInfo
   let host: Host
-  let hostPID: Int
+  let desktop: Desktop
   let pane: Pane?
   let surface: Surface?
-  var name: String { pane != nil ? "tmux" : host.rawValue }
   static func tty(_ value: String) -> String? {
     var s = value.hasPrefix("/dev/") ? String(value.dropFirst(5)) : value
     if s.range(of: "^s[0-9]{1,5}$", options: .regularExpression) != nil { s = "tty" + s }
@@ -54,7 +59,8 @@ struct SessionWindow: Equatable, Sendable {
       let path = parts.dropFirst(10).joined(separator: " ")
       let command = URL(fileURLWithPath: path).lastPathComponent.lowercased()
       found[pid] = ProcessInfo(
-        pid: pid, parent: parent, tty: tty(parts[4]), foreground: Int(parts[3]) == group,
+        pid: pid, parent: parent, tty: tty(parts[4]), foregroundPID: Int(parts[3]) ?? -1,
+        group: group,
         birth: parts[5...9].joined(separator: " "), executable: command, path: path)
     }
     return found
@@ -68,13 +74,12 @@ struct SessionWindow: Equatable, Sendable {
     }
     return out
   }
-  static func verifiedClaude(_ info: ProcessInfo, meta: [String: Any], session: String) -> Bool {
-    guard info.executable == "claude", meta["pid"] as? Int == info.pid,
-      meta["sessionId"] as? String == session,
-      ["waiting", "blocked", "needs_input"].contains(meta["status"] as? String ?? ""),
-      let born = meta["procStart"] as? String, !born.isEmpty
-    else { return false }
-    return born.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") == info.birth
+  static func verifiedClaude(_ info: ProcessInfo, pid: Int, birth: String) -> Bool {
+    info.pid == pid && info.executable == "claude" && !birth.isEmpty && info.birth == birth
+  }
+  static func sameOwner(_ original: ProcessInfo, _ current: ProcessInfo) -> Bool {
+    original.pid == current.pid && original.birth == current.birth && original.path == current.path
+      && original.tty == current.tty && original.parent == current.parent
   }
   // lsof's device and inode fields only. File names, arguments, environment
   // variables, terminal contents and transcripts are not used for matching.
@@ -148,21 +153,59 @@ struct SessionWindow: Equatable, Sendable {
     guard
       let url = dirs.map({ URL(fileURLWithPath: $0).appendingPathComponent(command) }).first(
         where: { FileManager.default.isExecutableFile(atPath: $0.path) })
-    else { throw ContinuityError.unavailable }
+    else { throw SourceError.unavailable }
     return url
   }
   static func run(_ tool: URL, _ args: [String]) async throws -> String {
     String(decoding: try await Local.run(tool, args, input: Data(), timeout: 4), as: UTF8.self)
   }
-  static func matchHost(_ chain: [ProcessInfo]) -> (Host, Int)? {
-    let hosts: [(Host, String)] = [
-      (.terminal, "Terminal.app"), (.iterm, "iTerm.app"), (.ghostty, "Ghostty.app"),
-      (.cmux, "cmux.app"), (.claude, "Claude.app"),
-    ]
-    for p in chain {
-      if let h = hosts.first(where: { p.path.contains("/" + $0.1 + "/Contents/MacOS/") }) {
-        return (h.0, p.pid)
-      }
+  // A detached Orca terminal can be parented by the persistent Orca Agents
+  // service rather than by the desktop process which owns its window.
+  static func isOrcaHost(_ chain: [ProcessInfo]) -> Bool {
+    chain.contains { p in
+      p.path.hasSuffix("/Orca Agents.app/Contents/MacOS/orca-terminal-host")
+        || p.path.hasSuffix("/Orca Agents.app/Contents/MacOS/Orca Agents")
+        || p.path.hasSuffix("/Orca.app/Contents/Resources/bin/orca-terminal-host")
+    }
+  }
+
+  static func kind(bundle: String) -> Host {
+    switch bundle {
+    case "com.apple.Terminal": .terminal
+    case "com.googlecode.iterm2": .iterm
+    case "com.mitchellh.ghostty": .ghostty
+    case "com.cmuxterm.app": .cmux
+    case "com.anthropic.claudefordesktop": .claude
+    case "com.stablyai.orca": .orca
+    default: .application
+    }
+  }
+
+  @MainActor static func resolveHost(_ chain: [ProcessInfo]) -> (Host, Desktop)? {
+    func destination(_ app: NSRunningApplication) -> (Host, Desktop)? {
+      guard !app.isTerminated, app.activationPolicy == .regular, let bundle = app.bundleIdentifier,
+        app.processIdentifier != getpid()
+      else { return nil }
+      return (
+        kind(bundle: bundle),
+        Desktop(pid: app.processIdentifier, bundle: bundle, launched: app.launchDate)
+      )
+    }
+    if isOrcaHost(chain) {
+      let windows = NSRunningApplication.runningApplications(
+        withBundleIdentifier: "com.stablyai.orca"
+      )
+      .filter { !$0.isTerminated && $0.activationPolicy == .regular }
+      guard windows.count == 1, let app = windows.first else { return nil }
+      return destination(app)
+    }
+    // Account for helper processes used by Electron editors and terminal hosts.
+    // No matching by project names, window titles, account data or terminal text.
+    for p in chain.dropFirst() where p.pid > 1 {
+      guard let app = NSRunningApplication(processIdentifier: pid_t(p.pid)),
+        let host = destination(app)
+      else { continue }
+      if chain.first?.tty != nil || host.0 == .claude || host.0 == .orca { return host }
     }
     return nil
   }
@@ -174,62 +217,50 @@ struct SessionWindow: Equatable, Sendable {
       tool, ["list-clients", "-F", "#{session_id}|#{client_tty}|#{client_pid}|#{client_readonly}"])
     return matchPane(panes: panes, clients: clients, sessionTTY: tty, lineage: lineage)
   }
-  static func locate(session: String, files: (FileID, Set<FileID>)?) async throws -> Self {
+  static func locate(owner: Owner, files: Set<FileID>) async throws -> Self {
     let table = try await processTable()
     let active: ProcessInfo
-    if let (file, known) = files {
+    switch owner {
+    case .codex(let file):
       let listing = try await run(
         URL(fileURLWithPath: "/usr/sbin/lsof"), ["-nP", "-a", "-c", "codex", "-FpiD"])
-      guard let pid = fileOwner(listing, requested: file, known: known), let proc = table[pid],
+      guard let pid = fileOwner(listing, requested: file, known: files), let proc = table[pid],
         proc.executable == "codex"
-      else { throw ContinuityError.unavailable }
+      else { throw SourceError.unavailable }
       active = proc
-    } else {
-      let folder = Sources.home.appendingPathComponent(".claude/sessions")
-      let matches = table.values.filter { proc in
-        guard proc.executable == "claude",
-          let data = try? AgentPicture.read(
-            folder.appendingPathComponent(String(proc.pid) + ".json"), limit: 65536),
-          let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else { return false }
-        return verifiedClaude(proc, meta: info, session: session)
+    case .claude(let pid, let birth):
+      guard let proc = table[pid], verifiedClaude(proc, pid: pid, birth: birth) else {
+        throw SourceError.stale
       }
-      guard matches.count == 1, let match = matches.first else { throw ContinuityError.unavailable }
-      active = match
+      active = proc
     }
     var chain = ancestors(active, table: table)
-    if files == nil, let (host, pid) = matchHost(chain), host == .claude {
-      return Self(process: active, host: host, hostPID: pid, pane: nil, surface: nil)
-    }
-    guard let sessionTTY = active.tty, active.foreground else { throw ContinuityError.unavailable }
     var pane: Pane?
     if chain.contains(where: { $0.executable == "tmux" || $0.executable.hasPrefix("tmux:") }) {
-      guard
+      guard let tty = active.tty,
         let bound = try await tmuxPane(
-          tool: tool("tmux"), tty: sessionTTY, lineage: Set(chain.map(\.pid))),
+          tool: tool("tmux"), tty: tty, lineage: Set(chain.map(\.pid))),
         let outer = table[bound.clientPID], outer.tty == bound.client, outer.foreground
-      else { throw ContinuityError.unavailable }
+      else { throw SourceError.unavailable }
       pane = bound
       chain = ancestors(outer, table: table)
     }
-    guard let (host, pid) = matchHost(chain), host != .claude else {
-      throw ContinuityError.unavailable
-    }
+    guard let (host, desktop) = await resolveHost(chain) else { throw SourceError.unavailable }
     var surface: Surface?
-    if host == .cmux {
-      let json = try await run(tool("cmux"), ["--id-format", "uuids", "tree", "--all", "--json"])
-      surface = try matchSurface(Data(json.utf8), sessionTTY: pane?.client ?? sessionTTY)
-      guard surface != nil else { throw ContinuityError.unavailable }
+    if host == .cmux, let tty = pane?.client ?? active.tty,
+      let json = try? await run(tool("cmux"), ["--id-format", "uuids", "tree", "--all", "--json"])
+    {
+      surface = try? matchSurface(Data(json.utf8), sessionTTY: tty)
     }
-    return Self(process: active, host: host, hostPID: pid, pane: pane, surface: surface)
+    return Self(process: active, host: host, desktop: desktop, pane: pane, surface: surface)
   }
 }
 
 extension SessionWindow {
-  // No draft, title, directory or session identifier is interpolated. Only a
+  // No title, directory or session identifier is interpolated. Only a
   // canonical local tty is admitted. These scripts select, never type or run.
   static func script(host: Host, path: String, foreground: Int) throws -> String {
-    guard tty(path) == path, foreground > 1 else { throw ContinuityError.invalid }
+    guard tty(path) == path, foreground > 1 else { throw SourceError.invalid }
     switch host {
     case .terminal:
       return """
@@ -278,50 +309,68 @@ extension SessionWindow {
         end tell
         return false
         """
-    default: throw ContinuityError.unavailable
+    default: throw SourceError.unavailable
     }
   }
-  @MainActor func focus() async throws -> Bool {
-    guard let app = NSRunningApplication(processIdentifier: pid_t(hostPID)), !app.isTerminated
-    else { throw ContinuityError.unavailable }
-    if host == .claude {
-      guard app.bundleIdentifier == "com.anthropic.claudefordesktop" else {
-        throw ContinuityError.stale
+  @MainActor func orcaTerminal(id: String) async -> OrcaTerminal? {
+    guard host == .orca, process.tty != nil,
+      let app = NSRunningApplication(processIdentifier: desktop.pid),
+      app.launchDate == desktop.launched,
+      app.bundleIdentifier == "com.stablyai.orca",
+      let tool = app.bundleURL?.appendingPathComponent("Contents/Resources/bin/orca"),
+      FileManager.default.isExecutableFile(atPath: tool.path)
+    else { return nil }
+    return try? await OrcaTerminal.resolve(tool: tool, id: id)
+  }
+  @MainActor func focus(terminal: OrcaTerminal?, current: () -> Bool) async throws -> OpenResult {
+    let table = try await Self.processTable()
+    guard current(), let live = table[process.pid], Self.sameOwner(process, live) else {
+      throw SourceError.stale
+    }
+    let originalChain = Self.ancestors(live, table: table)
+    var chain = originalChain
+    if let pane {
+      guard let outer = table[pane.clientPID], outer.tty == pane.client, outer.foreground else {
+        throw SourceError.stale
       }
-      return app.activate(options: [])
+      chain = Self.ancestors(outer, table: table)
     }
-    guard let outerTTY = pane?.client ?? process.tty else { throw ContinuityError.unavailable }
-    if let surface {
-      _ = try await Self.run(Self.tool("cmux"), surface.arguments)
-      _ = app.activate(options: [])
-    } else {
-      let expected =
-        host == .terminal
-        ? "com.apple.Terminal" : host == .iterm ? "com.googlecode.iterm2" : "com.mitchellh.ghostty"
-      guard app.bundleIdentifier == expected else { throw ContinuityError.stale }
-      let script = try Self.script(
-        host: host, path: outerTTY, foreground: pane?.clientPID ?? process.pid)
-      var error: NSDictionary?
-      guard let compiled = NSAppleScript(source: script),
-        compiled.executeAndReturnError(&error).booleanValue, error == nil
-      else { throw ContinuityError.unavailable }
+    guard let (kind, target) = Self.resolveHost(chain), kind == host, target == desktop else {
+      throw SourceError.stale
     }
+    let tty = pane?.client ?? live.tty
+    // Selecting a tab is optional. If no verified tab can be addressed (or
+    // Automation is denied), bring only its verified owning app forward.
+    var exact = false
+    if host == .orca, let terminal {
+      exact = (try? await terminal.focus()) == true
+    } else if let surface {
+      if let tool = try? Self.tool("cmux") {
+        exact = (try? await Self.run(tool, surface.arguments)) != nil
+      }
+    } else if let tty, [.terminal, .iterm, .ghostty].contains(host) {
+      let foreground = pane?.clientPID ?? live.foregroundPID
+      if let script = try? Self.script(host: host, path: tty, foreground: foreground),
+        let compiled = NSAppleScript(source: script)
+      {
+        var error: NSDictionary?
+        exact = compiled.executeAndReturnError(&error).booleanValue && error == nil
+      }
+    }
+    guard current(), desktop.focus() || exact else { return .unavailable }
     if let pane {
       let executable = try Self.tool("tmux")
-      guard let tty = process.tty,
+      let latest = try await Self.processTable()
+      guard current(), let owner = latest[process.pid], Self.sameOwner(process, owner),
+        let tty = owner.tty,
         try await Self.tmuxPane(
-          tool: executable, tty: tty,
-          lineage: Set((try await Self.processChain(for: process)).map(\.pid))) == pane
-      else { throw ContinuityError.stale }
+          tool: executable, tty: tty, lineage: Set(Self.ancestors(owner, table: latest).map(\.pid)))
+          == pane,
+        current()
+      else { throw SourceError.stale }
       _ = try await Self.run(executable, pane.arguments)
     }
-    return true
-  }
-
-  private static func processChain(for process: ProcessInfo) async throws -> [ProcessInfo] {
-    let table = try await processTable()
-    guard table[process.pid] == process else { throw ContinuityError.stale }
-    return ancestors(process, table: table)
+    return exact ? .opened : .hostOnly
   }
   static func processTable() async throws -> [Int: ProcessInfo] {
     parse(

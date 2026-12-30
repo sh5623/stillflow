@@ -1,39 +1,40 @@
 //! Incremental, in-memory cursor for the desktop rollout event stream. No transcript is persisted.
 use super::{
     Session,
+    chat::{recent, regular},
     claude::{project_name, safe_title},
     valid_id,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    collections::HashMap,
+    fs,
+    io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
 
-const DAY: i64 = 86_400_000;
 const WINDOW: u64 = 4 * 1024 * 1024;
+// The first line may include tool declarations and a large instruction set.
+const HEADER: u64 = 1024 * 1024;
 const RECORD: usize = 128 * 1024;
 const MAX_FILES: usize = 48;
-const RECENT: i64 = 6 * 3_600_000;
 
 #[derive(Default, Debug, Serialize)]
 pub(super) struct Coverage {
     inspected: usize,
     excluded: usize,
     unreadable: usize,
-    unresolved: usize,
+    incomplete: usize,
 }
 impl Coverage {
     pub(super) fn partial(&self) -> bool {
-        self.excluded + self.unreadable + self.unresolved > 0
+        self.excluded + self.unreadable + self.incomplete > 0
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Cursor {
     #[serde(default)]
     client: Option<String>,
@@ -48,14 +49,18 @@ pub(super) struct Cursor {
     started: i64,
     state: String,
     turn: Option<String>,
-    // Distinguish successive questions even if one opens and closes between polls.
-    #[serde(default)]
-    ask_epoch: u64,
-    #[serde(default)]
-    ended: Option<i64>,
     project: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<Pending>,
+}
+impl Cursor {
+    fn has_question(&self) -> bool {
+        (self.state == "reply" && !self.approval && self.pending.is_empty())
+            || self
+                .pending
+                .iter()
+                .any(|p| p.question.is_some() || p.status_only)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Question {
@@ -64,23 +69,51 @@ pub(super) struct Question {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) recommended: Vec<usize>,
 }
+impl Question {
+    /// Both Claude and Codex provide choice labels. Ignore tool arguments,
+    /// descriptions, free-form answers and any other fields in the record.
+    pub(super) fn from_prompt(q: &Value, title_key: &str) -> Option<Self> {
+        fn label(raw: &str, limit: usize) -> Option<String> {
+            let text: String = raw.trim().chars()
+                .filter(|&c| (!c.is_control() || c == '\n') &&
+                    !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
+                .take(limit).collect();
+            (!text.trim().is_empty()).then_some(text)
+        }
+        if q["isSecret"] == true || q["is_secret"] == true {
+            return None;
+        }
+        let title = label(q[title_key].as_str()?, 1200)?;
+        let mut options = Vec::new();
+        let mut recommended = Vec::new();
+        for option in q["options"].as_array().into_iter().flatten().take(12) {
+            if let Some(choice) = option
+                .as_str()
+                .or_else(|| option["label"].as_str())
+                .and_then(|s| label(s, 300))
+            {
+                if option["recommended"] == true {
+                    recommended.push(options.len());
+                }
+                options.push(choice);
+            }
+        }
+        Some(Self {
+            title,
+            options,
+            recommended,
+        })
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Pending {
     #[serde(default)]
     synchronous: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    status_only: bool,
     call: String,
     index: usize,
     question: Option<Question>,
-}
-fn regular(path: &Path) -> io::Result<File> {
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)?;
-    if !f.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    Ok(f)
 }
 fn index(root: &Path) -> HashMap<String, String> {
     let mut names = HashMap::new();
@@ -139,8 +172,11 @@ fn collect_files(
                 coverage.unreadable += 1;
                 continue;
             };
-            let at = m.mtime() * 1000 + m.mtime_nsec() / 1_000_000;
-            if (now - 2 * DAY..=now + 300_000).contains(&at) {
+            let at = m
+                .mtime()
+                .saturating_mul(1000)
+                .saturating_add(m.mtime_nsec() / 1_000_000);
+            if recent(at, now) {
                 files.push((at, entry.path()))
             }
         }
@@ -153,120 +189,169 @@ fn collect_files(
 const ASK: &str = "request_user_input_async";
 const SYNC_ASK: &str = "request_user_input";
 const REPLY: &str = "<send_user_message_question_reply>";
+fn ask(c: &mut Cursor, call: &str, synchronous: bool, body: &Value) {
+    if !valid_id(call) {
+        return;
+    }
+    let questions = body["questions"].as_array().map_or(&[][..], Vec::as_slice);
+    let secret = questions
+        .iter()
+        .chain([body])
+        .any(|q| q["isSecret"] == true || q["is_secret"] == true);
+    let status_only = body["type"] == SYNC_ASK && !secret && body.get("questions").is_none();
+    // The function call and a mirrored item_completed may describe the same
+    // request. Prefer structured data over a bare status and always prefer
+    // a secret marker. Never reopen choices that were already answered.
+    let previous = c.pending.iter().find(|x| x.call == call);
+    if let Some(p) = previous {
+        if status_only || (!secret && !p.status_only) {
+            return;
+        }
+        c.pending.retain(|x| x.call != call);
+    }
+    if c.pending.len() >= 32 {
+        return;
+    }
+    let before = c.pending.len();
+    if secret || status_only {
+        // Retain only the identifier, never the content of a secret prompt.
+        c.pending.push(Pending {
+            synchronous,
+            status_only,
+            call: call.into(),
+            index: 0,
+            question: None,
+        });
+    } else {
+        let title = if synchronous { "question" } else { "title" };
+        for (index, q) in questions.iter().enumerate().take(16.min(32 - before)) {
+            if let Some(question) = Question::from_prompt(q, title) {
+                c.pending.push(Pending {
+                    synchronous,
+                    status_only: false,
+                    call: call.into(),
+                    index,
+                    question: Some(question),
+                });
+            }
+        }
+    }
+    if c.pending.len() > before && (c.state.is_empty() || c.state == "reply") {
+        c.state = "running".into();
+    }
+}
+
+fn result(c: &mut Cursor, call: &str, output: &Value) {
+    let Some(request) = c.pending.iter().find(|x| x.call == call) else {
+        return;
+    };
+    if !request.synchronous {
+        // An accepted async request is still pending, unlike an ordinary
+        // function_call_output that resolves a synchronous request.
+        let value = output
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        let ack = value.as_ref().unwrap_or(output);
+        if ack["accepted"] != false && ack["error"].is_null() {
+            return;
+        }
+    }
+    c.pending.retain(|x| x.call != call);
+}
+
+fn answered(c: &mut Cursor, text: &str) {
+    let text = text.trim();
+    let text = if text.starts_with("# Context from my IDE setup:\n") {
+        let Some((_, request)) = text.rsplit_once("\n## My request for Codex:\n") else {
+            return;
+        };
+        request.trim()
+    } else {
+        text
+    };
+    let Some(data) = text
+        .strip_prefix(REPLY)
+        .and_then(|s| s.strip_suffix("</send_user_message_question_reply>"))
+    else {
+        return;
+    };
+    let Ok(replies) = serde_json::from_str::<Value>(data) else {
+        return;
+    };
+    for reply in replies
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(&replies))
+    {
+        let Some(raw) = reply["questionItemId"]
+            .as_str()
+            .filter(|_| reply["answer"].is_string())
+        else {
+            continue;
+        };
+        if let Ok((name, id, index)) = serde_json::from_str::<(String, String, usize)>(raw)
+            && name == ASK
+        {
+            c.pending
+                .retain(|x| x.synchronous || x.call != id || x.index != index);
+        } else if valid_id(raw) {
+            // Older clients identified the whole question group by message id.
+            c.pending.retain(|x| x.synchronous || x.call != raw);
+        }
+    }
+}
+
 fn structured_input(c: &mut Cursor, p: &Value) {
     let call = p["call_id"].as_str().unwrap_or_default();
     match p["type"].as_str() {
-        Some("function_call") if (p["name"] == ASK || p["name"] == SYNC_ASK) && valid_id(call) => {
-            let synchronous = p["name"] == SYNC_ASK;
-            let Ok(args) = serde_json::from_str::<Value>(p["arguments"].as_str().unwrap_or(""))
-            else {
-                return;
-            };
-            let Some(questions) = args["questions"].as_array() else {
-                return;
-            };
-            if !c.pending.iter().any(|x| x.call == call) {
-                c.ask_epoch += 1;
-            }
-            // Do not display or cache a secret prompt. A synchronous call is
-            // answered by its tool result, unlike an async acknowledgement.
-            if questions
-                .iter()
-                .any(|q| q["isSecret"] == true || q["is_secret"] == true)
+        Some("function_call")
+            if matches!(
+                p["name"].as_str(),
+                Some(ASK | SYNC_ASK | "message_user.request_user_input_async")
+            ) && matches!(
+                p["namespace"].as_str(),
+                None | Some("functions" | "message_user")
+            ) =>
+        {
+            if let Some(args) = p["arguments"]
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
             {
-                if c.pending.len() < 32 && !c.pending.iter().any(|x| x.call == call) {
-                    c.pending.push(Pending {
-                        synchronous,
-                        call: call.into(),
-                        index: 0,
-                        question: None,
-                    });
-                }
-                if c.state.is_empty() {
-                    c.state = "running".into();
-                }
-                return;
-            }
-            for (index, q) in questions.iter().enumerate().take(16) {
-                if c.pending.len() >= 32
-                    || c.pending.iter().any(|x| x.call == call && x.index == index)
-                {
-                    continue;
-                }
-                let Some(title) = q[if synchronous { "question" } else { "title" }]
-                    .as_str()
-                    .filter(|x| !x.trim().is_empty())
-                else {
-                    continue;
-                };
-                let options = q["options"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|v| v.as_str().or_else(|| v["label"].as_str()))
-                    .take(12)
-                    .map(|x| x.chars().take(300).collect())
-                    .collect();
-                c.pending.push(Pending {
-                    synchronous,
-                    call: call.into(),
-                    index,
-                    question: Some(Question {
-                        title: title.chars().take(1200).collect(),
-                        options,
-                        recommended: vec![],
-                    }),
-                });
-            }
-            if c.state.is_empty() {
-                c.state = "running".into()
+                ask(c, call, p["name"] == SYNC_ASK, &args);
             }
         }
-        Some("function_call_output") if c.pending.iter().any(|x| x.call == call) => {
-            if c.pending.iter().any(|x| x.call == call && x.synchronous) {
-                c.pending.retain(|x| x.call != call);
-                if c.state == "reply" && !c.approval {
-                    c.state = "running".into();
-                }
-            } else if let Ok(result) =
-                serde_json::from_str::<Value>(p["output"].as_str().unwrap_or(""))
-                && (result["accepted"] == false
-                    || result.get("error").is_some_and(|e| !e.is_null()))
-            {
-                c.pending.retain(|x| x.call != call);
-            }
-        }
+        Some("function_call_output") => result(c, call, &p["output"]),
         Some("message") if p["role"] == "user" => {
             for part in p["content"].as_array().into_iter().flatten() {
-                if part["type"] != "input_text" {
-                    continue;
-                }
-                let Some(data) = part["text"]
-                    .as_str()
-                    .map(str::trim)
-                    .and_then(|s| s.strip_prefix(REPLY))
-                    .and_then(|s| s.strip_suffix("</send_user_message_question_reply>"))
-                else {
-                    continue;
-                };
-                let Ok(replies) = serde_json::from_str::<Vec<Value>>(data) else {
-                    continue;
-                };
-                for reply in replies {
-                    if let Some(raw) = reply["questionItemId"].as_str()
-                        && let Ok((name, id, index)) =
-                            serde_json::from_str::<(String, String, usize)>(raw)
-                        && name == ASK
-                    {
-                        c.pending
-                            .retain(|x| x.synchronous || x.call != id || x.index != index);
-                    }
+                if part["type"] == "input_text"
+                    && let Some(text) = part["text"].as_str()
+                {
+                    answered(c, text);
                 }
             }
         }
         _ => {}
     }
 }
+
+fn completed_item(c: &mut Cursor, item: &Value) {
+    let id = item["id"].as_str().unwrap_or_default();
+    match item["type"].as_str() {
+        Some("AgentMessage") if item["delivery"] == "async" => ask(c, id, false, item),
+        Some("FunctionCallOutput") => result(c, id, &item["output"]),
+        Some("UserMessage") if !c.pending.is_empty() => {
+            for part in item["content"].as_array().into_iter().flatten() {
+                if part["type"] == "text"
+                    && let Some(text) = part["text"].as_str()
+                {
+                    answered(c, text);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn record(c: &mut Cursor, line: &[u8], at: i64) {
     if line.len() > RECORD {
         return;
@@ -274,93 +359,170 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
     let Ok(raw) = std::str::from_utf8(line) else {
         return;
     };
-    let prefix = &line[..line.len().min(184)];
-    if !prefix.windows(11).any(|s| s == br#""event_msg""#) {
-        if (raw.contains(SYNC_ASK)
-            || (!c.pending.is_empty()
-                && (raw.contains(REPLY) || raw.contains(r#""function_call_output""#))))
-            && let Ok(v) = serde_json::from_slice::<Value>(line)
-            && v["type"] == "response_item"
-        {
-            structured_input(c, &v["payload"]);
-        }
+    // Skip large, unrelated response items before deserializing any JSON.
+    if !raw.contains(r#""event_msg""#)
+        && !raw.contains(SYNC_ASK)
+        && (c.pending.is_empty()
+            || (!raw.contains(REPLY) && !raw.contains(r#""function_call_output""#)))
+    {
         return;
     }
     let Ok(v) = serde_json::from_slice::<Value>(line) else {
         return;
     };
+    let p = &v["payload"];
+    let turn = p["turn_id"].as_str().filter(|s| valid_id(s));
+    let kind = p["type"].as_str().unwrap_or_default();
+    let time = crate::sources::time(&v["timestamp"]).unwrap_or(at).min(at);
+    if v["type"] == "event_msg" && matches!(kind, "task_started" | "turn_started") {
+        if turn.is_some() && turn == c.turn.as_deref() {
+            return;
+        }
+        c.turn = turn.map(String::from);
+        c.approval = false;
+        c.pending.clear();
+        c.started = time;
+        c.state = "running".into();
+        return;
+    }
+    if c.turn.is_some() && turn.is_some() && c.turn.as_deref() != turn {
+        return;
+    }
+    // On a long turn its start may be outside the tail. Bind a later
+    // structured request to its turn so an unrelated completion can't clear it.
+    if c.turn.is_none()
+        && matches!(
+            kind,
+            "request_user_input" | "item_completed" | "function_call"
+        )
+        && matches!(v["type"].as_str(), Some("event_msg" | "response_item"))
+    {
+        c.turn = turn.map(String::from);
+    }
+    if v["type"] == "response_item" && !matches!(c.state.as_str(), "done" | "issue") {
+        structured_input(c, p);
+        return;
+    }
+    // Async questions can outlive the work turn. Keep only their identifiers
+    // after completion, so a late reply can clear the uncertainty.
+    if c.state == "done" && !c.pending.is_empty() {
+        match (v["type"].as_str(), kind) {
+            (Some("response_item"), "message" | "function_call_output") => structured_input(c, p),
+            (Some("event_msg"), "user_message") => {
+                answered(c, p["message"].as_str().unwrap_or_default())
+            }
+            (Some("event_msg"), "item_completed") if p["item"]["type"] == "UserMessage" => {
+                completed_item(c, &p["item"])
+            }
+            _ => {}
+        }
+    }
     if v["type"] != "event_msg" {
         return;
     }
-    let p = &v["payload"];
-    let turn = p["turn_id"].as_str();
-    let time = crate::sources::time(&v["timestamp"]).unwrap_or(at).min(at);
-    match p["type"].as_str().unwrap_or_default() {
-        "task_started" | "turn_started" => {
-            c.turn = turn.filter(|x| valid_id(x)).map(String::from);
-            c.ask_epoch = 0;
-            c.ended = None;
-            c.approval = false;
-            c.pending.clear();
-            c.started = time;
-            c.state = "running".into()
-        }
-        _ if c.turn.is_some() && turn.is_some() && c.turn.as_deref() != turn => {}
-        "task_complete" | "turn_complete" | "turn_completed" => {
-            c.state = "done".into();
-            c.ended = turn.filter(|t| Some(*t) == c.turn.as_deref()).map(|_| time);
-        }
-        "turn_aborted" | "task_aborted" | "turn_failed" => {
-            c.state = "issue".into();
-            c.ended = turn.filter(|t| Some(*t) == c.turn.as_deref()).map(|_| time);
-        }
-        "request_user_input" | "exec_approval_request" | "apply_patch_approval_request" => {
-            c.approval = p["type"] != "request_user_input";
-            if c.approval {
-                c.ask_epoch += 1;
+    match kind {
+        "task_complete" | "turn_complete" | "turn_completed" | "turn_aborted" | "task_aborted"
+        | "turn_failed" => {
+            c.state = if matches!(kind, "task_complete" | "turn_complete" | "turn_completed") {
+                "done"
+            } else {
+                "issue"
             }
-            c.state = "reply".into()
+            .into();
+            c.approval = false;
+            if c.state == "done" {
+                c.pending
+                    .retain(|p| !p.synchronous && (p.question.is_some() || p.status_only));
+                for p in &mut c.pending {
+                    p.question = None;
+                    p.status_only = true;
+                }
+            } else {
+                c.pending.clear();
+            }
         }
-        "user_message" | "item_started" | "item_completed"
-            if !matches!(c.state.as_str(), "done" | "issue") =>
-        {
-            c.state = "running".into()
+        _ if matches!(c.state.as_str(), "done" | "issue") => {}
+        "request_user_input" => {
+            // A newer structured event can identify a bare legacy status as
+            // secret or malformed, even when the client omitted its call id.
+            if c.state == "reply" && c.pending.is_empty() {
+                c.state = "running".into();
+            }
+            if let Some(call) = p["call_id"].as_str().filter(|id| valid_id(id)) {
+                ask(c, call, true, p);
+            } else if p.get("questions").is_none()
+                && p.get("call_id").is_none()
+                && p["isSecret"] != true
+                && p["is_secret"] != true
+                && c.pending.is_empty()
+            {
+                // Legacy events carried only an explicit waiting state.
+                c.approval = false;
+                c.state = "reply".into();
+            }
+        }
+        "exec_approval_request" | "apply_patch_approval_request" | "request_permissions" => {
+            c.approval = true;
+            c.state = "waiting".into();
+        }
+        "user_message" | "item_started" | "item_completed" | "token_count" | "agent_message"
+        | "agent_reasoning" | "exec_command_begin" => {
+            if kind == "item_completed" {
+                completed_item(c, &p["item"]);
+            } else if kind == "user_message"
+                && let Some(text) = p["message"].as_str()
+            {
+                answered(c, text);
+            }
+            // The turn start may already be outside the bounded read window.
+            if c.state != "reply" || kind == "user_message" {
+                c.approval = false;
+                c.state = "running".into();
+            }
         }
         _ => {}
-    }
-    if matches!(c.state.as_str(), "done" | "issue") {
-        c.approval = false;
-        c.pending.clear()
     }
 }
 fn client(meta: &Value) -> Option<String> {
     let source = meta["source"].as_str()?;
     let origin = meta["originator"].as_str().unwrap_or_default();
     match (source, origin) {
-        ("vscode" | "desktop", "Codex Desktop" | "codex-desktop") => Some("codex-app".into()),
+        ("vscode", "Codex Desktop" | "codex-desktop") | ("desktop", _) => Some("codex-app".into()),
         ("cli", _) => Some("terminal".into()),
         _ => None,
     }
 }
-fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cursor> {
+// Internal and delegated work can emit its own rollout as well as activity
+// in the parent conversation. Only direct user sessions belong on the board.
+fn background(meta: &Value) -> bool {
+    let source = &meta["source"];
+    source.get("subagent").is_some()
+        || source.get("internal").is_some()
+        || matches!(source.as_str(), Some("subagent" | "internal"))
+        || matches!(
+            meta["thread_source"].as_str(),
+            Some("subagent" | "guardian_review" | "memory_consolidation")
+        )
+}
+fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Option<Cursor>> {
     let mut file = regular(path)?;
     let m = file.metadata()?;
     let mut cursor = if let Some(c) = previous.get(&m.ino()).filter(|c| {
-        c.offset <= m.len()
+        c.device == m.dev()
+            && (c.offset < m.len() || (c.offset == m.len() && c.updated == at))
             && c.updated <= at
             && path
                 .file_stem()
                 .is_some_and(|v| v.to_string_lossy().ends_with(&c.id))
     }) {
         if c.offset == m.len() && c.updated == at {
-            return Ok(c.clone());
+            return Ok(Some(c.clone()));
         }
         c.clone()
     } else {
         let mut first = Vec::new();
-        file.by_ref().take(RECORD as u64).read_to_end(&mut first)?;
-        let meta: Value =
-            serde_json::from_slice(first.split(|&v| v == b'\n').next().unwrap_or_default())?;
+        BufReader::new(file.by_ref().take(HEADER)).read_until(b'\n', &mut first)?;
+        let meta: Value = serde_json::from_slice(&first)?;
         let p = &meta["payload"];
         let id = p["id"]
             .as_str()
@@ -374,25 +536,33 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        if background(p) {
+            return Ok(None);
+        }
         let project = project_name(p["cwd"].as_str().unwrap_or_default());
         Cursor {
             device: m.dev(),
             client: client(p),
-            approval: false,
             id: id.to_owned(),
             inode: m.ino(),
-            offset: 0,
-            started: 0,
             updated: at,
-            turn: None,
-            ask_epoch: 0,
-            ended: None,
-            pending: vec![],
-            state: String::new(),
             project,
+            ..Default::default()
         }
     };
-    let begin = cursor.offset.max(m.len().saturating_sub(WINDOW));
+    // Include the preceding delimiter when the first complete line starts
+    // exactly at the window boundary.
+    let begin = cursor.offset.max(m.len().saturating_sub(WINDOW + 1));
+    let gap = begin != cursor.offset;
+    if gap {
+        // Never reuse pre-gap evidence, even if the new tail contains only
+        // part of a record. The skipped bytes could have resolved the call.
+        cursor.turn = None;
+        cursor.approval = false;
+        cursor.state.clear();
+        cursor.pending.clear();
+        cursor.started = 0;
+    }
     let mut bytes = Vec::new();
     file.seek(SeekFrom::Start(begin))?;
     file.take(m.len() - begin).read_to_end(&mut bytes)?;
@@ -402,27 +572,21 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
             break;
         }
         end += line.len() as u64;
-        if index == 0 && begin != cursor.offset {
-            cursor.turn = None;
-            cursor.ask_epoch = 0;
-            cursor.ended = None;
-            cursor.state.clear();
-            cursor.pending.clear();
-            cursor.started = 0;
+        if index == 0 && gap {
             continue;
         }
         record(&mut cursor, line, at);
     }
     cursor.offset = end;
     cursor.updated = at;
-    Ok(cursor)
+    Ok(Some(cursor))
 }
 pub(super) fn scan(
     root: &Path,
     old: Vec<Cursor>,
     now: i64,
-    waits: &mut HashSet<String>,
 ) -> io::Result<(Vec<Session>, Vec<Cursor>, Coverage)> {
+    let root = root.canonicalize()?;
     let dir = root.join("sessions");
     if !fs::symlink_metadata(&dir)?.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -430,50 +594,52 @@ pub(super) fn scan(
     let mut files = Vec::new();
     let mut coverage = Coverage::default();
     collect_files(&dir, 3, now, &mut files, &mut coverage)?;
-    coverage.excluded = files.len().saturating_sub(MAX_FILES);
-    for c in &old {
-        if !c.pending.is_empty() || c.state == "reply" {
-            waits.insert(c.id.clone());
-        }
-    }
     files.sort_by_key(|v| std::cmp::Reverse(v.0));
     let old = old.into_iter().map(|c| (c.inode, c)).collect();
-    let names = index(root);
+    let names = index(&root);
     let mut out = Vec::new();
     let mut cursors = Vec::new();
-    for (at, path) in files.into_iter().take(MAX_FILES) {
-        let Ok(c) = read(&path, at, &old) else {
-            coverage.unreadable += 1;
-            continue;
-        };
-        if now - at > RECENT {
-            coverage.excluded += 1;
-            if !c.pending.is_empty() || c.state == "reply" {
-                waits.insert(c.id.clone());
-            } else if matches!(c.state.as_str(), "done" | "issue") {
-                waits.remove(&c.id);
-            }
-            continue;
+    let count = files.len();
+    for (i, (at, path)) in files.into_iter().enumerate() {
+        // Allow extra header checks for subagents without enlarging the
+        // transcript budget or scanning an unbounded set of headers.
+        if i >= MAX_FILES * 2 || coverage.inspected >= MAX_FILES {
+            coverage.excluded = count - i;
+            break;
         }
+        let c = match read(&path, at, &old) {
+            Ok(Some(c)) => c,
+            Ok(None) => continue,
+            Err(_) => {
+                coverage.unreadable += 1;
+                continue;
+            }
+        };
         coverage.inspected += 1;
         if !c.state.is_empty() {
-            waits.remove(&c.id);
-            let state = if !c.pending.is_empty() {
+            let state = if c.has_question()
+                && (c.state == "done" || !super::chat::fresh_question(at, now))
+            {
+                "unconfirmed"
+            } else if c.has_question() {
                 "reply"
-            } else if c.state == "running" && now - at > 15 * 60_000 {
+            } else if c.approval
+                || !c.pending.is_empty()
+                || (c.state == "running" && now - at > 15 * 60_000)
+            {
                 "waiting"
             } else {
                 &c.state
             };
             out.push(Session {
                 client: c.client.clone(),
-                approval: (c.approval && c.state == "reply")
-                    || c.pending.iter().any(|p| p.question.is_none()),
+                approval: state != "reply" && c.approval,
                 id: c.id.clone(),
                 provider: "codex".into(),
                 questions: c
                     .pending
                     .iter()
+                    .filter(|_| state == "reply")
                     .filter_map(|p| p.question.clone())
                     .collect(),
                 project: c.project.clone(),
@@ -487,9 +653,13 @@ pub(super) fn scan(
                 pid: None,
             })
         }
+        if c.state.is_empty() && c.offset > WINDOW {
+            // An unreadable tail or a skipped region can hide a transition.
+            // Keep this warning tied to the current file, never a retired ID.
+            coverage.incomplete += 1;
+        }
         cursors.push(c)
     }
-    coverage.unresolved = waits.len();
     Ok((out, cursors, coverage))
 }
 
@@ -497,8 +667,9 @@ pub(super) fn scan(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::fs::{File, OpenOptions};
     #[test]
-    fn report_scan_limits_and_preserve_only_missing_wait_id_until_resolved() {
+    fn report_current_limits_and_retire_expired_waits() {
         use std::time::{Duration, SystemTime};
         let root = std::env::temp_dir().join(format!(
             "sf-coverage-{}-{}",
@@ -518,62 +689,180 @@ mod tests {
                 .unwrap();
             f
         };
-        let mut lost = HashSet::new();
         let now = chrono::Utc::now().timestamp_millis();
         let f = make("waiting", "request_user_input", 6 * 3600 + 10);
-        let (rows, _, report) = scan(&root, vec![], now, &mut lost).unwrap();
-        assert!(rows.is_empty() && report.partial());
-        assert_eq!((report.excluded, report.unresolved), (1, 1));
+        let (rows, _, report) = scan(&root, vec![], now).unwrap();
+        // Retired files cannot keep the current scan in a degraded state.
+        assert!(rows.is_empty() && !report.partial());
         make("waiting", "request_user_input", 300);
-        let (rows, old, report) = scan(&root, vec![], now, &mut lost).unwrap();
+        let (_, old, _) = scan(&root, vec![], now).unwrap();
+        let (rows, _, report) = scan(&root, old, now + 6 * 3_600_000).unwrap();
+        assert!(rows.is_empty() && !report.partial());
+        assert_eq!(report.excluded, 0);
+        make("waiting", "request_user_input", 300);
+        let (rows, old, report) = scan(&root, vec![], now).unwrap();
         assert_eq!(rows[0].state, "reply");
         assert!(!report.partial());
         for n in 0..48 {
             make(&format!("s{n}"), "task_started", 5);
         }
-        let (_, old, report) = scan(&root, old, now, &mut lost).unwrap();
-        assert_eq!(
-            (report.inspected, report.excluded, report.unresolved),
-            (48, 1, 1)
-        );
+        let (_, old, report) = scan(&root, old, now).unwrap();
+        assert_eq!((report.inspected, report.excluded), (48, 1));
         fs::remove_file(f).unwrap();
-        let (_, old, report) = scan(&root, old, now, &mut lost).unwrap();
-        assert_eq!((report.excluded, report.unresolved), (0, 1));
+        let (_, old, report) = scan(&root, old, now).unwrap();
+        assert!(!report.partial());
         make("waiting", "task_complete", 0);
-        let (_, _, report) = scan(&root, old, now, &mut lost).unwrap();
-        assert_eq!(report.unresolved, 0);
+        let (rows, _, report) = scan(&root, old, now).unwrap();
+        assert_eq!(report.excluded, 1);
+        assert!(rows.iter().any(|r| r.id == "waiting" && r.state == "done"));
         fs::write(dir.join("rollout-bad.jsonl"), "broken").unwrap();
-        let (_, _, report) = scan(&root, vec![], now, &mut lost).unwrap();
+        let (_, _, report) = scan(&root, vec![], now).unwrap();
         assert_eq!(report.unreadable, 1);
         fs::remove_dir_all(root).unwrap();
     }
+    fn event(c: &mut Cursor, payload: Value) {
+        record(
+            c,
+            json!({"type":"event_msg","payload":payload})
+                .to_string()
+                .as_bytes(),
+            1,
+        );
+    }
+
+    fn response(c: &mut Cursor, payload: Value) {
+        record(
+            c,
+            json!({"type":"response_item","payload":payload})
+                .to_string()
+                .as_bytes(),
+            1,
+        );
+    }
+
+    #[test]
+    fn input_events_supersede_bare_wait_and_permissions_never_hide_a_real_question() {
+        let mut c = Cursor::default();
+        let start = json!({"type":"turn_started","turn_id":"a"});
+        event(&mut c, start.clone());
+        event(&mut c, json!({"type":SYNC_ASK}));
+        event(&mut c, json!({"type":"exec_approval_request"}));
+        event(&mut c, json!({"type":"apply_patch_approval_request"}));
+        assert!(c.approval && !c.has_question());
+        event(
+            &mut c,
+            json!({"type":SYNC_ASK,"turn_id":"a","call_id":"call_a"}),
+        );
+        assert!(c.has_question());
+        event(
+            &mut c,
+            json!({"type":SYNC_ASK,"turn_id":"a","call_id":"call_a",
+            "questions":[{"question":"A or B?", "options":[{"label":"A"},{"label":"B","recommended":true}]}]}),
+        );
+        event(&mut c, start);
+        event(&mut c, json!({"type":"request_permissions"}));
+        event(&mut c, json!({"type":"task_complete","turn_id":"other"}));
+        let q = c.pending[0].question.as_ref().unwrap();
+        assert_eq!(c.pending.len(), 1);
+        assert_eq!(q.title, "A or B?");
+        assert_eq!(q.options, ["A", "B"]);
+        assert_eq!(q.recommended, [1]);
+        assert!(c.has_question());
+        response(
+            &mut c,
+            json!({"type":"function_call_output","call_id":"call_a","output":"private"}),
+        );
+        assert!(!c.has_question());
+        event(&mut c, json!({"type":SYNC_ASK,"call_id":"call_b"}));
+        event(&mut c, json!({"type":"turn_started","turn_id":"b"}));
+        event(
+            &mut c,
+            json!({"type":SYNC_ASK,"turn_id":"a","call_id":"old"}),
+        );
+        assert!(!c.has_question());
+        assert_eq!(c.state, "running");
+    }
+
+    #[test]
+    fn secret_wins_even_if_the_same_request_also_emits_a_generic_status() {
+        let mut legacy = Cursor::default();
+        event(&mut legacy, json!({"type":SYNC_ASK}));
+        event(
+            &mut legacy,
+            json!({"type":SYNC_ASK, "questions":[{"isSecret":true}]}),
+        );
+        assert!(!legacy.has_question());
+        for first in [true, false] {
+            let mut c = Cursor::default();
+            let status = json!({"type":SYNC_ASK,"call_id":"a"});
+            let private = json!({"type":"function_call","name":SYNC_ASK,"call_id":"a",
+                "arguments":json!({"questions":[{"question":"private","isSecret":true}]}).to_string()});
+            if first {
+                event(&mut c, status.clone());
+            }
+            response(&mut c, private);
+            event(&mut c, status);
+            event(&mut c, json!({"type":SYNC_ASK}));
+            event(&mut c, json!({"type":"item_completed"}));
+            assert!(!c.has_question());
+            assert!(!serde_json::to_string(&c).unwrap().contains("private"));
+            response(
+                &mut c,
+                json!({"type":"function_call_output","call_id":"a","output":"private"}),
+            );
+            assert!(c.pending.is_empty() && !c.has_question());
+        }
+    }
+
+    #[test]
+    fn modern_async_items_ignore_prose_and_resolve_only_exact_tagged_user_answers() {
+        let mut c = Cursor::default();
+        let message = |item: Value| json!({"type":"item_completed","item":item});
+        event(
+            &mut c,
+            message(
+                json!({"type":"AgentMessage","id":"a","delivery":"async","content":[{"text":"Question?"}]}),
+            ),
+        );
+        assert!(!c.has_question());
+        let ask = message(json!({"type":"AgentMessage","id":"q","delivery":"async",
+            "questions":[{"title":"First?"},{"title":"Second?"}]}));
+        event(&mut c, ask.clone());
+        let reply = |id: String| {
+            format!(
+                "{}{}{}",
+                REPLY,
+                json!({"questionItemId":id,"answer":"private reply"}),
+                "</send_user_message_question_reply>"
+            )
+        };
+        let first = reply(json!([ASK, "q", 0]).to_string());
+        event(
+            &mut c,
+            json!({"type":"user_message","message":format!("quoted: {first}")}),
+        );
+        assert_eq!(c.pending.len(), 2);
+        event(
+            &mut c,
+            message(
+                json!({"type":"UserMessage","content":[{"type":"text","text":
+            format!("# Context from my IDE setup:\n...\n## My request for Codex:\n{first}")}]}),
+            ),
+        );
+        event(&mut c, ask);
+        assert_eq!(c.pending.len(), 1);
+        assert_eq!(c.pending[0].index, 1);
+        event(
+            &mut c,
+            json!({"type":"user_message","message":reply("q".into())}),
+        );
+        assert!(!c.has_question());
+        assert!(!serde_json::to_string(&c).unwrap().contains("private reply"));
+    }
+
     #[test]
     fn asynchronous_questions_survive_activity_and_clear_by_call_and_index() {
-        let mut cursor = Cursor {
-            device: 1,
-            client: None,
-            approval: false,
-            id: "demo".into(),
-            inode: 1,
-            offset: 0,
-            updated: 1,
-            started: 1,
-            state: "running".into(),
-            turn: None,
-            ask_epoch: 0,
-            ended: None,
-            project: "shop".into(),
-            pending: vec![],
-        };
-        fn response(c: &mut Cursor, payload: Value) {
-            record(
-                c,
-                json!({"type":"response_item","payload":payload})
-                    .to_string()
-                    .as_bytes(),
-                1,
-            );
-        }
+        let mut cursor = Cursor::default();
         let ask = |id: &str| {
             json!({"type":"function_call","call_id":id,"name":ASK,"arguments":json!({
             "questions":[{"title":"Keep settings?","options":["Yes","No"]},{"title":"When?"}]
@@ -585,7 +874,7 @@ mod tests {
         };
         response(&mut cursor, ask("call_a"));
         response(&mut cursor, ask("call_a"));
-        assert_eq!(cursor.ask_epoch, 1);
+        assert_eq!(cursor.pending.len(), 2);
         response(
             &mut cursor,
             json!({"type":"function_call_output","call_id":"call_a","output":json!({"accepted":true}).to_string()}),
@@ -617,7 +906,7 @@ mod tests {
         response(&mut cursor, answer("call_a", 0));
         assert!(cursor.pending.is_empty());
         response(&mut cursor, ask("call_b"));
-        assert_eq!(cursor.ask_epoch, 2);
+        assert_eq!(cursor.pending.len(), 2);
         response(
             &mut cursor,
             json!({"type":"function_call_output","call_id":"call_b","output":json!({"accepted":false}).to_string()}),
@@ -631,6 +920,11 @@ mod tests {
                 .as_bytes(),
             1,
         );
+        assert_eq!(cursor.state, "done");
+        assert_eq!(cursor.pending.len(), 2);
+        assert!(cursor.pending.iter().all(|p| p.question.is_none()));
+        response(&mut cursor, answer("call_c", 0));
+        response(&mut cursor, answer("call_c", 1));
         assert!(cursor.pending.is_empty());
     }
     #[test]
@@ -648,12 +942,12 @@ mod tests {
             let prose = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Are you sure? request_user_input"}]}});
             let events = format!("{head}\n{prose}\n{ask}\n{}\n", output("other"));
             fs::write(&file, &events).unwrap();
-            let (rows, c, _) = scan(&root, vec![], now, &mut HashSet::new()).unwrap();
+            let (rows, c, _) = scan(&root, vec![], now).unwrap();
             assert_eq!(rows[0].state, "reply");
             assert_eq!(rows[0].questions[0].options, ["Oui", "Non"]);
             assert_eq!(rows[0].questions.len(), 1);
             fs::write(&file, format!("{events}{}\n", output("call_a"))).unwrap();
-            let (rows, c, _) = scan(&root, c, now + 1000, &mut HashSet::new()).unwrap();
+            let (rows, c, _) = scan(&root, c, now + 1000).unwrap();
             assert_eq!(rows[0].state, "running");
             assert!(rows[0].questions.is_empty());
             let mut secret = ask.clone();
@@ -661,9 +955,10 @@ mod tests {
                 json!({"questions":[{"question":"private prompt","isSecret":true}]}).to_string()
             );
             fs::write(&file, format!("{head}\n{secret}\n")).unwrap();
-            let (restricted, hidden, _) =
-                scan(&root, vec![], now + 1000, &mut HashSet::new()).unwrap();
-            assert!(restricted[0].approval && restricted[0].questions.is_empty());
+            let (restricted, hidden, _) = scan(&root, vec![], now + 1000).unwrap();
+            // Private input must not masquerade as a permission request.
+            assert_eq!(restricted[0].state, "waiting");
+            assert!(!restricted[0].approval && restricted[0].questions.is_empty());
             assert!(
                 !serde_json::to_string(&hidden)
                     .unwrap()
@@ -675,6 +970,53 @@ mod tests {
                     .contains("private answer")
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn long_rollouts_recover_the_current_turn_and_drop_pre_gap_waits() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("sf-tail-{}", std::process::id()));
+        let dir = root.join("sessions/2026/12/27");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout-x-safe.jsonl");
+        let mut file = File::create(&path).unwrap();
+        let head = json!({"type":"session_meta","payload":{"id":"safe","source":"cli",
+            "instructions":"x".repeat(RECORD + 1)}});
+        let event = |payload: Value| json!({"type":"event_msg","payload":payload}).to_string();
+        let start = event(json!({"type":"turn_started","turn_id":"a"}));
+        let ask = event(json!({"type":SYNC_ASK,"call_id":"call_a","turn_id":"a",
+            "questions":[{"question":"Still open?"}]}));
+        let other = event(json!({"type":"turn_aborted","turn_id":"b"}));
+        writeln!(
+            file,
+            "{head}\n{start}\n{}\n{ask}\n{other}",
+            "x".repeat(WINDOW as usize)
+        )
+        .unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (rows, old, _) = scan(&root, vec![], now).unwrap();
+        assert_eq!(rows[0].state, "reply");
+        assert_eq!(rows[0].questions[0].title, "Still open?");
+        assert_eq!(old[0].turn.as_deref(), Some("a"));
+        let (rows, old, _) = scan(&root, old, now + 16 * 60_000).unwrap();
+        assert_eq!(rows[0].state, "reply");
+        let (stale, _, _) = scan(&root, old.clone(), now + 31 * 60_000).unwrap();
+        assert_eq!(stale[0].state, "unconfirmed");
+        assert!(stale[0].questions.is_empty());
+        write!(file, "{}", "x".repeat(WINDOW as usize + 10)).unwrap();
+        let (rows, old, report) = scan(&root, old, now).unwrap();
+        assert!(rows.is_empty() && report.partial());
+        assert!(old[0].pending.is_empty());
+        writeln!(
+            file,
+            "\n{}",
+            event(json!({"type":"turn_started","turn_id":"c"}))
+        )
+        .unwrap();
+        let (rows, _, report) = scan(&root, old, now + 16 * 60_000).unwrap();
+        assert_eq!(rows[0].state, "waiting");
+        assert!(rows[0].questions.is_empty() && !report.partial());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -699,22 +1041,53 @@ mod tests {
         )
         .unwrap();
         let now = chrono::Utc::now().timestamp_millis();
-        let (rows, c, _) = scan(&root, vec![], now, &mut HashSet::new()).unwrap();
+        let (rows, c, _) = scan(&root, vec![], now).unwrap();
         assert_eq!(rows[0].state, "reply");
         assert_eq!(rows[0].project, "project");
         assert!(!serde_json::to_string(&c).unwrap().contains("private"));
         use std::io::Write;
         let mut f = OpenOptions::new().append(true).open(&file).unwrap();
         writeln!(f, "{}", &event("task_complete", "a")[1..]).unwrap();
-        let (rows, c, _) = scan(&root, c, now + 500, &mut HashSet::new()).unwrap();
+        let (rows, c, _) = scan(&root, c, now + 500).unwrap();
         assert_eq!(rows[0].state, "done");
-        assert!(c[0].ended.is_some());
+        assert!(c[0].pending.is_empty());
         writeln!(f, "{}", event("task_started", "c")).unwrap();
-        let (rows, c, _) = scan(&root, c, now + 1000, &mut HashSet::new()).unwrap();
+        let (rows, c, _) = scan(&root, c, now + 1000).unwrap();
         assert_eq!(rows[0].state, "running");
-        assert_eq!(c[0].ended, None);
+        assert_eq!(c[0].turn.as_deref(), Some("c"));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn delegated_sessions_do_not_add_knots_or_push_out_the_parent() {
+        use std::time::{Duration, SystemTime};
+        let f = super::super::chat::Fixture::new();
+        let ask = json!({"type":"event_msg","payload":{"type":"request_user_input"}});
+        for i in 0..=MAX_FILES + 2 {
+            let id = format!("task-{i}");
+            let source = match i {
+                0 => json!("cli"),
+                1 => json!({"internal":"memory_consolidation"}),
+                _ => json!({"subagent":{"thread_spawn":{"parent_thread_id":"task-0"}}}),
+            };
+            let meta =
+                json!({"type":"session_meta","payload":{"id":id,"source":source,"cwd":"/shop"}});
+            let path = f.write(
+                &format!("sessions/2026/10/21/rollout-{id}.jsonl"),
+                format!("{meta}\n{ask}\n"),
+            );
+            if i == 0 {
+                File::open(path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(5))
+                    .unwrap();
+            }
+        }
+        let (rows, cursors, coverage) = scan(&f.root, vec![], f.now).unwrap();
+        assert_eq!((rows.len(), cursors.len()), (1, 1));
+        assert_eq!(rows[0].id, "task-0");
+        assert!(rows[0].state == "reply" && !coverage.partial());
+    }
+
     #[test]
     fn distinguish_terminal_from_desktop_and_other_clients() {
         assert_eq!(
