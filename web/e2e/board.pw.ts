@@ -569,7 +569,12 @@ test("elapsed time ticks without updates, reflects the new request, and labels f
   const f = demo("ko", true);
   await page.clock.install({ time: new Date(f.feed.checked - 3000) });
   await page.clock.pauseAt(new Date(f.feed.checked));
-  f.feed.rows[0].started = f.feed.checked - 59000;
+  // The one-hour session is newer than the 1h 00m 10s session even though
+  // its current task is only 59 seconds old.
+  Object.assign(f.feed.rows[0], {
+    sessionStarted: f.feed.checked - 3600000,
+    started: f.feed.checked - 59000,
+  });
   Object.assign(f.feed.rows[1], { started: null, sessionStarted: f.feed.checked - 3610000 });
   Object.assign(f.feed.rows[2], {
     started: null,
@@ -578,17 +583,20 @@ test("elapsed time ticks without updates, reflects the new request, and labels f
   });
   await start(page, f);
   const clocks = page.locator(".tasks .elapsed");
-  await expect(clocks).toHaveText(["59초", "세션 1시간 00분", "감지 2분 00초"]);
+  const titles = page.locator(".tasks .task-title");
+  const order = [f.feed.rows[1].title, f.feed.rows[0].title, f.feed.rows[2].title];
+  await expect(titles).toHaveText(order);
+  await expect(clocks).toHaveText(["세션 1시간 00분", "59초", "감지 2분 00초"]);
   await page.clock.fastForward(2000);
-  await expect(clocks.first()).toHaveText("1분 01초");
+  await expect(clocks).toHaveText(["세션 1시간 00분", "1분 01초", "감지 2분 02초"]);
   await page.evaluate(() => {
     const { rows } = window.fixture.feed;
     rows[0].started = Date.now();
     rows[0].state = "running";
     window.dispatchEvent(new Event("focus"));
   });
-  await expect(clocks.first()).toHaveText("0초");
-  await expect(page.locator(".tasks .task-title").first()).toHaveText(f.feed.rows[0].title);
+  await expect(clocks).toHaveText(["세션 1시간 00분", "0초", "감지 2분 02초"]);
+  await expect(titles).toHaveText(order);
 });
 
 test("a failed quick preference save leaves the previous mode and can be retried", async ({
