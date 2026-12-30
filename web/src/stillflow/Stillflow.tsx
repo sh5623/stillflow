@@ -1,7 +1,7 @@
 import { ArrowUpDown, ChevronDown, Moon, Settings as Gear, Sun } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { desktop, request } from "../desktop/bridge";
-import { bySessionStart, clock, duplicateLabels } from "./boardOrder";
+import { bySessionStart, clock, creationLabel, duplicateLabels } from "./boardOrder";
 import { activeWork, mergeHistory } from "./history";
 import { HistoryPanel } from "./HistoryPanel";
 import { useHistory } from "./useHistory";
@@ -195,6 +195,7 @@ function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProp
             <div className="lanes">
               {rows.map((item) => {
                 const title = item.title || item.project || clientLabel(item, t);
+                const created = creationLabel(item, t, feed?.checked ?? Date.now());
                 return (
                   <button
                     className={"sf-entry " + item.stage}
@@ -220,12 +221,23 @@ function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProp
                         {item.project && item.project !== title && (
                           <span className="project">{item.project}</span>
                         )}
-                        <Elapsed item={item} t={t} />
+                        {created && (
+                          <time
+                            className="created"
+                            dateTime={new Date(created.at).toISOString()}
+                            title={created.label + " · " + new Date(created.at).toLocaleString()}
+                          >
+                            <span>{created.label}</span> {created.text}
+                          </time>
+                        )}
                       </span>
                       <strong className="task-title" dir="auto">
                         {title}
                       </strong>
-                      <span className={"state " + item.stage}>{status(item, t)}</span>
+                      <span className="task-state">
+                        <span className={"state " + item.stage}>{status(item, t)}</span>
+                        <Elapsed item={item} t={t} />
+                      </span>
                       {item.questions[0] && (
                         <span className="preview" dir="auto">
                           {item.questions[0].title}

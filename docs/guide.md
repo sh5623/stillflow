@@ -2,9 +2,9 @@
 
 [한국어](guide.ko.md) · [Overview](../README.md) · [Build instructions](../CONTRIBUTING.md)
 
-## Install the 0.12.2 beta
+## Install the 0.12.3 beta
 
-On an Apple silicon Mac running macOS 14 or later, download the [ZIP](https://github.com/sh5623/stillflow/releases/download/v0.12.2/Stillflow-macOS.zip), unzip it and move Stillflow into Applications. Quit the previous app first. This beta is locally signed and not notarized by Apple. If macOS blocks launch, review the [checksums](https://github.com/sh5623/stillflow/releases/download/v0.12.2/SHA256SUMS) and [Apple guidance](https://support.apple.com/en-us/102445). You can also [try the board](https://seungho-apps.vercel.app/stillflow#turn) in a browser.
+On an Apple silicon Mac running macOS 14 or later, download the [ZIP](https://github.com/sh5623/stillflow/releases/download/v0.12.3/Stillflow-macOS.zip), unzip it and move Stillflow into Applications. Quit the previous app first. This beta is locally signed and not notarized by Apple. If macOS blocks launch, review the [checksums](https://github.com/sh5623/stillflow/releases/download/v0.12.3/SHA256SUMS) and [Apple guidance](https://support.apple.com/en-us/102445). You can also [try the board](https://seungho-apps.vercel.app/stillflow#turn) in a browser.
 
 ## Get started
 
@@ -13,8 +13,8 @@ Choose Claude, Codex, Gemini or Grok and click **View flow**. Only then does Sti
 ![Agent picker](../media/setup-en.png)
 
 - **Choose a direction for session creation time.** The toolbar defaults to **Newest session first**. Select **Oldest session first** to reverse the flow. Stillflow remembers your choice. A new request, log update or question leaves that session in place. History stays sorted by latest activity. Three strands in motion represent a working session. Their length and speed do not measure progress.
-- If the original session start is missing, the first recorded observation fixes the position. Sessions missing both times appear last in either direction. Hover over a clock to see the available start times.
-- The clock shows elapsed time since the current task began, including time waiting for input. A new task in the same session resets the timer. If the task start is missing, **Session** or **Seen** identifies a timer based on the session start or first observation.
+- If the original session start is missing, the first recorded observation fixes the position. Sessions missing both times appear last in either direction. Read **Created** at the top of each row to check the order. Older sessions include the date. **First seen** identifies a missing creation time.
+- The clock next to the status shows elapsed time since the current task began, including time waiting for input. A new task in the same session resets the timer. If the task start is missing, **Session** or **Seen** identifies a timer based on the session start or first observation.
 - The left side shows working sessions and requests that need input, approval or a status check. Idle, completed and stopped sessions appear only in History. Resuming a task brings it back into the flow.
 - **History** previews up to six recent sessions including current work. Use **See all** or **⌘F** to browse everything and search by task name, project, agent or status. Close a detail to return to the same search.
 - Use the moon or sun button to switch between dark and light mode. Choose **Appearance → System** in Settings to follow macOS again.
@@ -55,6 +55,6 @@ Questions and choices are read-only. If available, use **Go to app** or **Go to 
 
 ## Upgrading
 
-Version 0.12.2 keeps preferences and history from 0.12.0 and 0.12.1. Select **Oldest session first** for the previous release’s ordering. For earlier releases, the picker preselects any saved Claude and Codex choices. Confirm them before detection starts. Previous task and knowledge files remain in place and are outside the new board.
+Version 0.12.3 keeps preferences and history from earlier 0.12.x releases. Select **Oldest session first** for the 0.12.1 ordering. For earlier releases, the picker preselects any saved Claude and Codex choices. Confirm them before detection starts. Previous task and knowledge files remain in place and are outside the new board.
 
 Hooks and Slack bot integrations that you opted into in older versions may still run independently. If you no longer use them, disable them in the earlier version before upgrading. Stillflow leaves external settings untouched. [Storage and migration details](../PRIVACY.md)

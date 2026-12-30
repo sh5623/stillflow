@@ -2,6 +2,7 @@ import { ArrowUpRight, X } from "lucide-react";
 import { useState } from "react";
 import { request } from "../desktop/bridge";
 import { historyTime } from "./history";
+import { creationLabel } from "./boardOrder";
 import { clientLabel, status, type Item, type Translate } from "./model";
 import { ProviderIcon } from "./ProviderIcon";
 
@@ -22,6 +23,7 @@ export function Details({ item, t, close }: { item: Item; t: Translate; close: (
     }
   }
   const needs = item.stage === "reply";
+  const created = creationLabel(item, t, Date.now());
   const title = item.title || item.project || clientLabel(item, t);
   return (
     <aside className="details" aria-label={t("작업 상세", "Task details")}>
@@ -80,9 +82,15 @@ export function Details({ item, t, close }: { item: Item; t: Translate; close: (
           </>
         ) : (
           <dl>
+            {created && (
+              <>
+                <dt>{created.label}</dt>
+                <dd>{created.text}</dd>
+              </>
+            )}
             {!!item.started && (
               <>
-                <dt>{t("시작", "Started")}</dt>
+                <dt>{t("작업 시작", "Task started")}</dt>
                 <dd>{historyTime(item.started, Date.now())}</dd>
               </>
             )}

@@ -755,3 +755,58 @@ test("failed order change keeps the visible preference and existing task positio
   await expect(order).toHaveValue("newest");
   await expect(page.locator(".tasks .task-title")).toHaveText(before);
 });
+
+test("the visible creation timestamps follow both sort directions independently of elapsed task time", async ({
+  page,
+}) => {
+  const f = demo("ko", true);
+  const now = f.feed.checked;
+  const items = [
+    [2, 2],
+    [4 * 3600, 35],
+    [3600, 1800],
+    [7 * 3600, 67],
+    [9 * 3600, 720],
+  ];
+  f.feed.rows = items.map(([age, task], i) => ({
+    ...f.feed.rows[i % 4],
+    id: "claude:sample-" + i,
+    sources: ["claude"],
+    client: "terminal",
+    title: "Session " + i,
+    state: "running",
+    sessionStarted: now - 1000 * age,
+    started: now - 1000 * task,
+    updated: now,
+  }));
+  await page.clock.setFixedTime(new Date(now));
+  await start(page, f);
+  const timestamps = page.locator(".tasks time.created");
+  const encoded = () =>
+    timestamps.evaluateAll((nodes) => nodes.map((n) => n.getAttribute("datetime")));
+  const expected = items
+    .map(([age]) => new Date(now - 1000 * age).toISOString())
+    .sort()
+    .reverse();
+  await expect(timestamps).toHaveCount(5);
+  await expect(timestamps.first()).toContainText("세션 생성");
+  expect(await encoded()).toEqual(expected);
+  await expect(page.locator(".tasks .elapsed")).toHaveText([
+    "2초",
+    "30분 00초",
+    "35초",
+    "1분 07초",
+    "12분 00초",
+  ]);
+  await page.getByRole("combobox", { name: "세션 생성 순서" }).selectOption("oldest");
+  await expect.poll(encoded).toEqual([...expected].reverse());
+  await page.evaluate(() => {
+    const { rows, checked } = window.fixture.feed;
+    rows[4].started = checked;
+    rows[4].updated = checked;
+    rows.reverse();
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".tasks .elapsed").first()).toHaveText("0초");
+  expect(await encoded()).toEqual([...expected].reverse());
+});

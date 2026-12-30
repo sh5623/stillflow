@@ -1,5 +1,10 @@
 # Releases
 
+## [0.12.3 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.3)
+
+- Show the exact session creation time on every active row, using the same timestamp that determines its position. Label a first observation separately if needed.
+- Show elapsed task time beside the status. The session order stays fixed as the task clock restarts.
+
 ## [0.12.2 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.2)
 
 - Choose **Newest session first** (the default) or **Oldest session first** on the board. Stillflow remembers the direction across launches.

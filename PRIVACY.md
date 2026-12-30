@@ -4,7 +4,7 @@ Stillflow is a local, read-only monitor for macOS. It does not call a model, con
 
 ## Your choices
 
-First-time users must confirm the picker before monitoring begins. Version 0.12.2 keeps your existing 0.12.x choices. The app remembers the four agent selections, session sort direction, language, appearance and menu bar and Dock preferences in macOS user defaults. macOS can also remember window geometry. The app uses a local lock file in its Application Support directory. Deselect every provider and save to stop monitoring, or quit Stillflow. When menu bar or Dock indicators are enabled, counts can continue updating with the window closed.
+First-time users must confirm the picker before monitoring begins. Version 0.12.3 keeps your existing 0.12.x choices. The app remembers the four agent selections, session sort direction, language, appearance and menu bar and Dock preferences in macOS user defaults. macOS can also remember window geometry. The app uses a local lock file in its Application Support directory. Deselect every provider and save to stop monitoring, or quit Stillflow. When menu bar or Dock indicators are enabled, counts can continue updating with the window closed.
 
 ## What can be read
 

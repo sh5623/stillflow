@@ -1,24 +1,49 @@
 import type { Item, SessionOrder, Translate } from "./model";
 
 function valid(at: number | null | undefined, now = Number.MAX_SAFE_INTEGER): at is number {
-  return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= now + 1000;
+  return (
+    typeof at === "number" &&
+    Number.isSafeInteger(at) &&
+    at > 0 &&
+    at <= Math.min(8.64e15, now + 1000)
+  );
 }
 
-function sessionStart(item: Item) {
-  if (valid(item.sessionStarted)) return item.sessionStarted;
-  if (valid(item.firstSeen)) return item.firstSeen;
+// The visible creation timestamp and the sort key must always use one source.
+export function sessionOrigin(item: Item) {
+  if (valid(item.sessionStarted)) return { at: item.sessionStarted, kind: "session" } as const;
+  if (valid(item.firstSeen)) return { at: item.firstSeen, kind: "seen" } as const;
   return null;
+}
+
+export function creationLabel(item: Item, t: Translate, now: number) {
+  const origin = sessionOrigin(item);
+  if (!origin) return null;
+  const d = new Date(origin.at);
+  const today = new Date(now);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const year = d.getFullYear() === today.getFullYear() ? "" : d.getFullYear() + "/";
+  const day =
+    d.toDateString() === today.toDateString()
+      ? ""
+      : year + pad(d.getMonth() + 1) + "/" + pad(d.getDate()) + " ";
+  const time = [d.getHours(), d.getMinutes(), d.getSeconds()].map(pad).join(":");
+  return {
+    at: origin.at,
+    label: origin.kind === "session" ? t("세션 생성", "Created") : t("첫 감지", "First seen"),
+    text: day + time,
+  };
 }
 
 // The clock can restart on each turn. Neither turn time nor activity affects position.
 export function bySessionStart(items: Item[], order: SessionOrder) {
   const direction = order === "oldest" ? 1 : -1;
   return [...items].sort((a, b) => {
-    const left = sessionStart(a);
-    const right = sessionStart(b);
+    const left = sessionOrigin(a)?.at;
+    const right = sessionOrigin(b)?.at;
     if (left === right) return a.id.localeCompare(b.id);
-    if (left === null) return 1;
-    if (right === null) return -1;
+    if (left === undefined) return 1;
+    if (right === undefined) return -1;
     return (left - right) * direction;
   });
 }

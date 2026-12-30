@@ -46,26 +46,19 @@ export function Elapsed({ item, t }: { item: Item; t: Translate }) {
   ];
   const delta = Math.max(0, Math.floor((now - origin.at) / 1000));
   const text = duration(delta, t);
-  const orderAt = item.sessionStarted || item.firstSeen;
-  const title = [
-    label + " · " + new Date(origin.at).toLocaleString(),
-    orderAt && origin.kind === "task"
-      ? (item.sessionStarted ? t("세션 생성", "Session created") : t("첫 감지", "First detected")) +
-        " · " +
-        new Date(orderAt).toLocaleString()
-      : null,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const title = label + " · " + new Date(origin.at).toLocaleString();
   return (
-    <time
-      className="elapsed"
-      title={title}
-      dateTime={"PT" + delta + "S"}
-      aria-label={label + " · " + text + t(" 경과", " elapsed")}
-    >
+    <span className="timer">
       <Clock3 aria-hidden="true" />
-      {prefix + text}
-    </time>
+      {origin.kind === "task" && <span>{t("이번 작업", "Task")}</span>}
+      <time
+        className="elapsed"
+        title={title}
+        dateTime={"PT" + delta + "S"}
+        aria-label={label + " · " + text + t(" 경과", " elapsed")}
+      >
+        {prefix + text}
+      </time>
+    </span>
   );
 }

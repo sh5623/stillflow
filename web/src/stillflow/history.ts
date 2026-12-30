@@ -3,7 +3,15 @@ import { clientLabel, providers, status, type Item, type Settings, type Translat
 
 type StoredRow = Pick<
   Item,
-  "id" | "title" | "project" | "sources" | "updated" | "started" | "client"
+  | "id"
+  | "title"
+  | "project"
+  | "sources"
+  | "updated"
+  | "started"
+  | "client"
+  | "sessionStarted"
+  | "firstSeen"
 > & {
   state: "done" | "issue" | "past";
 };
@@ -36,6 +44,8 @@ export function readHistory(result: { rows: StoredRow[] }, enabled: Settings["pr
       ...(row.client ? { client: row.client } : {}),
       updated: row.updated,
       started: row.started,
+      sessionStarted: row.sessionStarted ?? null,
+      ...(row.firstSeen ? { firstSeen: row.firstSeen } : {}),
       state: row.state,
       stage: row.state === "past" ? "waiting" : row.state,
       questions: [],

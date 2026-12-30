@@ -665,26 +665,58 @@
 }
 .sf-entry .provider {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
+  row-gap: 3px;
   white-space: nowrap;
   color: var(--quiet);
   font-weight: 600;
   font-size: clamp(12px, 1vw, 15px);
 }
-.provider .elapsed {
-  display: inline-flex;
-  align-items: center;
+.sf-entry .provider .project {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.provider .created {
   flex: none;
-  gap: 5px;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
-  font-size: 0.95em;
+  font-weight: 700;
+  color: var(--ink);
 }
-.elapsed svg {
+.created span {
+  font-size: 0.94em;
+  font-weight: 540;
+  color: var(--quiet);
+  margin-right: 2px;
+}
+.task-state,
+.timer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+.timer {
+  gap: 4px;
+  color: var(--quiet);
+  font-size: clamp(12px, 1vw, 15px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 560;
+  white-space: nowrap;
+}
+.timer svg {
   width: 1.05em;
   height: 1.05em;
   stroke-width: 1.85;
+}
+@media (max-width: 750px) {
+  .provider .created {
+    margin-left: 0;
+    width: 100%;
+  }
 }
 .project,
 .task-title,

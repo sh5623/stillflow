@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { arrange, bySessionStart, duration, elapsedOrigin } from "./boardOrder";
+import { arrange, bySessionStart, creationLabel, duration, elapsedOrigin } from "./boardOrder";
 import { activeWork } from "./history";
 import { snapshot, providers } from "./model";
 
@@ -223,4 +223,28 @@ describe("session creation order", () => {
       expect(bySessionStart(items, order)).toEqual(bySessionStart([...items].reverse(), order));
     }
   });
+});
+
+it("shows the actual sort date across days, and labels the first observation explicitly", () => {
+  const now = new Date(2026, 11, 30, 15, 30).getTime();
+  const t = (_ko: string, en: string) => en;
+  const item = snapshot(
+    feed([
+      {
+        ...row,
+        started: now,
+        sessionStarted: new Date(2026, 11, 29, 23, 58, 15).getTime(),
+        firstSeen: new Date(2026, 11, 30, 12, 20, 2).getTime(),
+      },
+    ]),
+    enabled,
+  ).items[0]!;
+  expect(creationLabel(item, t, now)).toMatchObject({ label: "Created", text: "12/29 23:58:15" });
+  expect(creationLabel({ ...item, sessionStarted: null }, t, now)).toMatchObject({
+    label: "First seen",
+    text: "12:20:02",
+  });
+  expect(
+    creationLabel({ ...item, sessionStarted: Number.MAX_SAFE_INTEGER, firstSeen: 0 }, t, now),
+  ).toBeNull();
 });
