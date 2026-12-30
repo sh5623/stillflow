@@ -81,6 +81,8 @@ function compose(row: LiveRow, prior: Item | undefined, offline: boolean): Item 
     live: {
       questionKey: row.questionKey,
       resultKey: row.resultKey,
+      turnKey: row.turnKey,
+      endedAt: row.endedAt,
       slackRoute: stale ? undefined : row.slackRoute,
       questionRevision: row.questionRevision,
       slackOnly: row.slackOnly,

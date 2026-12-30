@@ -3,6 +3,8 @@ export type LiveRow = {
   next?: number;
   questionKey?: string;
   resultKey?: string;
+  turnKey?: string;
+  endedAt?: number;
   slackRoute?: string;
   questionRevision?: string;
   slackOnly?: boolean;

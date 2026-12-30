@@ -15,13 +15,15 @@ contents="$bundle/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources/Dashboard" "$stage/Stillflow.iconset"
 (cd .. && export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/src" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release --locked)
-(cd ../web && pnpm build)
-cp -R ../web/dist/{index.html,assets,*LICENSE.txt} "$resources/Dashboard/"
+# A package build must not empty web/dist while a preview is serving it.
+(cd ../web && pnpm exec tsc --noEmit && pnpm exec vite build --outDir "$stage/web")
+cp -R "$stage/web"/{index.html,assets,*LICENSE.txt} "$resources/Dashboard/"
 cp ../target/release/stillflow "$contents/MacOS/collector"
 
 node Stillflow/Icon.cjs "$stage/Stillflow.iconset"
 iconutil -c icns "$stage/Stillflow.iconset" -o "$resources/Stillflow.icns"
 cp Info.plist "$contents/Info.plist"
+cp ../LICENSE ../NOTICE.md "$resources/"
 cp ../web/src/stillflow/assets/Grove-Symbol.svg "$resources/MenuIcon.svg"
 # The private WebKit bridge accepts only the bundled page and locally selected sources.
 swiftc -swift-version 6 -parse-as-library -target arm64-apple-macos14.0 -O Stillflow/*.swift -o "$contents/MacOS/Stillflow"

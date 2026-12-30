@@ -1,5 +1,18 @@
 # Releases
 
+## [0.11.0 beta](https://github.com/sh5623/stillflow/releases/tag/v0.11.0)
+
+- Check the menu bar and board for incomplete coverage. The Codex scan reports excluded files, failed reads and previously seen waits that cannot be verified.
+- Deferred Codex CLI reviews keep a time and an opaque key when the original turn moves on. An unavailable reminder never opens a later response.
+- Open the original window from the top of the details pane. Same-name sessions include a number and available question preview. Connect Orca sessions without configuring a bot.
+- Save a project decision locally without AI calls, learning hooks or a Markdown folder. Sharing and AI reviews remain separate opt-ins.
+- Original code is available under the MIT license. See [notices](NOTICE.md) for branding, media and third-party assets. This Apple silicon beta is locally signed and not notarized.
+
+- Open a board without connecting a knowledge folder, adding a bot or enabling project learning. New installations hide Personal. Existing tasks, preferences and project assignments stay in place.
+- Rehearse a duplicate order decision in the bilingual sample. Check the outcome, approve a reusable guideline or use it once, then distinguish delivery from confirmed use.
+- Follow an identified Codex CLI turn after opening its structured question in the verified terminal. Reopen the original for review when that turn ends. Turn tracking off independently from manual reviews.
+- Revisit a guideline from Activity after linking a repeated question. Review its exceptions, keep it or revoke it. See the current folder in Finder and disconnect it without moving files or changing the bot’s own settings.
+
 ## [0.10.0](https://github.com/sh5623/stillflow/releases/tag/v0.10.0)
 
 - Keep board rows in place across session updates. Sort once on demand. The three strands show activity, the pink knot marks a pending reply, and the Updated column shows the time.

@@ -63,6 +63,38 @@ it("keeps a bot, a hidden manager and an unreadable profile out of quick setup",
   expect(projectStep(none, { ...sources, ledgers: true }, l, open, quick)).toBeUndefined();
   expect(open).not.toHaveBeenCalled();
 });
+it("brings a repeated decision to its original reviewer only until they keep or edit it", () => {
+  const open = vi.fn();
+  const choose = (profiles: Profile[]) =>
+    projectStep(
+      hub(profiles),
+      sources,
+      l,
+      open,
+      vi.fn(),
+      [
+        {
+          key: "s",
+          state: "open",
+          revision: "",
+          at: 0,
+          tracked: false,
+          repeats: [{ rule: "r", at: 200000, event: "q" }],
+        },
+      ],
+      201000,
+    );
+  const owner = { ...profile, records: [record] };
+  const other = { ...profile, id: "other" };
+  const result = choose([other, owner]);
+  expect(result?.title).toBe("Revisit a repeated decision");
+  expect(result?.body).not.toContain(record.text);
+  result?.action();
+  expect(open).toHaveBeenCalledWith({ id: "p", tab: "review", record: "r" });
+  expect(choose([other, { ...owner, records: [{ ...record, reviewedAt: 201 }] }])).toBeUndefined();
+  expect(choose([other, { ...owner, botManaged: true }])).toBeUndefined();
+  expect(choose([owner, { ...owner, id: "other" }])).toBeUndefined();
+});
 it("takes a user directly to the right draft, candidate and receipt without claiming use", () => {
   const open = vi.fn();
   const step = (records: Recall[]) =>

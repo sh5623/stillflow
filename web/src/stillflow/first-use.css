@@ -123,14 +123,8 @@
 .sf .sf-example {
   width: min(660px, 94vw);
 }
-.demo-phases,
-.demo-compare,
-.demo-inbox {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
 .demo-phases {
+  display: flex;
   list-style: none;
   padding: 0;
   margin: 0;
@@ -138,6 +132,7 @@
 }
 .demo-phases li {
   flex: 1;
+  min-width: 0;
   color: var(--quiet);
   font-size: 0.9em;
   border-bottom: 3px solid var(--line);
@@ -148,70 +143,141 @@
   font-weight: 700;
   border-color: var(--main);
 }
-.demo-preview {
-  align-self: center;
-  width: 12em;
-  max-width: 100%;
-  border-radius: 22px;
-  border: 3px solid var(--ink);
-  padding: 16px;
+/* Three sample sessions. Only one row carries the knot. */
+.demo-sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  gap: 8px;
-  min-width: 0;
+  gap: 2px;
 }
-.demo-preview > div,
-.demo-preview > strong {
-  grid-column: 1/-1;
-}
-.demo-preview > strong {
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-}
-.demo-preview > div {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-top: 14px;
-}
-.demo-preview span {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--quiet);
-}
-.demo-inbox {
-  justify-content: center;
-  gap: 24px;
-}
-.demo-question {
-  display: grid;
-  gap: 10px;
-  width: 38%;
+.demo-sessions li,
+.demo-receipt {
   --stroke: var(--main);
-}
-.demo-compare > div {
   display: grid;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  flex: 1;
-  gap: 6px;
-  padding: 16px;
-  background: var(--soft);
-  border-radius: 12px;
+  grid-template-columns: minmax(48px, 24%) auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 14px;
+  padding: 2px 12px 2px 10px;
+  border-radius: 10px;
 }
-.demo-compare > div > small:last-child {
-  font-weight: 400;
+.demo-sessions .sf-thread,
+.demo-receipt .sf-thread {
+  --thread-height: 28px;
+  width: 100%;
+}
+.demo-sessions li > span:not(.sf-thread),
+.demo-receipt > span:not(.sf-thread) {
   color: var(--quiet);
+  font-size: 0.92em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.demo-compare > div:last-child {
-  background: var(--glow);
-  color: var(--main);
+.sf .demo-sessions li > small,
+.sf .demo-receipt > small {
+  color: var(--quiet);
+  font-size: 0.92em;
+  text-align: right;
 }
-.demo-decision > p {
+.sf .demo-sessions .demo-turn {
+  background: var(--pink);
+}
+.sf .demo-sessions .demo-turn > small {
+  color: var(--needs);
+  font-weight: 700;
+}
+.demo-receipt {
+  background: var(--soft);
+  padding-block: 8px;
+}
+.sf .demo-caption,
+.sf .sf-start-extras summary {
+  color: var(--quiet);
+  font-size: 0.88em;
+}
+.sf .sf-start-extras summary {
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.sf .sf-start-extras button {
+  width: 100%;
+  margin-bottom: 4px;
+}
+.sf .sf-first-actions .sf-demo-link {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  padding: 8px 14px;
+}
+.demo-ask {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--pink);
+  line-height: 1.45;
+}
+/* A stand-in for the user's own terminal. It inverts with the theme. */
+.demo-terminal {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  letter-spacing: 0;
+}
+.sf .demo-terminal small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+  opacity: 0.72;
+}
+.demo-terminal small svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.demo-terminal code {
+  font: inherit;
+  white-space: pre-wrap;
+}
+.demo-terminal .demo-pass {
+  color: var(--glow);
+  font-weight: 700;
+}
+.sf .demo-terminal button {
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  text-align: left;
+}
+.sf .demo-terminal button:hover:not(:disabled) {
+  background: var(--bg);
+  color: var(--ink);
+}
+.sf .demo-terminal button:focus-visible {
+  outline-color: var(--bg);
+  outline-offset: 2px;
+}
+.demo-terminal button span {
+  opacity: 0.72;
+  font-size: 0.92em;
+}
+.sf .sf-example-content .demo-rule {
   display: flex;
   gap: 10px;
-  margin-top: 10px;
+  margin: 0;
+}
+.demo-rule > span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
 }
 .demo-transition {
   display: grid;
@@ -245,33 +311,74 @@
   background: var(--bg);
 }
 .demo-transition > div > svg,
-.demo-decision svg,
-.demo-preview svg {
+.demo-rule > svg {
   width: 19px;
   height: 19px;
   color: var(--main);
   grid-row: 1/3;
   flex: none;
 }
-.demo-preview > svg {
-  grid-row: 1;
-}
 .sf-example-content .demo-transition p {
   padding: 0;
   background: none;
   font-size: 1em;
 }
+/* The smallest app window is 860 by 540. Keep every step inside the dialog. */
+@media (max-height: 660px) {
+  .sf .sf-example {
+    padding: 16px 24px 20px;
+  }
+  .sf-example-content {
+    gap: 10px;
+  }
+  .sf .sf-example-content h2 {
+    font-size: 1.35em;
+  }
+  .sf .sf-example-content .demo-rule {
+    padding: 12px;
+  }
+  .demo-transition > div {
+    padding: 7px 12px;
+  }
+  .demo-sessions .sf-thread,
+  .demo-receipt .sf-thread {
+    --thread-height: 24px;
+  }
+}
 @media (max-width: 530px) {
-  .demo-inbox,
-  .demo-compare {
-    align-items: stretch;
-    flex-direction: column;
+  .demo-sessions li,
+  .demo-receipt {
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    column-gap: 10px;
   }
-  .demo-question {
-    width: 100%;
+  .demo-sessions li > span:not(.sf-thread),
+  .demo-receipt > span:not(.sf-thread) {
+    display: none;
   }
-  .demo-compare > svg {
-    transform: rotate(90deg);
-    align-self: center;
+  .demo-phases li {
+    font-size: 0.82em;
+  }
+}
+
+.sf .sf-first-tool > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sf .sf-first-actions .sf-demo-link {
+  margin-right: auto;
+}
+.sf .sf-start-extras[open] {
+  padding-bottom: 4px;
+}
+@media (max-height: 600px) {
+  .sf.sf-welcome .sf-first-tool {
+    min-height: 32px;
+  }
+  .sf.sf-welcome .sf-first-summary {
+    gap: 8px;
+  }
+  .sf.sf-welcome .sf-first-options {
+    gap: 3px;
   }
 }

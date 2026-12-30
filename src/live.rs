@@ -37,6 +37,9 @@ pub(crate) struct Reading {
 // content are cached, and switching profiles creates a new empty feed.
 #[derive(Default, Serialize, Deserialize)]
 struct FeedCache {
+    // Lost waits keep an identity only. No questions, titles, or terminal actions.
+    #[serde(default)]
+    codex_waits: HashSet<String>,
     bindings: HashMap<String, Binding>,
     open: Vec<u64>,
     history_at: i64,
@@ -55,6 +58,10 @@ pub(crate) struct Pulse {
     rows: Vec<LiveRow>,
     unavailable: Vec<String>,
     limited: bool,
+    #[serde(rename = "orcaLimited")]
+    orca_limited: bool,
+    #[serde(rename = "codexCoverage", skip_serializing_if = "Option::is_none")]
+    codex_coverage: Option<codex::Coverage>,
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 struct LiveRow {
@@ -432,10 +439,11 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
     if o.agent && jobs.is_none() {
         pulse.unavailable.push("agent".into())
     }
-    pulse.limited = agent_json.as_ref().is_some_and(|v| v["truncated"] == true)
+    pulse.orca_limited = agent_json.as_ref().is_some_and(|v| v["truncated"] == true)
         || job_json
             .as_ref()
             .is_some_and(|v| v["nextCursor"].is_string());
+    pulse.limited = pulse.orca_limited;
     let agents = agents.map_or(&[][..], Vec::as_slice);
     let has_jobs = jobs.is_some();
     let jobs = jobs.map_or(&[][..], Vec::as_slice);
@@ -532,8 +540,10 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
         }
     }
     if o.codex {
-        match codex::scan(&home.join(".codex"), o.cursors, now) {
-            Ok((sessions, next)) => {
+        match codex::scan(&home.join(".codex"), o.cursors, now, &mut cache.codex_waits) {
+            Ok((sessions, next, coverage)) => {
+                pulse.limited |= coverage.partial();
+                pulse.codex_coverage = Some(coverage);
                 cursors = next;
                 for item in sessions {
                     pulse.rows.push(new_row(item))
@@ -541,6 +551,8 @@ pub(super) async fn collect(o: Options) -> io::Result<Reading> {
             }
             Err(_) => pulse.unavailable.push("codex".into()),
         }
+    } else {
+        cache.codex_waits.clear();
     }
     for row in &mut pulse.rows {
         if row.sources.iter().any(|v| v == "orca") {

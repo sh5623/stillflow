@@ -14,4 +14,6 @@ export type Pulse = {
   rows: Array<LiveRow>;
   unavailable: Array<string>;
   limited: boolean;
+  orcaLimited?: boolean;
+  codexCoverage?: { inspected: number; excluded: number; unreadable: number; unresolved: number };
 };

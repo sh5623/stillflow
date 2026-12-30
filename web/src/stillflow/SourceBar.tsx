@@ -12,6 +12,7 @@ type Props = {
   setFilter: (filter: string) => void;
   busy: boolean;
   failed: boolean;
+  limited?: boolean | undefined;
   unavailable: string[];
   stats: number;
   waiting: number;
@@ -32,6 +33,7 @@ export function SourceBar({
   setFilter,
   busy,
   failed,
+  limited,
   unavailable,
   stats,
   waiting,
@@ -43,7 +45,10 @@ export function SourceBar({
   const broken = failed || !!unavailable.length;
   const title = l("출처 설정", "Source settings");
   return (
-    <div className="sf-pulse" data-status={broken ? "offline" : busy ? "connecting" : "on"}>
+    <div
+      className="sf-pulse"
+      data-status={broken ? "offline" : busy || limited ? "connecting" : "on"}
+    >
       {feeds.length > 0 && (
         <>
           <button className="sf-all-sources" aria-pressed={!filter} onClick={() => setFilter("")}>
@@ -89,11 +94,15 @@ export function SourceBar({
       )}
       <span className="sf-sync" role="status">
         <i />
-        {broken
-          ? l("연결 중단", "Offline")
-          : busy
-            ? l("연결 중", "Connecting")
-            : l("실시간", "Live")}
+        {!feeds.length
+          ? l("출처 미연결", "No feeds")
+          : broken
+            ? l("연결 중단", "Offline")
+            : busy
+              ? l("연결 중", "Connecting")
+              : limited
+                ? l("일부 확인", "Partial")
+                : l("실시간", "Live")}
       </span>
       <button
         className="sf-source-settings"

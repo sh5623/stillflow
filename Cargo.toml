@@ -1,6 +1,7 @@
 [package]
 name = "stillflow"
-version = "0.10.0"
+version = "0.11.0"
+license = "MIT"
 edition = "2024"
 publish = false
 

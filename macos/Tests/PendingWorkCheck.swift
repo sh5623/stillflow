@@ -120,6 +120,15 @@ import Foundation
       clean.update(partial, now: start.addingTimeInterval(9), visible: false, botNotices: true) == (
         1, true
       ), "limited Orca results do not suppress Codex")
+    let partialCodex = try JSONSerialization.data(withJSONObject: [
+      "unavailable": [], "limited": true, "orcaLimited": false, "rows": [asyncQ],
+    ])
+    let coverage = PendingWork(
+      pulse: try JSONDecoder().decode(PendingWork.Source.self, from: partialCodex),
+      snapshot: .empty, book: nil)
+    check(coverage.partial && coverage.groups[.orca]?.reliable == true
+      && coverage.groups[.codex]?.count == 1, "partial reads keep verified waits and independent feeds")
+    check(!empty.partial && partial.partial, "partial menu indicator clears after recovery")
     let manual = try JSONSerialization.data(withJSONObject: [
       "personal": false,
       "tasks": [

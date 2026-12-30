@@ -70,12 +70,16 @@ actor SessionFeed {
             let key = String(id[..<separator]) + "/" + String(id[id.index(after: separator)...])
             rows[i]["resultKey"] = MemoryAccess.version(key)
           }
-          guard rows[i]["state"] as? String == "reply" else { continue }
           guard let id = rows[i]["id"] as? String, id.hasPrefix("claude:") || id.hasPrefix("codex:")
           else { continue }
-          let cursor =
-            id.hasPrefix("codex:")
-            ? sessions.first(where: { $0["id"] as? String == String(id.dropFirst(6)) }) : nil
+          let matches = id.hasPrefix("codex:")
+            ? sessions.filter { $0["id"] as? String == String(id.dropFirst(6)) } : []
+          let cursor = matches.first
+          if matches.count == 1, let cursor, let key = Self.turnKey(cursor) {
+            rows[i]["turnKey"] = key
+            if let ended = cursor["ended"] as? Int { rows[i]["endedAt"] = ended }
+          }
+          guard rows[i]["state"] as? String == "reply" else { continue }
           if let pending = cursor?["pending"] as? [[String: Any]], !pending.isEmpty {
             rows[i]["promptIDs"] = pending.compactMap { q -> String? in
               guard let call = q["call"] as? String, let idx = q["index"] as? Int else {
@@ -99,6 +103,36 @@ actor SessionFeed {
     let (json, next) = try await task.value
     state = next
     return json
+  }
+
+  // Only the opaque, single-turn key and the source time cross the bridge.
+  // resultKey remains session-scoped for existing handoffs and manual tracking.
+  static func turnKey(_ cursor: [String: Any]) -> String? {
+    guard cursor["client"] as? String == "terminal",
+      let id = cursor["id"] as? String, UUID(uuidString: id) != nil,
+      let turn = cursor["turn"] as? String, !turn.isEmpty,
+      let started = cursor["started"] as? Int, started > 0,
+      let epoch = cursor["ask_epoch"] as? Int, epoch > 0,
+      let file = cursor["inode"] as? UInt64, let device = cursor["device"] as? UInt64
+    else { return nil }
+    return MemoryAccess.version("turn/\(id)/\(device)/\(file)/\(started)/\(epoch)/\(turn)")
+  }
+
+  static func resultSession(_ json: String, id: String, turnKey: String) throws -> String {
+    guard id.hasPrefix("codex:"), UUID(uuidString: String(id.dropFirst(6))) != nil,
+      !turnKey.isEmpty,
+      let pulse = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+      let unavailable = pulse["unavailable"] as? [String], !unavailable.contains("codex"),
+      let rows = pulse["rows"] as? [[String: Any]]
+    else { throw ContinuityError.stale }
+    let matches = rows.filter { $0["id"] as? String == id }
+    guard matches.count == 1, let row = matches.first,
+      row["turnKey"] as? String == turnKey, row["client"] as? String == "terminal",
+      row["sources"] as? [String] == ["codex"], row["approval"] as? Bool != true,
+      let ended = row["endedAt"] as? Int, ended > 0,
+      ["done", "issue"].contains(row["state"] as? String ?? "")
+    else { throw ContinuityError.stale }
+    return String(id.dropFirst(6))
   }
 
   // Background file activity must not invalidate a still-open asynchronous

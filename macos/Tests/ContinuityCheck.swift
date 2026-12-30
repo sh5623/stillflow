@@ -11,6 +11,29 @@ import UniformTypeIdentifiers
   @MainActor static func main() async throws {
     try await SlackResultCheck.run()
     do {
+      let dir = "/example/orders"
+      var book = ContinuityBook()
+      let (id, key) = try book.saveLocalDecision(root: dir, text: "Reuse order", source: "a", provider: "codex")
+      let (_, second) = try book.saveLocalDecision(root: dir, text: "Reuse order", source: "b", provider: "claude")
+      let p = book.profiles[0]
+      check(p.enabled.isEmpty && p.learning == nil && p.pins == nil && p.guidelines == ["Reuse order"],
+        "local approval enables no session or AI review")
+      check(second == key && p.records.first?.origins == ["a","b"], "one decision across explicit reviews")
+      check(book.context(provider: "codex", cwd: dir, session: "s", source: "startup") == nil,
+        "no local-only decision sent to a hook")
+      try book.update(id) { $0.enabled = ["codex"] }
+      do {
+        _ = try book.saveLocalDecision(root: dir, text: "Changed", source: "c", provider: "codex")
+        fatalError("local shortcut changed a shared project")
+      } catch ContinuityError.projectTaken {}
+      let bot = ProjectAgent(root: "", name: "Test", icon: "bot", provider: "orca", purpose: "")
+      book.profiles = [bot]
+      do {
+        _ = try book.saveLocalDecision(root: dir, text: "Changed", source: "c", provider: "codex")
+        fatalError("local shortcut changed a bot scope")
+      } catch ContinuityError.unavailable {}
+    }
+    do {
       var global = ProjectAgent(root: "", name: "First", icon: "bot", provider: "orca", purpose: "")
       global.externalID = UUID().uuidString
       var other = ProjectAgent(root: "/sample/Second", name: "Second", icon: "bot", provider: "orca", purpose: "")
@@ -837,6 +860,32 @@ import UniformTypeIdentifiers
           (try? SessionWindow.script(host: host, path: tty + "\n", foreground: 102)) == nil,
           "reject malformed tty " + host.rawValue)
       }
+    }
+    do {
+      let id = "codex:" + homeID
+      var cursor: [String: Any] = ["id": homeID, "client": "terminal", "turn": "one",
+        "started": 1000, "ask_epoch": 1, "inode": UInt64(91), "device": UInt64(1)]
+      let key = SessionFeed.turnKey(cursor)!
+      cursor["ask_epoch"] = 2
+      check(SessionFeed.turnKey(cursor) != key, "new wait between refreshes")
+      cursor["ask_epoch"] = 1
+      cursor["turn"] = "two"
+      check(SessionFeed.turnKey(cursor) != key, "new turn in same terminal")
+      cursor["client"] = "codex-app"
+      check(SessionFeed.turnKey(cursor) == nil, "only identified CLI turns")
+      var row: [String: Any] = ["id": id, "turnKey": key, "client": "terminal",
+        "sources": ["codex"], "state": "done", "endedAt": 2000]
+      func match(_ rows: [[String: Any]], _ unavailable: [String] = []) -> String? {
+        let json = try! JSONSerialization.data(withJSONObject: ["rows": rows, "unavailable": unavailable])
+        return try? SessionFeed.resultSession(String(decoding: json, as: UTF8.self), id: id, turnKey: key)
+      }
+      check(match([row]) == homeID, "open only the original result")
+      check(match([row, row]) == nil && match([row], ["codex"]) == nil, "no ambiguous or offline result")
+      row["state"] = "reply"
+      check(match([row]) == nil, "new prompt is not a result")
+      row["state"] = "done"
+      row["turnKey"] = "other"
+      check(match([row]) == nil, "stale result")
     }
     let prompt = SessionFeed.questionKey(
       id: "codex:example", updated: 1, cursor: ["pending": [["call": "sample", "index": 0]]])

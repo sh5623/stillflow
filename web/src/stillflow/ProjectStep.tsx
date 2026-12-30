@@ -10,6 +10,7 @@ import {
 } from "./continuity";
 import type { Localize } from "./Forms";
 import type { SourceSettings } from "./store";
+import type { ReviewMark } from "./results";
 
 export function registered(p: Profile, hub: Hub) {
   return hub.error || hub.state.managerHold || p.botManaged || p.provider === "orca"
@@ -39,6 +40,8 @@ export function projectStep(
   l: Localize,
   open: (start: StartAgent) => void,
   quick: () => void,
+  marks: ReviewMark[] = [],
+  now = Date.now(),
 ): Step | undefined {
   const { profiles, managerHold, unreadable, installed } = hub.state;
   if (hub.error || managerHold || unreadable) return;
@@ -46,13 +49,41 @@ export function projectStep(
     if (sources.orca || sources.ledgers || !installed.length) return;
     return {
       label: l("다음 세션", "Next session"),
-      title: l("프로젝트 기준 만들기", "Set up project guidelines"),
+      title: l("AI 검토와 세션 전달 설정", "Set up AI reviews and delivery"),
       body: l(
         "이미 쓰는 기준을 남기거나 작업 결과에서 제안을 받아보세요.",
         "Keep a guideline you already use or review suggestions from results.",
       ),
       icon: Sprout,
       action: quick,
+    };
+  }
+  // Only a user's explicit link can bring a decision back for review. Editing
+  // or keeping it starts a new cycle without deleting historical repeat counts.
+  const links = marks
+    .flatMap((m) => m.repeats ?? [])
+    .filter((r) => r.at > now - 30 * 86400000 && r.at <= now)
+    .sort((a, b) => b.at - a.at);
+  const owners = profiles.filter((p) => p.provider !== "orca" && !p.botManaged);
+  for (const link of links) {
+    const matches = owners.flatMap((p) =>
+      rulesOf(p)
+        .filter((r) => r.id === link.rule)
+        .map((r) => ({ p, r })),
+    );
+    const hit = matches[0];
+    if (matches.length !== 1 || !hit || link.at <= (hit.r.reviewedAt ?? hit.r.created) * 1000)
+      continue;
+    const { p, r } = hit;
+    return {
+      label: p.project,
+      title: l("다시 물은 기준 검토", "Revisit a repeated decision"),
+      body: l(
+        "같은 질문을 연결했어요. 적용 범위나 예외를 보완할까요?",
+        "You linked a repeat question. Keep the guideline or refine its scope.",
+      ),
+      icon: BookOpen,
+      action: () => open({ id: p.id, tab: "review", record: r.id }),
     };
   }
   // Never infer an owner from a feed, a project basename, or list order.
@@ -97,7 +128,9 @@ export function projectStep(
       label,
       title: l("최근 승인 기준", "Latest guideline"),
       body: !tools
-        ? l("자동 전달 연결 확인", "Check automatic delivery")
+        ? !p.enabled.length && !p.learning
+          ? l("이 Mac에 저장됨 · 자동 전달 꺼짐", "Saved on this Mac · Sharing off")
+          : l("자동 전달 연결 확인", "Check automatic delivery")
         : rule.sessions.length
           ? receipt(rule, l)
           : tools + l(" · 이 폴더에서 새 세션을 여세요.", " · Open a new session in this folder."),

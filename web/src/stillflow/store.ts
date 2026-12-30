@@ -35,7 +35,12 @@ export async function readBook() {
     if (raw === null && !desktop && localStorage.getItem(previousKey) !== null)
       throw new Error("Missing Stillflow file");
     const book = parseBook(raw);
-    if (raw === null) book.language = firstLanguage();
+    if (raw === null) {
+      book.language = firstLanguage();
+      // A new installation has no personal records. Never override an existing
+      // library or change the defaults used to salvage a damaged one.
+      book.personal = false;
+    }
     locked = false;
     return book;
   } catch (error) {

@@ -17,6 +17,34 @@ For issue reports, replace task names, usernames and folder paths with examples.
 
 직접 입력한 일, 메모, 답변과 화면 설정은 위의 Library.json에 별도 암호화 없이 저장됩니다. 출처 설정은 macOS 사용자 환경설정에 저장합니다. 개인 공간 숨기기는 표시 설정이며, 앱을 삭제해도 저장한 기록은 남습니다. 공개 이슈에는 예시 데이터만 사용해 주세요.
 
+## Coverage and local decisions · 0.11.0
+
+Stillflow checks up to 48 recent Codex files from a two-day window and displays work updated within six hours. Counts outside that scope refer to files, not people or outstanding questions. If a previously seen wait cannot be verified, the collector can retain its session identifier in the in-memory feed cache until a later read resolves it or the feed resets. The menu bar shows a question mark for incomplete coverage. An uncertain item grants no navigation or execution rights.
+
+Choosing **Later** for a returned Codex CLI turn stores its opaque key, end time, review state and requested time in the local library. A later turn cannot take its place. If the original is unavailable, the reminder remains without the original prompt, response, session title or project path. Dismiss it to remove it from the list. This does not send a message or a notification.
+
+**Save on this Mac** writes the decision you enter and a reference to the reviewed item to a local project profile under Application Support. The profile contains the exact project path. No hook, AI review or Markdown folder is enabled by saving a local decision. Existing sharing or bot assignments cannot be changed through this shortcut. Copying a guideline changes the system clipboard.
+
+## 확인 범위와 로컬 기준 · 0.11.0
+
+Codex는 최근 이틀의 파일 중 최신 48개까지 확인하고, 6시간 안에 바뀐 기록을 표시합니다. 범위 밖의 수는 파일 수입니다. 이전 대기가 확인되지 않으면 다시 확인되거나 출처가 초기화될 때까지 세션 식별자를 메모리에 유지할 수 있습니다. 확인 범위가 제한되면 메뉴 막대에 물음표가 표시됩니다. 확인하지 못한 항목으로 다른 창을 열거나 실행하지 않습니다.
+
+자동 추적한 Codex CLI 결과에서 **나중에**를 고르면 로컬 기록에 응답 식별값, 종료 시각, 검토 상태와 다시 볼 시각을 남깁니다. 원본을 찾을 수 없을 때도 원래 질문·답변·세션 제목·폴더 경로 없이 미룬 항목이 남습니다. 목록에서 정리해도 메시지나 알림은 보내지 않습니다.
+
+**로컬 기준으로 저장**은 직접 적은 판단과 관련 업무의 식별값을 Application Support의 프로젝트 프로필에 보관합니다. 프로필에는 프로젝트 경로가 들어갑니다. 저장만으로 훅을 설치하거나 AI 검토와 Markdown 폴더를 켜지 않습니다. 기존 봇이나 자동 전달 설정은 이 경로로 바꿀 수 없습니다. 복사하면 시스템 클립보드가 바뀝니다.
+
+## Following a Codex CLI turn
+
+Opening a verified terminal from a structured Codex CLI question can temporarily follow that turn. The board keeps a session reference, an opaque turn key and the time you opened the window in memory. It does not capture the answer from the terminal. A matching end event brings the result back for review. Another turn or a newer question supersedes the previous visit. A missing or ambiguous source never authorizes opening a different terminal. Automatic visits expire within 24 hours while active, or on app exit, reload or turning off the setting. A result may leave the feed earlier. Manually tracked tasks and review actions you explicitly save retain the library behavior below.
+
+**View work only** connects no knowledge folder on a fresh setup. Project guidelines live in agent profiles. The separate Markdown collection is optional. Connecting an existing folder starts read-only. Disconnecting a folder leaves its files, bot configuration and previously permitted project learning in place. To stop learning or session delivery, use **Rules & delivery**.
+
+## Codex CLI 응답 추적
+
+구조화된 질문에서 확인된 원래 터미널을 열면 해당 세션의 식별 정보, 응답을 구분하는 값, 창을 연 시각을 메모리에 임시로 둡니다. 터미널에서 입력한 답변을 가져오지 않습니다. 같은 응답이 끝났을 때 결과 확인에 표시합니다. 새 질문이나 다음 응답으로 넘어가면 이전 추적을 끝냅니다. 출처가 불분명할 때는 다른 창을 열지 않습니다. 임시 추적은 앱 실행 중 최대 24시간 유지되며 종료·다시 불러오기·설정 해제 시 사라집니다. 원본의 표시 기간에 따라 더 일찍 사라질 수 있습니다. 수동 추적과 직접 저장한 검토 상태는 아래의 기존 저장 방식을 따릅니다.
+
+처음에 **업무만 보기**로 시작하면 지식 폴더를 연결하지 않습니다. 프로젝트 기준은 프로필에 보관하며 Markdown 폴더는 선택 사항입니다. 기존 폴더는 읽기 전용으로 연결합니다. 폴더 연결 해제는 원본 파일이나 봇 설정, 이미 허용한 프로젝트 학습을 바꾸지 않습니다. 학습과 세션 전달은 **기준과 전달**에서 각각 중지하세요.
+
 ## Result review and recovery · 0.10.0
 
 The local library holds up to 500 review entries with opaque identifiers, states, times and optional links to repeated decisions. Recent Orca replies use a per-bot index of up to 100 receipts. The view covers the last 30 days and uses the currently available source records. The index contains the task number, receipt keys and time. It stores no reply text. Session delivery uses the latest 32 verified hook visits per profile, filtering to the last seven days by provider, time and a session digest. A targeted note expires for delivery after seven days. The saved note stays in history until removed.

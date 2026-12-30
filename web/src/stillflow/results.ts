@@ -3,6 +3,7 @@ import type { Pulse } from "@/lib/api/generated/Pulse";
 import type { Item } from "./model";
 import type { Knowledge } from "./knowledge";
 import type { Localize } from "./Forms";
+import type { Visits } from "./followTurns";
 
 export type Receipt = NonNullable<Pulse["answered"]>[number];
 export type ReviewMark = {
@@ -12,6 +13,10 @@ export type ReviewMark = {
   at: number;
   state: "open" | "later" | "checked";
   until?: number;
+  // User-requested review of one verified turn, independent of the live session.
+  // Never store a prompt, session title, project path or response here.
+  deferredTurn?: { endedAt: number };
+  dismissed?: boolean;
   repeats?: { rule: string; at: number; event: string }[];
 };
 export type Outcome = {
@@ -20,6 +25,8 @@ export type Outcome = {
   revision: string;
   mark?: ReviewMark | undefined;
   answer?: Receipt | undefined;
+  openedAt?: number | undefined;
+  detached?: boolean;
   state: "working" | "attention" | "ready" | "later" | "checked";
   headline: string;
   evidence: string[];
@@ -47,6 +54,9 @@ export function readMarks(values?: ReviewMark[]): ReviewMark[] {
           typeof v.tracked === "boolean" &&
           ["open", "checked", "later"].includes(v.state) &&
           (v.state !== "later" || Number.isFinite(v.until)) &&
+          (v.dismissed === undefined || typeof v.dismissed === "boolean") &&
+          (v.deferredTurn === undefined ||
+            (Number.isFinite(v.deferredTurn?.endedAt) && v.deferredTurn.endedAt > 0)) &&
           (!v.repeats ||
             (Array.isArray(v.repeats) &&
               v.repeats.every(
@@ -60,7 +70,14 @@ export function readMarks(values?: ReviewMark[]): ReviewMark[] {
     : [];
 }
 export function replaceMark(marks: ReviewMark[], next: ReviewMark) {
-  return [next, ...marks.filter((x) => x.key !== next.key)].slice(0, 500);
+  const updated = [next, ...marks.filter((x) => x.key !== next.key)];
+  if (updated.length <= 500) return updated;
+  const evict = updated.findLastIndex(
+    (m, i) => i > 0 && m.state !== "later" && !(m.deferredTurn && m.state === "open"),
+  );
+  if (evict < 0) return marks;
+  updated.splice(evict, 1);
+  return updated;
 }
 export function recurrence(marks: ReviewMark[], now: number) {
   const counts: Record<string, number> = Object.create(null);
@@ -76,14 +93,27 @@ export function markFor(
   at: number,
   until?: number,
 ): ReviewMark {
+  const live = row.item.live;
+  const defer =
+    state === "later" &&
+    live?.turnKey &&
+    live.endedAt &&
+    live.client === "terminal" &&
+    row.item.id.startsWith("codex:") &&
+    (row.item.stage === "done" || row.item.stage === "issue");
+  const deferredTurn = defer ? { endedAt: live.endedAt! } : row.mark?.deferredTurn;
   return {
-    key: row.key,
+    key: defer ? live.turnKey! : row.key,
     tracked: true,
-    revision: row.revision,
+    revision: defer ? [row.item.stage, live.endedAt].join("/") : row.revision,
     state,
     at,
     ...(until === undefined ? {} : { until }),
-    ...(row.mark?.repeats ? { repeats: row.mark.repeats } : {}),
+    ...(deferredTurn ? { deferredTurn } : {}),
+    ...(row.detached && state === "checked" ? { dismissed: true } : {}),
+    ...(row.mark?.repeats && (!defer || row.key === live.turnKey)
+      ? { repeats: row.mark.repeats }
+      : {}),
   };
 }
 export function summarize(
@@ -94,6 +124,8 @@ export function summarize(
   now: number,
   l: Localize,
   offline = false,
+  visits?: Visits,
+  includeDeferred = true,
 ): Outcome[] {
   const saved = new Map(marks.map((m) => [m.key, m]));
   const byID = new Map<string, Receipt[]>();
@@ -104,13 +136,28 @@ export function summarize(
   }
   const rows: Outcome[] = [];
   for (const item of items) {
-    const key = subjectKey(item, pulse?.scope);
-    if (!key) continue;
+    const subject = subjectKey(item, pulse?.scope);
+    if (!subject) continue;
+    const turn = item.live?.turnKey;
+    const ended = item.live?.endedAt;
+    const visit = visits?.get(item.id);
+    const returning =
+      turn &&
+      ended &&
+      item.live?.client === "terminal" &&
+      item.id.startsWith("codex:") &&
+      !item.live.approval &&
+      (item.stage === "done" || item.stage === "issue") &&
+      (visit?.key === turn || saved.get(turn)?.tracked) &&
+      (!saved.get(subject)?.tracked || saved.get(turn)?.deferredTurn?.endedAt === ended);
+    const key = returning ? turn : subject;
     const mark = saved.get(key);
+    if (returning && mark?.dismissed) continue;
     const receipts = byID.get(item.id) ?? [];
     const answer = receipts[0];
     const manual = item.task;
-    if (!answer && !mark?.tracked && !(manual?.answer && !manual.reviewedLesson)) continue;
+    if (!returning && !answer && !mark?.tracked && !(manual?.answer && !manual.reviewedLesson))
+      continue;
     const entry = index.byId.get(item.id),
       trace = index.traces.get(item.id);
     const stale =
@@ -122,7 +169,8 @@ export function summarize(
     const related = receipts.length > 1 || changedAsk;
     // Evidence belongs to the source task. Never attribute an older close note
     // or a report from another question to the answer currently under review.
-    const fromTask = !!entry && (!answer || (entry.at ?? 0) >= answer.at);
+    if (returning && stale) continue;
+    const fromTask = !returning && !!entry && (!answer || (entry.at ?? 0) >= answer.at);
     const lines = manual
       ? [manual.note]
       : fromTask
@@ -133,21 +181,29 @@ export function summarize(
           ]
         : [];
     const evidence = [...new Set(lines.filter((v): v is string => !!v?.trim()))];
-    const original = manual?.answer || trace?.goal || trace?.request || entry?.question || "";
+    const original = returning
+      ? ""
+      : manual?.answer || trace?.goal || trace?.request || entry?.question || "";
     // Repeated log writes in a running turn cannot clear a snooze.
-    const at = Math.max(
-      item.stage === "running" && !manual ? (item.start ?? 0) : (item.updated ?? 0),
-      entry?.at ?? 0,
-      answer?.at ?? 0,
-    );
-    const revision = [
-      item.stage,
-      at,
-      answer?.key ?? "",
-      answer?.delivery ?? "",
-      answer?.threadResult ?? "",
-      item.live?.questionKey ?? "",
-    ].join("/");
+    const at = returning
+      ? ended
+      : Math.max(
+          item.stage === "running" && !manual ? (item.start ?? 0) : (item.updated ?? 0),
+          entry?.at ?? 0,
+          answer?.at ?? 0,
+        );
+    // A closed CLI turn has its own opaque key. Late question metadata or
+    // unrelated log writes cannot change the review that the user deferred.
+    const revision = returning
+      ? [item.stage, ended].join("/")
+      : [
+          item.stage,
+          at,
+          answer?.key ?? "",
+          answer?.delivery ?? "",
+          answer?.threadResult ?? "",
+          item.live?.questionKey ?? "",
+        ].join("/");
     const same = mark?.revision === revision;
     const status = answer?.delivery;
     const problem =
@@ -195,6 +251,7 @@ export function summarize(
                           : l("원본에서 다음 변경을 기다리는 중", "Waiting for the next update"));
     rows.push({
       item,
+      openedAt: returning && visit?.key === turn ? visit.openedAt : undefined,
       key,
       revision,
       answer,
@@ -207,6 +264,40 @@ export function summarize(
       related,
       offline: stale,
     });
+  }
+  if (includeDeferred) {
+    const shown = new Set(rows.map((r) => r.key));
+    for (const mark of marks) {
+      if (!mark.deferredTurn || mark.state === "checked" || shown.has(mark.key)) continue;
+      const at = mark.deferredTurn.endedAt;
+      const title = "Codex CLI · " + new Date(at).toLocaleString(l("ko-KR", "en-US"));
+      rows.push({
+        item: {
+          id: "deferred:" + mark.key,
+          space: "work",
+          stage: "done",
+          title,
+          agents: ["Codex"],
+          source: "record",
+          start: null,
+          updated: at,
+          details: [],
+          links: [],
+        },
+        key: mark.key,
+        mark,
+        revision: mark.revision,
+        at,
+        detached: true,
+        offline: true,
+        state: mark.state === "later" && mark.until! > now ? "later" : "attention",
+        headline: l("미룬 응답 · 원본 미확인", "Deferred turn · Source unverified"),
+        original: "",
+        evidence: [],
+        related: false,
+      });
+      shown.add(mark.key);
+    }
   }
   return rows.sort((a, b) => b.at - a.at);
 }

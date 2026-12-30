@@ -682,7 +682,7 @@ test("recovery previews readable records, preserves the damaged copy and require
   ).toEqual([JSON.stringify(book)]);
 });
 
-test("a visible change of scope in the example leaves the real board untouched", async ({
+test("the example separates a terminal choice, result, approval and actual use without writing", async ({
   page,
 }, info) => {
   await page.setViewportSize({ width: 1200, height: 790 });
@@ -690,55 +690,75 @@ test("a visible change of scope in the example leaves the real board untouched",
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("설정").click();
   await page.locator(".sf-settings").getByText("예시로 체험하기").click();
-  await expect(page.locator(".demo-preview")).toBeVisible();
-  const preview = page.locator(".demo-preview strong");
-  await expect(preview).toHaveText("봄 특별전 초대 · 4월 12일");
-  expect(await preview.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+  await expect(page.locator(".demo-sessions li")).toHaveCount(3);
+  await expect(page.locator(".demo-turn")).toContainText("orders-api");
   await page.screenshot({ path: info.outputPath("example-question.png") });
-  await button("날짜를 앞으로").click();
-  await expect(page.locator(".demo-compare b")).toHaveText([
-    "봄 특별전 초대 · 4월 12일",
-    "4월 12일 · 봄 특별전 초대",
-  ]);
+  await button("원래 창 열기").click();
+  await page.locator(".demo-terminal button").first().click();
+  await expect(page.locator(".demo-terminal")).toHaveCount(0);
+  await button("결과 원문 보기").click();
+  await expect(page.locator(".demo-pass")).toContainText("주문 1건");
+  await expect(page.locator(".demo-terminal")).toContainText("200 ord_1042");
+  await button("결과 확인 완료").click();
+  await expect(page.locator(".demo-rule")).toContainText("기존 주문");
   await page.screenshot({ path: info.outputPath("example-decision.png") });
-  await button("프로젝트 기준으로 저장").click();
-  await expect(page.locator(".demo-transition")).toContainText("5월 18일");
+  await button("로컬 기준으로 저장").click();
+  await expect(page.locator(".demo-rule")).toContainText("자동 전달 꺼짐");
+  await button("다음 세션 전달 체험").click();
+  await expect(page.locator(".demo-transition")).toContainText("사용 여부 미확인");
   await page.screenshot({ path: info.outputPath("example-next.png") });
+  await button("실제로 사용했어요").click();
+  await expect(page.locator(".demo-transition")).toContainText("사용 확인함");
   await button("체험 마치기").click();
-  expect(calls.some((c) => c.op === "answer" || c.op === "record" || c.command === "store")).toBe(
-    false,
-  );
+  expect(
+    calls.some(
+      (c) =>
+        c.op === "answer" ||
+        c.op === "record" ||
+        c.command === "store" ||
+        c.command === "openQuestion" ||
+        c.command === "openResult",
+    ),
+  ).toBe(false);
 });
 
-test("the phone cuts off the date, the decision keeps the full original and both choices", async ({
+test("both retry policies and a one-time decision fit the minimum window", async ({
   page,
 }, info) => {
   const { calls } = await board(page, true);
   const button = (name: string) => page.getByRole("button", { name, exact: true });
   await button("Settings").click();
-  for (const change of [true, false]) {
+  for (const reuse of [true, false]) {
     await page.locator(".sf-settings").getByText("Try an example").click();
-    const preview = page.locator(".demo-preview strong");
-    await expect(preview).toHaveText("Spring show · April 12");
-    expect(await preview.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
-    if (change) await page.screenshot({ path: info.outputPath("phone.png") });
-    await button(change ? "Date first" : "Keep the subject").click();
-    const titles = page.locator(".demo-compare b");
-    await expect(titles).toHaveText(
-      change ? ["Spring show · April 12", "April 12 · Spring show"] : ["Spring show · April 12"],
-    );
-    expect(await titles.evaluateAll((es) => es.every((e) => e.scrollWidth <= e.clientWidth))).toBe(
+    await expect(page.locator(".demo-ask")).toContainText("order key");
+    await button("Open original window").click();
+    const choices = page.locator(".demo-terminal button");
+    await expect(choices).toHaveCount(2);
+    expect(await choices.evaluateAll((es) => es.every((e) => e.scrollWidth <= e.clientWidth))).toBe(
       true,
     );
-    await page.screenshot({
-      path: info.outputPath(change ? "full-original.png" : "unchanged.png"),
-    });
+    await choices.nth(reuse ? 0 : 1).click();
+    await button("Open original result").click();
+    await expect(page.locator(".demo-terminal")).toContainText(
+      reuse ? "200 ord_1042" : "409 Conflict",
+    );
+    await button("Mark reviewed").click();
+    await expect(page.locator(".demo-rule")).toContainText(reuse ? "existing order" : "409");
+    await button("Just once").click();
+    await expect(page.locator(".demo-transition")).toContainText("Not saved");
+    await page.screenshot({ path: info.outputPath(reuse ? "reuse.png" : "reject.png") });
     await page.keyboard.press("Escape");
     await expect(page.locator(".sf-example")).toHaveCount(0);
   }
-  expect(calls.some((c) => c.command === "store" || c.op === "answer" || c.op === "record")).toBe(
-    false,
-  );
+  expect(
+    calls.some(
+      (c) =>
+        c.command === "store" ||
+        c.op === "answer" ||
+        c.op === "record" ||
+        c.command === "openQuestion",
+    ),
+  ).toBe(false);
 });
 
 test("returning to the board highlights changes in state, not timestamp churn", async ({

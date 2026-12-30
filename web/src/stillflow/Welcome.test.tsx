@@ -68,6 +68,8 @@ it("assigns one reviewer, requires a project and tracks only selected tools", as
     expect(values[0]).toMatchObject({
       claude: false,
       codex: true,
+      folder: "none",
+      manage: false,
       learningSetup: { token: "chosen", provider: "codex" },
     });
     expect(values[0]?.useExisting).toBeUndefined();
@@ -139,6 +141,9 @@ it("only approved revisions show in project memory", () => {
 it("sends explicit reviewer options only with project consent", async () => {
   await setup({ fresh: true, cli: false, installed: ["codex"] }, async (n, values) => {
     await click(n, ".sf-first-options button:last-child");
+    const notes = ".sf-first-summary input[type=checkbox]";
+    expect(n.querySelector<HTMLInputElement>(notes)?.checked).toBe(false);
+    await click(n, notes);
     const model = n.querySelector<HTMLInputElement>(".sf-reviewer input")!;
     const effort = n.querySelector<HTMLSelectElement>(".sf-reviewer select")!;
     await act(async () => {
@@ -156,6 +161,7 @@ it("sends explicit reviewer options only with project consent", async () => {
     await click(n, ".sf-first-actions .sf-solid");
     expect(values[0]).toMatchObject({
       manage: true,
+      folder: "builtin",
       learningSetup: { inputs: ["codex"], provider: "codex", model: "demo", effort: "high" },
     });
   });
@@ -221,7 +227,7 @@ it("discards bot-only selections when switching to a board", async () => {
       profile: "",
       orca: false,
       ledgers: false,
-      folder: "builtin",
+      folder: "none",
       manage: false,
     });
     expect(values[0]?.useExisting).toBeUndefined();
@@ -268,7 +274,39 @@ it("late setup submits only scoped learning inputs and distinguishes cancellatio
     vi.unstubAllGlobals();
   }
 });
-it("keeps both sample decisions out of the real board, profile and outbox", async ({
+it("opens on the board with a sample scene and keeps every other path on the first screen", async () => {
+  await setup({ fresh: true, profiles: ["key"], botNames: { key: "Pine" } }, async (n, values) => {
+    expect(n.querySelector("h2")?.textContent).toBe("Find the coding session that needs you");
+    expect(n.querySelector(".sf-first-options [aria-pressed=true]")?.textContent).toBe(
+      "View work only",
+    );
+    expect(n.querySelectorAll(".sf-first-summary .demo-sessions li")).toHaveLength(3);
+    expect(n.querySelectorAll(".sf-first-summary .demo-turn")).toHaveLength(1);
+    expect([...n.querySelectorAll(".sf-first-options button")].map((b) => b.textContent)).toEqual([
+      "View work only",
+      "Source settings and folders",
+      "Connect existing Orca bot",
+      "AI reviews and delivery",
+    ]);
+    expect(n.querySelector(".sf-first-options details")?.hasAttribute("open")).toBe(false);
+    expect(n.querySelector(".sf-first-options summary")?.textContent).toContain("Optional");
+    const actions = n.querySelector(".sf-first-actions")!.textContent;
+    expect(n.querySelector(".sf-more-sources")).toBeTruthy();
+    expect(actions).toContain("Try an example");
+    await click(n, ".sf-first-actions .sf-solid");
+    expect(values[0]).toMatchObject({
+      claude: true,
+      codex: true,
+      orca: false,
+      profile: "",
+      manage: false,
+    });
+    expect(values[0]?.learningSetup).toBeUndefined();
+    expect(values[0]?.useExisting).toBeUndefined();
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+it("keeps every sample path out of the real board, profile and outbox", async ({
   onTestFinished,
 }) => {
   const proto = HTMLDialogElement.prototype;
@@ -286,22 +324,52 @@ it("keeps both sample decisions out of the real board, profile and outbox", asyn
     });
   }
   await setup({}, async (n, values) => {
-    for (const first of [true, false])
-      for (const approve of [true, false]) {
+    const content = () => n.querySelector(".sf-example-content")?.textContent;
+    for (const reject of [false, true])
+      for (const path of ["once", "used", "revoked"] as const) {
         await click(n, ".sf-demo-link");
-        await click(n, ".sf-example " + (first ? ".sf-solid" : ".sf-soft"));
-        expect(n.querySelector(".sf-example p")?.textContent).toContain(first ? "date" : "phone");
-        await click(n, ".sf-example " + (approve ? ".sf-solid" : ".sf-soft"));
-        expect(n.querySelector(".sf-example h2")?.textContent).toContain(
-          approve ? "receives" : "stays",
-        );
-        if (!approve)
-          expect(n.querySelector(".sf-example-content")?.textContent).not.toContain(
-            "Example result",
-          );
         await click(n, ".sf-example .sf-solid");
+        await click(n, ".demo-terminal button:nth-of-type(" + (reject ? 2 : 1) + ")");
+        await click(n, ".sf-example .sf-solid");
+        expect(content()).toContain(reject ? "409 Conflict" : "200 ord_1042");
+        await click(n, ".sf-example .sf-solid");
+        expect(n.querySelector(".demo-rule")?.textContent).toContain(
+          reject ? "rejected with 409" : "existing order",
+        );
+        await click(n, ".sf-example " + (path === "once" ? ".sf-soft" : ".sf-solid"));
+        if (path === "once") {
+          expect(n.querySelector(".sf-example h2")?.textContent).toContain("stays");
+          expect(content()).not.toContain("Shared with");
+        } else {
+          expect(content()).toContain("Sharing off");
+          await click(n, ".sf-example .sf-solid");
+          expect(content()).toContain("Use unconfirmed");
+          await click(n, ".sf-example " + (path === "used" ? ".sf-solid" : ".sf-soft"));
+          expect(content()).toContain(path === "used" ? "Use confirmed" : "Revoked");
+        }
+        await click(n, ".sf-example .sf-solid");
+        expect(n.querySelector(".sf-example")).toBeNull();
       }
     expect(values).toHaveLength(0);
     expect(request).not.toHaveBeenCalled();
+  });
+});
+
+it("connects Orca sessions explicitly without a bot or either coding CLI", async () => {
+  await setup({ installed: [], cli: true }, async (n, values) => {
+    expect(n.textContent).toContain("Explore without sources");
+    await click(n, ".sf-first-tool input");
+    expect(n.textContent).toContain("Open board");
+    await click(n, ".sf-first-actions .sf-solid");
+    expect(values[0]).toMatchObject({
+      orcaAgents: true,
+      orca: false,
+      claude: false,
+      codex: false,
+      profile: "",
+      manage: false,
+      folder: "none",
+    });
+    expect(values[0]?.learningSetup).toBeUndefined();
   });
 });

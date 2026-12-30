@@ -223,7 +223,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
     func sourceInfo()->[String:Any] {
         let prefs=Preferences.load(defaults)
         let saved=prefs?.sources
-        let builtin=MemoryAccess.standard.matches(saved?.folder) || saved?.folder == nil
+        let builtin=MemoryAccess.standard.matches(saved?.folder)
         let book=try? hub.store.load()
         let writable=book.flatMap{MemoryAccess.writable(prefs,book:$0)} != nil
         let fresh = !FileManager.default.fileExists(atPath:MemoryAccess.standard.root.path) && book?.profiles.contains(where: \.external)==false
@@ -245,8 +245,8 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
         }
         let live=LiveSources.load(defaults)
         let threadChecks=saved.map{InterviewBatches.eligible($0,live)} ?? false
-        return ["botNames":names,"installed":AgentHub.installedTools,"threadChecks":threadChecks,"claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
-                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "" : "connected"),"manage":writable,"fresh":fresh,"writeLocked":locked]
+        return ["botNames":names,"installed":AgentHub.installedTools,"threadChecks":threadChecks,"claude":live.claude,"codex":live.codex,"orcaAgents":live.orcaAgents,"configured":saved != nil,"profiles":profiles,"profile":selected ?? (saved != nil && saved?.profile == nil && profiles.count==1 ? profiles[0]:""),
+                "orca":saved?.orca ?? false,"ledgers":saved?.ledgers ?? false,"cli":Sources.hasCLI,"folder":builtin ? "builtin" : (saved?.folder == nil ? "none" : "connected"),"manage":writable,"fresh":fresh,"writeLocked":locked]
     }
     private func handle(_ command:String,_ body:[String:Any]) async throws ->Any {
         if (command=="openQuestion" || command=="markQuestion"), (body["id"] as? String)?.hasPrefix("decision:")==true {
@@ -286,6 +286,15 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                   let handled=body["handled"]as? Bool else{throw ContinuityError.stale}
             try await feed.markQuestion(id:id,stamp:stamp,handled:handled)
             return sessions===feed
+        case "openResult":
+            guard let feed = sessions, let id = body["id"] as? String,
+                  let key = body["turnKey"] as? String else { throw ContinuityError.stale }
+            let session = try SessionFeed.resultSession(await feed.read(), id: id, turnKey: key)
+            let files = try await feed.filesForCLI(session)
+            let window = try await SessionWindow.locate(session: session, files: files)
+            _ = try SessionFeed.resultSession(await feed.read(), id: id, turnKey: key)
+            guard sessions === feed else { throw ContinuityError.stale }
+            return try await window.focus()
         case "sessionHost":
             guard let feed=sessions else {throw ContinuityError.stale}
             let host=try await QuestionRoute.terminalWindow(body,sessions:feed){self.sessions===feed}
@@ -362,7 +371,9 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
                   let orca=input["orca"] as? Bool,let ledgers=input["ledgers"] as? Bool,
                   let name=input["profile"] as? String else {throw URLError(.badURL)}
             var folder:String?
-            if key=="builtin" || key.isEmpty {
+            if key=="none", input["manage"] as? Bool != true {
+                folder=nil
+            } else if key=="builtin" || key.isEmpty {
                 folder=MemoryAccess.standard.root.path
             }
             else if key=="connected",let saved=Preferences.load(defaults)?.sources.folder { folder=saved }
@@ -382,7 +393,7 @@ final class Stillflow:NSObject,NSApplicationDelegate,WKURLSchemeHandler,WKScript
             let learning=input["learningSetup"] as? [String:Any]
             guard !(existing && learning != nil) else {throw ContinuityError.invalid}
             if let setup=learning {
-                guard previous==nil, key=="builtin", !orca, !ledgers,
+                guard previous==nil, (key=="builtin" || key=="none"), !orca, !ledgers,
                       setup["id"] == nil, let reviewer=setup["provider"] as? String,
                       let inputs=setup["inputs"] as? [String], inputs.contains(reviewer)
                 else {throw ContinuityError.invalid}

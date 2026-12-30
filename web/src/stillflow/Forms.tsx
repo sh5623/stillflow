@@ -39,6 +39,7 @@ export function SourceForm({
   back,
   next,
   existing,
+  globalBot,
 }: {
   initial: SourceSettings;
   onApply: (v: SourceSettings) => Promise<void>;
@@ -47,6 +48,7 @@ export function SourceForm({
   back?: () => void;
   next?: boolean;
   existing?: boolean;
+  globalBot?: string | undefined;
   onLanguage?: () => Promise<void>;
 }) {
   const [value, set] = useState(initial);
@@ -228,59 +230,100 @@ export function SourceForm({
         </>
       )}
       <section className="sf-memory-mode">
-        <strong>
-          {value.folder === "builtin"
-            ? l("이 Mac의 Stillflow 기억", "Built-in memory on this Mac")
-            : value.folder && value.folder === initial.folder
-              ? l("지식 폴더 연결됨", "Knowledge folder connected")
-              : l("기존 지식 폴더", "Existing knowledge folder")}
-        </strong>
-        {value.folder === "builtin" ? (
-          <small>
-            {l(
-              "직접 저장하는 메모의 위치입니다. 프로젝트별 학습 기준은 담당자 프로필에 보관합니다.",
-              "This folder holds manual notes. Project guidelines are stored in manager profiles.",
-            )}
-          </small>
-        ) : (
+        {value.folder === "none" ? (
           <>
+            <strong>{l("지식 폴더 미연결", "No knowledge folder connected")}</strong>
             <small>
               {l(
-                "기존 파일은 이동하지 않습니다. 루트와 지원하는 분류 폴더의 Markdown을 읽습니다.",
-                "Documents stay in place. Reads Markdown at the top level and in supported sections.",
+                "보드와 프로젝트 기준은 폴더 없이도 사용할 수 있어요. 기존 봇의 지식 폴더는 원래 위치에 두고 읽기 전용으로 연결하세요.",
+                "The board and project guidelines work without a folder. Connect an existing bot’s knowledge folder in place for read-only access.",
               )}
             </small>
-            <details>
-              <summary>{l("인식하는 폴더", "Supported folders")}</summary>
-              <small>areas · loops · lessons · judgment · inbox · evals · kit</small>
-            </details>
+          </>
+        ) : (
+          <>
+            <strong>
+              {value.folder === "builtin"
+                ? l(
+                    "내장 지식 폴더 · ~/.stillflow/knowledge",
+                    "Built-in memory · ~/.stillflow/knowledge",
+                  )
+                : value.folder && value.folder === initial.folder
+                  ? l("지식 폴더 연결됨", "Knowledge folder connected")
+                  : l("기존 지식 폴더", "Existing knowledge folder")}
+            </strong>
+            {globalBot && (
+              <small>
+                {l("전체 프로젝트 담당 · ", "All projects · ")}
+                {globalBot}
+                {l(
+                  " · Stillflow는 읽기 전용입니다. 폴더를 바꿔도 봇이 쓰는 경로는 바뀌지 않아요.",
+                  " · Stillflow is read-only. Connecting a folder here does not change the bot’s own path.",
+                )}
+              </small>
+            )}
+            {!first && value.folder === initial.folder && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await request("memory", { op: "folder" });
+                  })
+                }
+              >
+                <FolderOpen />
+                {l("Finder에서 원본 위치 보기", "Show original in Finder")}
+              </button>
+            )}
+            {value.folder === "builtin" ? (
+              <small>
+                {l(
+                  "Markdown 메모를 보관합니다. 프로젝트 기준은 별도 프로필에 저장하며 봇의 기억으로 자동 복사하지 않습니다.",
+                  "Markdown notes live here. Project guidelines stay in profiles and are not copied to bot memory.",
+                )}
+              </small>
+            ) : (
+              <>
+                <small>
+                  {l(
+                    "기존 파일은 이동하지 않습니다. 루트와 지원하는 분류 폴더의 Markdown을 읽습니다.",
+                    "Documents stay in place. Reads Markdown at the top level and in supported sections.",
+                  )}
+                </small>
+                <details>
+                  <summary>{l("인식하는 폴더", "Supported folders")}</summary>
+                  <small>areas · loops · lessons · judgment · inbox · evals · kit</small>
+                </details>
+              </>
+            )}
+            <label className="sf-switch">
+              <input
+                type="checkbox"
+                checked={!globalBot && !value.writeLocked && !!value.manage}
+                disabled={busy || !!globalBot || value.writeLocked}
+                onChange={(e) => set({ ...value, manage: e.target.checked })}
+              />
+              {l("이 폴더에 메모 쓰기 허용", "Allow writing notes here")}
+            </label>
+            <small>
+              {value.writeLocked || globalBot
+                ? l(
+                    "모든 프로젝트를 담당하는 봇이 있거나 담당자를 확인할 수 없어 읽기 전용입니다.",
+                    "Read only while a bot manages all projects or ownership is unresolved.",
+                  )
+                : value.manage
+                  ? l(
+                      "필요한 분류와 .stillflow 폴더를 추가합니다. 다른 자동화가 inbox 파일을 실행하는 폴더라면 읽기 전용으로 두세요.",
+                      "Adds missing sections and .stillflow. Keep read-only access if another tool acts on files in inbox.",
+                    )
+                  : l(
+                      "읽기 전용 · 기존 문서와 연결한 메모는 계속 읽을 수 있어요.",
+                      "Read only · documents and linked notes remain available.",
+                    )}
+            </small>
           </>
         )}
-        <label className="sf-switch">
-          <input
-            type="checkbox"
-            checked={!value.writeLocked && !!value.manage}
-            disabled={busy || value.writeLocked}
-            onChange={(e) => set({ ...value, manage: e.target.checked })}
-          />
-          {l("이 폴더에 메모 쓰기 허용", "Allow writing notes here")}
-        </label>
-        <small>
-          {value.writeLocked
-            ? l(
-                "모든 프로젝트를 담당하는 봇이 있거나 담당자를 확인할 수 없어 읽기 전용입니다.",
-                "Read only while a bot manages all projects or ownership is unresolved.",
-              )
-            : value.manage
-              ? l(
-                  "필요한 분류와 .stillflow 폴더를 추가합니다. 다른 자동화가 inbox 파일을 실행하는 폴더라면 읽기 전용으로 두세요.",
-                  "Adds missing sections and .stillflow. Keep read-only access if another tool acts on files in inbox.",
-                )
-              : l(
-                  "읽기 전용 · 기존 문서와 연결한 메모는 계속 읽을 수 있어요.",
-                  "Read only · documents and linked notes remain available.",
-                )}
-        </small>
         <div className="sf-actions">
           <button
             type="button"
@@ -293,25 +336,38 @@ export function SourceForm({
             }
           >
             <FolderOpen />
-            {value.folder === "builtin"
+            {value.folder === "builtin" || value.folder === "none"
               ? l("기존 폴더 연결", "Connect existing folder")
               : l("다른 폴더 선택", "Choose another folder")}
           </button>
-          {value.folder !== "builtin" && (
+          {value.folder !== "builtin" && !(value.fresh && value.writeLocked) && (
             <button
               type="button"
               disabled={busy}
-              onClick={() => set({ ...value, folder: "builtin", manage: false })}
+              onClick={() =>
+                set({ ...value, folder: "builtin", manage: !!value.fresh && !value.writeLocked })
+              }
             >
-              {l("내장 기억 사용", "Use built-in memory")}
+              {value.fresh
+                ? l("내장 메모 폴더 만들기", "Set up a notes folder")
+                : l("내장 폴더 읽기", "Read built-in notes")}
+            </button>
+          )}
+          {value.folder !== "none" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => set({ ...value, folder: "none", manage: false })}
+            >
+              {l("폴더 연결 해제", "Disconnect folder")}
             </button>
           )}
         </div>
         {value.folder !== initial.folder && (
           <small>
             {l(
-              "저장하면 보이는 폴더가 바뀝니다. 원본 파일은 그대로 남습니다.",
-              "Saving switches the visible collection. Existing files stay where they are.",
+              "저장하면 연결만 바뀌고 원본은 이동·삭제되지 않아요. 봇의 경로와 프로젝트 학습 설정은 그대로입니다.",
+              "Saving changes the connection. It leaves files, bot paths and project learning settings in place.",
             )}
           </small>
         )}

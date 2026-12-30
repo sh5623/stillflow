@@ -189,6 +189,7 @@ export function useStudio() {
     if (args.op === "state" && mutating.current > 0) return { ok: true };
     const mutation = [
       "startProject",
+      "saveLocalDecision",
       "learning",
       "reviewNow",
       "save",

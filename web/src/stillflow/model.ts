@@ -24,6 +24,7 @@ export type Book = {
   language: "ko" | "en";
   theme: "light" | "dark" | "system";
   personal: boolean;
+  followTurns?: boolean;
   sortByUpdate?: boolean;
   tasks: Task[];
   results?: import("./results").ReviewMark[];
@@ -40,6 +41,8 @@ export type Item = {
   live?: {
     questionKey?: string | undefined;
     resultKey?: string | undefined;
+    turnKey?: string | undefined;
+    endedAt?: number | undefined;
     slackRoute?: string | undefined;
     questionRevision?: string | undefined;
     slackOnly?: boolean | undefined;

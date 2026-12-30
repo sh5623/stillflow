@@ -201,6 +201,37 @@ struct ContinuityBook: Codable, Sendable {
   var unreadable = 0
   var profiles: [ProjectAgent] = []
 
+  // A local decision is explicitly approved by the user. It creates no hooks,
+  // reviewer configuration, workspace files, or permission to share the decision.
+  mutating func saveLocalDecision(root: String, text: String, source: String, provider: String)
+    throws -> (String, String)
+  {
+    guard root.hasPrefix("/"), root != "/", unreadable == 0, !botOwns(root),
+      !source.isEmpty, source.utf8.count <= 512, ProjectAgent.targets.contains(provider)
+    else { throw ContinuityError.unavailable }
+    let existing = profiles.first { $0.root == root }
+    try checkAssignment(root, editing: existing?.id ?? "")
+    let name = String(URL(fileURLWithPath: root).lastPathComponent.prefix(32))
+    var p = existing ?? ProjectAgent(root: root, name: name, icon: "sprout", provider: provider, purpose: "")
+    guard !p.external, p.enabled.isEmpty, p.learning == nil else { throw ContinuityError.projectTaken }
+    try ProjectAgent.validate(name: p.name, icon: p.icon, provider: p.provider, purpose: p.purpose)
+    let match = ProjectAgent.normalized(text)
+    // Never approve a pending suggestion or a replacement via the local shortcut.
+    guard !p.records.contains(where: {
+      $0.status == "candidate" && ProjectAgent.normalized($0.text) == match
+    }) else { throw ContinuityError.busy }
+    try p.save(kind: "candidate", text: text, target: nil, source: source)
+    guard let record = p.records.first(where: {
+      ["rule", "candidate"].contains($0.status) && ProjectAgent.normalized($0.text) == match
+    }) else { throw ContinuityError.invalid }
+    if record.status == "candidate" {
+      try p.decide(id: record.id, action: "approve", text: nil)
+    }
+    if let existing { try update(existing.id) { $0 = p } }
+    else { profiles.append(p) }
+    return (p.id, record.id)
+  }
+
   // Only one fallback manager and one assignment per canonical project.
   // The picker and locked write must agree, even if a profile changed
   // while the owner was reviewing a connection.

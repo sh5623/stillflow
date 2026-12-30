@@ -1165,9 +1165,11 @@ function RecordCard({ r, p, l, run, hub }: Props & { r: Recall }) {
                 : l("수정", "Edit")}
           </button>
         )}
-        {r.status === "rule" && Date.now() / 1000 - (r.reviewedAt ?? r.created) >= 30 * 86400 && (
-          <button onClick={() => void decide("keep")}>{l("계속 사용", "Keep using")}</button>
-        )}
+        {r.status === "rule" &&
+          !edit &&
+          (repeats > 0 || Date.now() / 1000 - (r.reviewedAt ?? r.created) >= 30 * 86400) && (
+            <button onClick={() => void decide("keep")}>{l("계속 사용", "Keep using")}</button>
+          )}
         {r.status === "rule" && (
           <button onClick={() => void decide("revoke")}>{l("기준 철회", "Revoke")}</button>
         )}
@@ -1304,8 +1306,8 @@ export function Review({
               <div className="ag-compose">
                 <textarea
                   placeholder={l(
-                    "예) 초대장 제목은 날짜로 시작한다.",
-                    "Example: Start invitation subjects with the date.",
+                    "예) 같은 키로 주문을 재시도하면 기존 주문을 반환한다.",
+                    "Return the existing order when a request repeats the same key.",
                   )}
                   aria-label={l("기준 제안", "Suggest a guideline")}
                   autoFocus={!!compose}

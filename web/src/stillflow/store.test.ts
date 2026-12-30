@@ -84,12 +84,22 @@ afterEach(() => vi.unstubAllGlobals());
 it("opens a first run as an empty library and writes nothing", async () => {
   const book = await readBook();
   expect(book.tasks).toEqual([]);
+  expect(book.personal).toBe(false);
   expect(book.language).toBe("en");
   expect(libraryLocked()).toBe(false);
   expect(keys()).toEqual([]);
   const report = await inspectLibrary();
   expect(report).toMatchObject({ state: "ok", copies: [], kept: 0, original: null });
   expect(keys()).toEqual([]);
+});
+
+it("retains explicit display preferences and legacy personal records", async () => {
+  for (const personal of [true, false]) {
+    localStorage.setItem(storeKey, text([task(1, { space: "personal" })], { personal }));
+    const book = await readBook();
+    expect(book.personal).toBe(personal);
+    expect(book.tasks[0]?.space).toBe("personal");
+  }
 });
 
 it("keeps the last healthy content beside each changed save, extra fields and all", async () => {

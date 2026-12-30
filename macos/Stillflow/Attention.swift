@@ -7,6 +7,7 @@ import UserNotifications
   private var item: NSStatusItem?
   private var ledger = ReminderState()
   private var count = 0
+  private var partial = false
   private var permission: UNAuthorizationStatus = .notDetermined
   private var previousCount: Int?
   private var banners = false
@@ -91,12 +92,14 @@ import UserNotifications
   func reset() {
     ledger = ReminderState()
     count = 0
+    partial = false
     previousCount = nil
     clear()
     refreshMenu()
   }
   func refreshMenu() {
-    NSApp.dockTile.badgeLabel = dock && count > 0 ? String(count) : nil
+    let indicator = (count > 0 ? String(count) : "") + (partial ? "?" : "")
+    NSApp.dockTile.badgeLabel = dock && !indicator.isEmpty ? indicator : nil
     if !menuVisible {
       if let item {
         NSStatusBar.system.removeStatusItem(item)
@@ -119,8 +122,9 @@ import UserNotifications
       status.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
       item = status
     }
-    item?.button?.title = count > 0 ? " " + String(count) : ""
+    item?.button?.title = indicator.isEmpty ? "" : " " + indicator
     item?.button?.toolTip = l("Stillflow · 내 차례 ", "Stillflow · Your turn ") + String(count)
+      + (partial ? l(" · 일부 기록 미확인", " · Some records could not be checked") : "")
     item?.button?.setAccessibilityLabel(item?.button?.toolTip)
   }
   @objc private func clicked() {
@@ -153,7 +157,8 @@ import UserNotifications
   func apply(_ result: PendingWork, foreground: Bool) {
     let outcome = ledger.update(result, now: Date(), visible: foreground, botNotices: botNotices)
     count = outcome.count
-    if count != previousCount {
+    if count != previousCount || partial != result.partial {
+      partial = result.partial
       previousCount = count
       refreshMenu()
       if count == 0 { clear() }

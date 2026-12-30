@@ -594,6 +594,22 @@ import UniformTypeIdentifiers
       }
       return response
     case "state": return try state()
+    case "saveLocalDecision":
+      guard let chosen = selection, chosen.token == field("token"),
+        body["approved"] as? Bool == true, Preferences.load(defaults) != nil,
+        chosen.root != Sources.home.path,
+        URL(fileURLWithPath: chosen.root).resolvingSymlinksInPath().standardizedFileURL.path == chosen.root,
+        (try? URL(fileURLWithPath: chosen.root).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+      else { throw ContinuityError.stale }
+      let (profile, record) = try store.change { book in
+        try book.saveLocalDecision(root: chosen.root, text: field("text"),
+          source: field("source"), provider: provider)
+      }
+      selection = nil
+      var info = try state()
+      info["selected"] = profile
+      info["reviewRecord"] = record
+      return info
     case "startProject":
       // A later opt-in never reapplies the board's sources or changes a memory grant.
       guard id.isEmpty, try store.load().canStartFirstProject(Preferences.load(defaults)?.sources),
@@ -689,7 +705,10 @@ import UniformTypeIdentifiers
       panel.canChooseDirectories = true
       panel.canChooseFiles = false
       panel.allowsMultipleSelection = false
-      panel.message = l(
+      panel.message = body["localDecision"] as? Bool == true
+        ? l("기준을 보관할 프로젝트를 선택하세요. 폴더에는 파일을 쓰지 않습니다.",
+            "Choose a project for this guideline. No files will be written to it.")
+        : l(
         "이 agent가 담당할 프로젝트 폴더를 선택하세요.", "Choose the project this agent will support.")
       guard await panel.beginSheetModal(for: window) == .OK, let url = panel.url else {
         return cancel

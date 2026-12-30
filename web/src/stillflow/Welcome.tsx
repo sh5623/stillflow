@@ -19,8 +19,7 @@ import type { Target, Response } from "./continuity";
 import { providerName } from "./continuity";
 import { Picker, SourceForm, botLabel, type Localize } from "./Forms";
 import { SetupCancelled, type SourceSettings } from "./store";
-import { Example } from "./Example";
-import { Thread } from "./Thread";
+import { Example, Sessions } from "./Example";
 import word from "./assets/Grove-Wordmark.svg?no-inline";
 
 export type Route = "existing" | "local" | "board";
@@ -94,14 +93,20 @@ export function Onboarding(
   const tools = sources.installed ?? [];
   const bot = sources.cli && sources.profiles.length > 0;
   const [mode, pick] = useState<"learn" | "existing" | "board">(
-    quick ? "learn" : bot ? "existing" : "board",
+    // A bot that is merely available stays optional. A bot linked earlier keeps its place.
+    quick ? "learn" : bot && sources.profile ? "existing" : "board",
   );
   const initial = quick ? tools.filter((t) => sources[t]) : tools;
   const [manager, choose] = useState<Target>(initial[0] ?? tools[0] ?? "claude");
   const reviewer = useReviewer(manager);
   const [selected, setTools] = useState<Target[]>(initial);
+  const [orcaSessions, selectOrca] = useState(!!sources.orcaAgents);
+  const noSources = !selected.length && !orcaSessions;
   const [interviews, setInterviews] = useState(false);
-  const [profile, setProfile] = useState(sources.profile);
+  const [profile, setProfile] = useState(
+    sources.profile || (sources.profiles.length === 1 ? sources.profiles[0]! : ""),
+  );
+  const [notes, createNotes] = useState(false);
   const [chosen, assign] = useState<{ token: string; project: string }>();
   const [advanced, expand] = useState(false);
   const [busy, wait] = useState(false);
@@ -119,6 +124,7 @@ export function Onboarding(
             ...sources,
             claude: selected.includes("claude"),
             codex: selected.includes("codex"),
+            orcaAgents: orcaSessions,
           }}
           onLanguage={props.language}
           back={() => expand(false)}
@@ -170,14 +176,14 @@ export function Onboarding(
       await props.apply(
         {
           ...sources,
-          folder: external && folder ? folder : "builtin",
-          manage: local && !!sources.fresh && !sources.writeLocked,
+          folder: external && folder ? folder : local && notes ? "builtin" : "none",
+          manage: local && notes && !!sources.fresh && !sources.writeLocked,
           profile: external ? profile : "",
           orca: external,
           ledgers: external && interviews,
           claude: selected.includes("claude"),
           codex: selected.includes("codex"),
-          orcaAgents: false,
+          orcaAgents: orcaSessions,
           ...(setup ? { learningSetup: setup } : {}),
           ...(external ? { useExisting: true } : {}),
         },
@@ -228,8 +234,8 @@ export function Onboarding(
         <div>
           <h2>
             {quick
-              ? l("프로젝트 기준 만들기", "Set up project guidelines")
-              : l("지금 내 답이 필요한 일을 한눈에", "See which work needs your reply")}
+              ? l("AI 검토와 세션 전달", "AI reviews and delivery")
+              : l("나를 기다리는 코딩 세션을 찾으세요", "Find the coding session that needs you")}
           </h2>
           <p>
             {quick
@@ -238,8 +244,8 @@ export function Onboarding(
                   "Review results only in this project. Board sources and knowledge folders stay as they are.",
                 )
               : l(
-                  "여러 AI의 질문을 모아 보고, 다음에도 쓸 결정만 프로젝트 기준으로 남기세요.",
-                  "Find questions across your AI tools. Keep only the decisions you want to share with future sessions.",
+                  "Claude Code, Codex, Orca의 질문을 모아 보고 쓰던 창에서 답하세요.",
+                  "Find questions across Claude Code, Codex and Orca. Answer in your original window.",
                 )}
           </p>
         </div>
@@ -250,11 +256,11 @@ export function Onboarding(
                 ? l("결과를 검토할 도구", "Tools to review")
                 : l("보드에서 볼 도구", "Tools on your board")}
             </h3>
-            {!tools.length && (
+            {!tools.length && !sources.cli && (
               <small>
                 {l(
-                  "지원하는 CLI를 찾지 못했어요. 연결 없이 일을 추가하거나 다른 출처를 고를 수 있어요.",
-                  "No supported CLI found. Add tasks directly or choose another source.",
+                  "설치된 도구를 찾지 못했어요. 예시로 체험하거나 출처를 연결하세요.",
+                  "No supported tools found. Try an example or connect a source.",
                 )}
               </small>
             )}
@@ -276,6 +282,19 @@ export function Onboarding(
                 />
               </label>
             ))}
+            {!quick && sources.cli && (
+              <label className="sf-switch sf-first-tool">
+                <span>
+                  <Link2 size={16} /> {l("Orca 세션", "Orca sessions")}
+                </span>
+                <input
+                  type="checkbox"
+                  checked={orcaSessions}
+                  disabled={busy}
+                  onChange={(e) => selectOrca(e.target.checked)}
+                />
+              </label>
+            )}
             {quick ? (
               <small>
                 {l(
@@ -293,26 +312,40 @@ export function Onboarding(
                   <Layers2 />
                   {l("업무만 보기", "View work only")}
                 </button>
-                {bot && (
+                <details open={mode !== "board"} className="sf-start-extras">
+                  <summary>{l("추가 연결 · 선택 사항", "More connections · Optional")}</summary>
                   <button
-                    onClick={() => pick("existing")}
-                    aria-pressed={mode === "existing"}
+                    className="sf-more-sources"
                     disabled={busy}
+                    onClick={() => {
+                      setFolder("");
+                      expand(true);
+                    }}
                   >
-                    <Link2 />
-                    {l("기존 Orca 봇 연결", "Connect existing Orca bot")}
+                    <FolderOpen />
+                    {l("출처 설정과 지식 폴더", "Source settings and folders")}
                   </button>
-                )}
-                {!!tools.length && (
-                  <button
-                    onClick={() => pick("learn")}
-                    aria-pressed={mode === "learn"}
-                    disabled={!selected.length || busy}
-                  >
-                    <Bot />
-                    {l("프로젝트 기준 만들기", "Set up project guidelines")}
-                  </button>
-                )}
+                  {bot && (
+                    <button
+                      onClick={() => pick("existing")}
+                      aria-pressed={mode === "existing"}
+                      disabled={busy}
+                    >
+                      <Link2 />
+                      {l("기존 Orca 봇 연결", "Connect existing Orca bot")}
+                    </button>
+                  )}
+                  {!!tools.length && (
+                    <button
+                      onClick={() => pick("learn")}
+                      aria-pressed={mode === "learn"}
+                      disabled={!selected.length || busy}
+                    >
+                      <Bot />
+                      {l("AI 검토와 세션 전달", "AI reviews and delivery")}
+                    </button>
+                  )}
+                </details>
               </div>
             )}
           </div>
@@ -335,6 +368,25 @@ export function Onboarding(
                   <FolderOpen />
                   {chosen?.project ?? l("프로젝트 폴더 선택", "Choose project folder")}
                 </button>
+                {!quick && sources.fresh && !sources.writeLocked && (
+                  <>
+                    <label className="sf-switch">
+                      <input
+                        type="checkbox"
+                        checked={notes}
+                        disabled={busy}
+                        onChange={(e) => createNotes(e.target.checked)}
+                      />
+                      {l("내장 Markdown 메모 폴더도 만들기", "Also create a Markdown notes folder")}
+                    </label>
+                    <small>
+                      {l(
+                        "선택 시 ~/.stillflow/knowledge에 분류와 템플릿을 만듭니다. 프로젝트 기준은 폴더 없이도 프로필에 저장됩니다.",
+                        "Adds sections and templates under ~/.stillflow/knowledge. Project guidelines live in a profile and work without this folder.",
+                      )}
+                    </small>
+                  </>
+                )}
                 {!selected.length ? (
                   <b>{l("도구를 하나 이상 선택하세요.", "Select at least one tool.")}</b>
                 ) : selected.length > 1 ? (
@@ -433,38 +485,38 @@ export function Onboarding(
               </>
             ) : (
               <>
-                <div className="sf-example-thread">
-                  <Thread stage="reply" />
-                </div>
+                <small className="demo-caption">
+                  {l(
+                    "예시 · 세션 3개 중 한 곳만 내 차례",
+                    "Sample · One of three sessions needs you",
+                  )}
+                </small>
+                <Sessions l={l} />
                 <h3>{l("분홍 매듭이 내 차례예요.", "A pink knot marks your turn.")}</h3>
                 <p>
                   {l(
-                    "질문과 승인 요청을 찾아 원래 작업 창에서 답하세요. AI 검토나 훅 설치 없이 시작하고 프로젝트 기준은 나중에 만들 수 있어요.",
-                    "Find questions and approvals, then return to the original window to answer. Start without AI reviews or hooks. Set up guidelines later.",
+                    "쓰던 창에서 답하세요. 보드만 열면 학습 훅, AI 검토, 지식 폴더가 필요 없어요.",
+                    "Answer in your original window. The board needs no learning hooks, AI reviews or knowledge folder.",
                   )}
                 </p>
               </>
             )}
-            {mode !== "existing" && (
+            {mode === "board" && (
               <small>
-                {!selected.length
+                {noSources
                   ? l(
-                      "선택한 도구가 없어요. 일을 직접 기록하거나 다른 출처를 연결하세요.",
-                      "No tools selected. Record tasks yourself or connect other sources.",
+                      "표시할 도구를 고르거나 예시로 체험하세요.",
+                      "Choose a tool above or try an example.",
                     )
-                  : selected
-                      .map((t) =>
-                        t === "claude"
-                          ? l(
-                              "Claude는 대기 중인 앱이나 터미널을 열어 그곳에서 답합니다.",
-                              "For Claude, open the waiting app or terminal to answer.",
-                            )
-                          : l(
-                              "Codex는 질문과 선택지를 확인하고 원래 앱이나 터미널에서 답합니다.",
-                              "For Codex, review available questions and choices, then answer in the original app or terminal.",
-                            ),
+                  : orcaSessions
+                    ? l(
+                        "Orca 세션만 연결해도 됩니다. 봇 연결은 별도로 선택하세요.",
+                        "Orca sessions work without a bot. Connect a bot separately if needed.",
                       )
-                      .join(" ")}
+                    : l(
+                        "메뉴 막대에서 내 차례를 열 수 있습니다. 실행 승인은 원래 창에서 하세요.",
+                        "Open Your turn from the menu bar. Approve commands in your original window.",
+                      )}
               </small>
             )}
           </div>
@@ -485,17 +537,6 @@ export function Onboarding(
             </button>
           ) : (
             <>
-              <button
-                className="ag-back"
-                disabled={busy}
-                onClick={() => {
-                  // Native folder selection has a single token shared with SourceForm.
-                  setFolder("");
-                  expand(true);
-                }}
-              >
-                {l("다른 출처 · 기존 폴더", "Other sources & folders")}
-              </button>
               <button className="sf-demo-link" disabled={busy} onClick={() => preview(true)}>
                 {l("예시로 체험하기", "Try an example")}
               </button>
@@ -516,7 +557,9 @@ export function Onboarding(
                 : l("연결 내용 확인", "Review connection")
               : mode === "existing"
                 ? l("기존 봇으로 시작", "Continue with bot")
-                : l("보드 열기", "Open board")}
+                : noSources
+                  ? l("연결 없이 둘러보기", "Explore without sources")
+                  : l("보드 열기", "Open board")}
             <ArrowRight />
           </button>
         </div>

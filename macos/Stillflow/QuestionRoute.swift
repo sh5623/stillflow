@@ -608,6 +608,7 @@ enum QuestionRoute {
     let snapshot = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
     let matches = (snapshot?["rows"] as? [[String: Any]] ?? []).filter { $0["id"] as? String == id }
     guard matches.count == 1, let row = matches.first, row["questionKey"] as? String == questionKey,
+      body["turnKey"] == nil || row["turnKey"] as? String == body["turnKey"] as? String,
       id.hasPrefix("claude:") || row["client"] as? String == "terminal", current()
     else { throw ContinuityError.stale }
     let files = id.hasPrefix("codex:") ? try await sessions.filesForCLI(key) : nil

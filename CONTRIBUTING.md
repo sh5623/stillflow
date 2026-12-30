@@ -24,6 +24,10 @@ For a browser-only preview of manual tasks, run `pnpm --dir web dev`. Native sou
 - The profile store and session helper share `macos/Stillflow/Continuity.swift`. The helper is installed only after confirmation. The native test command runs in an isolated directory.
 - Local AI requests use the collector's agent mode with bounded JSON on stdin. Test doubles must never use a real provider account or send messages.
 
+## Code and artwork
+
+Original Stillflow code is available under the [MIT License](LICENSE). See [NOTICE.md](NOTICE.md) for assets with separate terms. Keep the notices with distributed code. For an independent public build, replace the product name, bundle identifier, Grove wordmarks and icon sources in `web/src/stillflow/assets`, including the SVG used by `macos/Stillflow/Icon.cjs`. Supply your own screenshots and verify the rights to any third-party marks you retain.
+
 ## Before submitting a change
 
 ```sh

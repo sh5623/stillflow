@@ -13,6 +13,7 @@ export const canHandoff = (t: Item) =>
   t.stage !== "reply";
 export type Drafts = Map<string, { body: string; picks: Record<number, number>; result?: string }>;
 type Props = {
+  onVisit?: ((item: Item) => void) | undefined;
   onAccepted?: (item: Item) => void;
   onProgress?: () => void;
   notify?: (message: string) => void;
@@ -176,6 +177,8 @@ function resultLabel(result: Result["threadResult"], done: boolean, l: Localize)
   }
 }
 export function draftKey(t: Item, e?: Entry) {
+  if (t.id.startsWith("codex:") && t.live?.questionKey)
+    return "codex/" + JSON.stringify([t.id, t.live.turnKey, t.live.questionKey]);
   const externalEvent = (e?.replyEvent ?? e?.linkedEvent)?.replace(/\.[0-9]+$/, "");
   return JSON.stringify([
     t.id,
@@ -184,7 +187,16 @@ export function draftKey(t: Item, e?: Entry) {
     t.live?.questions,
   ]);
 }
-export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, onProgress }: Props) {
+export function ReplyPath({
+  item: t,
+  l,
+  entry: e,
+  drafts,
+  notify,
+  onAccepted,
+  onProgress,
+  onVisit,
+}: Props) {
   const key = draftKey(t, e);
   const cached = drafts?.get(key);
   const [localStatus, mark] = useState(cached?.result ?? "");
@@ -421,6 +433,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, on
   const sessionArgs = {
     id: t.id,
     questionKey: t.live?.questionKey,
+    ...(t.live?.turnKey ? { turnKey: t.live.turnKey } : {}),
     project: t.live?.project ?? "",
     client: t.live?.client ?? "",
   };
@@ -438,7 +451,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, on
     return () => {
       active = false;
     };
-  }, [t.id, t.live?.questionKey, t.live?.project, target?.kind]);
+  }, [t.id, t.live?.questionKey, t.live?.turnKey, t.live?.project, target?.kind]);
   const hosts: Record<string, string> = {
     iterm: "iTerm2",
     terminal: "Terminal",
@@ -495,8 +508,10 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, on
       if (slack && (result === "slack" || result === "browser")) {
         if (copyOnOpen) copied("ok");
         set(result);
-      } else if (result === true) set(orca ? "opened" : "ready");
-      else if (
+      } else if (result === true) {
+        if (terminal) onVisit?.(t);
+        set(orca ? "opened" : "ready");
+      } else if (
         result === "background" ||
         result === "multiple" ||
         result === "unconfirmed" ||
@@ -594,8 +609,45 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, on
       </section>
     );
   }
+  const primaryWindow = terminal || target?.kind === "codex" || target?.kind === "orca";
+  const windowButton = canOpen && !slack && !t.live?.slackOnly && (
+    <button
+      type="button"
+      className={direct ? "sf-soft" : "sf-solid"}
+      disabled={state === "working"}
+      aria-busy={state === "working"}
+      onClick={() => void open()}
+    >
+      {state === "working"
+        ? orca
+          ? l("Orca로 이동 중…", "Opening Orca…")
+          : l("창 여는 중…", "Opening…")
+        : copyOnOpen
+          ? l(
+              "복사 후 " + openTitle,
+              "Copy and " + openTitle.charAt(0).toLowerCase() + openTitle.slice(1),
+            )
+          : openTitle}
+      <ArrowUpRight />
+    </button>
+  );
   return (
     <>
+      {primaryWindow && windowButton && (
+        <div className="sf-window-action">
+          {windowButton}
+          {onVisit && (
+            <small>
+              {l("이번 응답이 끝나면 결과 확인에 표시해요.", "This turn will return in Results.")}
+            </small>
+          )}
+          {navigation && (
+            <small className="sf-navigation" role={state === "opened" ? "status" : "alert"}>
+              {navigation}
+            </small>
+          )}
+        </div>
+      )}
       {!approval && prompts.length > 0 && (
         <div className="sf-decision-list">
           {prompts.map((q, i) => (
@@ -1025,7 +1077,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, on
             )}
           </small>
         )}
-        {canOpen && !slack && navigation && (
+        {!primaryWindow && canOpen && !slack && navigation && (
           <small className="sf-navigation" role={state === "opened" ? "status" : "alert"}>
             {navigation}
           </small>
@@ -1033,27 +1085,7 @@ export function ReplyPath({ item: t, l, entry: e, drafts, notify, onAccepted, on
         {!slack && !review && !finished && (target?.kind === "job" || automation) && (
           <FindOriginal id={t.id} stamp={t.live?.questionKey} l={l} />
         )}
-        {canOpen && !slack && !t.live?.slackOnly && (
-          <button
-            type="button"
-            className={direct ? "sf-soft" : "sf-solid"}
-            disabled={state === "working"}
-            aria-busy={state === "working"}
-            onClick={() => void open()}
-          >
-            {state === "working"
-              ? orca
-                ? l("Orca로 이동 중…", "Opening Orca…")
-                : l("창 여는 중…", "Opening…")
-              : copyOnOpen
-                ? l(
-                    "복사 후 " + openTitle,
-                    "Copy and " + openTitle.charAt(0).toLowerCase() + openTitle.slice(1),
-                  )
-                : openTitle}
-            <ArrowUpRight />
-          </button>
-        )}
+        {!primaryWindow && windowButton}
         {!review && !slack && <SlackLinks item={t} l={l} />}
         {!target && !t.links.length && (
           <small>

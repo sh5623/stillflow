@@ -27,7 +27,8 @@ struct PendingWork {
     let rows: [Item]?
     let unavailable: [String]
     let limited: Bool?
-    static let empty = Source(entries: [], rows: [], unavailable: [], limited: false)
+    let orcaLimited: Bool?
+    static let empty = Source(entries: [], rows: [], unavailable: [], limited: false, orcaLimited: false)
   }
   struct Manual: Decodable {
     let tasks: [Item]
@@ -41,14 +42,19 @@ struct PendingWork {
     var count: Int { Set(pending.keys.map { $0.components(separatedBy: "|").first! }).count }
   }
   var groups = [Feed: Group]()
+  let partial: Bool
   init(pulse: Source?, snapshot: Source?, book: Data?, personal: Bool = true) {
+    partial = pulse == nil || pulse?.limited == true || pulse?.unavailable.isEmpty == false
+      || snapshot == nil || snapshot?.unavailable.isEmpty == false
+    // Codex file coverage is not a reason to mute other providers.
+    let orcaLimited = pulse?.orcaLimited ?? pulse?.limited ?? false
     for source in Feed.allCases { groups[source] = Group() }
     for (label, feed) in [
       ("claude", Feed.claude), ("codex", .codex), ("orca", .orca), ("agent", .agent),
     ] {
       groups[feed]?.reliable =
         pulse != nil && pulse?.unavailable.contains(label) == false
-        && (pulse?.limited != true || (feed != .agent && feed != .orca))
+        && (!orcaLimited || (feed != .agent && feed != .orca))
     }
     groups[.interviews]?.reliable =
       snapshot != nil

@@ -124,6 +124,7 @@ export function DecisionContext({ item, entry, index, l, open }: Props) {
   for (const t of item.details) field(l("업무 기록", "Task record"), t);
   for (const b of trace?.branches ?? []) field(l("작업 보고", "Worker report"), b.report);
   if (structured && entry?.question) field(l("질문 원문", "Original question"), entry.question);
+  if (structured && !lead && !fields.length && !hasFile && !inspectGoal) return null;
   return (
     <section className="sf-context">
       {lead && lead !== item.title ? (

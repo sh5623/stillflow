@@ -86,6 +86,7 @@ function Card({
 }
 export function RecentAnswers({ rows, select, l }: Common) {
   const active = rows.filter((o) => o.state !== "checked" && o.state !== "later");
+  const ready = active.filter((r) => r.state !== "working");
   if (!rows.length) return null;
   return (
     <section className="outcome-recent">
@@ -94,10 +95,10 @@ export function RecentAnswers({ rows, select, l }: Common) {
         {active.some((r) => r.answer || r.item.task?.answer)
           ? l("방금 답한 일", "Recent replies")
           : l("결과 확인", "Review results")}
-        <span>{active.length}</span>
+        <span>{ready.length}</span>
         <ArrowRight />
       </button>
-      {active.slice(0, 1).map((r) => (
+      {(ready.length ? ready : active).slice(0, 1).map((r) => (
         <Card key={r.key} row={r} l={l} select={select} />
       ))}
     </section>
@@ -225,6 +226,124 @@ function Evidence({ l, result, blocked }: { l: Localize; result: string; blocked
   );
 }
 
+function LocalDecision({
+  row,
+  hub,
+  l,
+  manage,
+}: Pick<Props, "hub" | "l" | "manage"> & { row: Outcome }) {
+  const [phrase, write] = useState("");
+  const [folder, select] = useState<{ token: string; name: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, remember] = useState<{ id: string; record: string }>();
+  const [copied, copy] = useState(false);
+  async function pick() {
+    setBusy(true);
+    setError("");
+    const result = await hub.dispatch({ op: "choose", localDecision: true });
+    if (result.ok && result.token && result.project)
+      select({ token: result.token, name: result.project });
+    else if (result.error !== "cancelled")
+      setError(l("프로젝트 폴더를 다시 선택하세요.", "Choose the project folder again."));
+    setBusy(false);
+  }
+  async function save() {
+    if (!folder || busy || !phrase.trim()) return;
+    setBusy(true);
+    setError("");
+    const response = await hub.dispatch({
+      op: "saveLocalDecision",
+      approved: true,
+      token: folder.token,
+      provider: row.item.live?.sources.includes("codex") ? "codex" : "claude",
+      text: phrase.trim(),
+      source: row.key,
+    });
+    if (response.ok && response.selected && response.reviewRecord)
+      remember({ id: response.selected, record: response.reviewRecord });
+    else
+      setError(
+        response.error === "projectTaken" || response.error === "busy"
+          ? l(
+              "이미 연결된 프로젝트이거나 같은 후보가 있어요. 기존 기준에서 검토하세요.",
+              "Check the existing project or pending guideline before continuing.",
+            )
+          : l(
+              "저장하지 못했어요. 폴더와 담당 범위를 확인하세요.",
+              "Could not save. Check the folder and its manager.",
+            ),
+      );
+    setBusy(false);
+  }
+  if (saved)
+    return (
+      <div className="outcome-stack">
+        <strong>{l("이 Mac에 저장됨 · 자동 전달 꺼짐", "Saved on this Mac · Sharing off")}</strong>
+        <p>{phrase}</p>
+        <div className="sf-actions">
+          <button
+            className="sf-soft"
+            onClick={async () => {
+              try {
+                copy(await request<boolean>("copyReply", { text: phrase.trim() }));
+              } catch {
+                setError(l("복사하지 못했어요.", "Could not copy."));
+              }
+            }}
+          >
+            {copied ? l("복사됨", "Copied") : l("기준 복사", "Copy guideline")}
+          </button>
+          <button className="sf-soft" onClick={() => manage({ ...saved, tab: "review" })}>
+            {l("기준과 전달 설정", "Guideline and delivery settings")}
+          </button>
+        </div>
+        {error && <small role="alert">{error}</small>}
+      </div>
+    );
+  return (
+    <details className="outcome-proof">
+      <summary>
+        <NotebookPen />
+        {l("이 Mac에 결정 남기기", "Save a local decision")}
+      </summary>
+      <div className="outcome-stack">
+        <small>
+          {l(
+            "폴더는 적용할 프로젝트만 구분합니다. AI 호출이나 훅 설치 없이 이 Mac에만 보관해요.",
+            "The folder identifies the project. Saving stays on this Mac without AI calls or hooks.",
+          )}
+        </small>
+        <button disabled={busy} className="sf-soft" onClick={() => void pick()}>
+          <FolderOpen />
+          {folder?.name ?? l("프로젝트 폴더 선택", "Choose project folder")}
+        </button>
+        <label>
+          {l("다음에도 쓸 결정", "Decision to keep")}
+          <textarea
+            rows={2}
+            maxLength={400}
+            value={phrase}
+            disabled={busy}
+            onChange={(e) => write(e.target.value)}
+            placeholder={l(
+              "같은 키와 내용이면 기존 주문을 반환한다.",
+              "Return the existing order for identical retries.",
+            )}
+          />
+        </label>
+        <button
+          className="sf-solid"
+          disabled={busy || !folder || !phrase.trim()}
+          onClick={() => void save()}
+        >
+          {l("로컬 기준으로 저장", "Save on this Mac")}
+        </button>
+        {error && <small role="alert">{error}</small>}
+      </div>
+    </details>
+  );
+}
 function Guideline({
   row,
   l,
@@ -280,12 +399,20 @@ function Guideline({
           <strong>{l("결과를 확인했어요", "Result reviewed")}</strong>
           <p>
             {l(
-              "이 일에만 적용했습니다. 다음 세션에 남길 판단만 따로 검토하세요.",
-              "This applies once. Review any guideline separately before sharing it.",
+              "확인만으로는 다음 세션에 전달되지 않아요. 반복할 판단만 기준으로 남기세요.",
+              "Reviewing a result does not share it. Keep only decisions you want to reuse.",
             )}
           </p>
         </div>
       </div>
+      {desktop &&
+        row.item.space === "work" &&
+        !hub.error &&
+        !hub.state.managerHold &&
+        !hub.state.unreadable &&
+        !hub.state.profiles.some((profile) => profile.provider === "orca" && !profile.project) && (
+          <LocalDecision row={row} hub={hub} l={l} manage={manage} />
+        )}
       {choices.length > 0 && row.item.space === "work" && (
         <details className="outcome-proof">
           <summary>
@@ -342,7 +469,7 @@ function Guideline({
                     <input
                       value={scope}
                       onChange={(e) => setScope(e.target.value)}
-                      placeholder={l("외부 공유본", "Shared copies")}
+                      placeholder={l("주문 생성 API", "Order creation API")}
                     />
                   </label>
                   <label>
@@ -350,7 +477,7 @@ function Guideline({
                     <input
                       value={except}
                       onChange={(e) => setExcept(e.target.value)}
-                      placeholder={l("내부 원본", "Internal originals")}
+                      placeholder={l("요청 내용이 바뀐 경우", "Changed payload")}
                     />
                   </label>
                 </div>
@@ -388,6 +515,56 @@ function Guideline({
   );
 }
 
+function OriginalTurn({ row, l }: { row: Outcome; l: Localize }) {
+  const [status, setStatus] = useState<"idle" | "opening" | "failed">("idle");
+  async function open() {
+    setStatus("opening");
+    try {
+      const ok = await request<boolean>("openResult", { id: row.item.id, turnKey: row.key });
+      setStatus(ok === true ? "idle" : "failed");
+    } catch {
+      setStatus("failed");
+    }
+  }
+  return (
+    <div className="outcome-stack">
+      <div className="outcome-receipt">
+        <FileText />
+        <div>
+          <strong>
+            {row.item.stage === "issue"
+              ? l("작업이 중단됐어요", "The turn stopped")
+              : l("응답이 끝났어요", "Turn ended")}
+          </strong>
+          <p>
+            {l(
+              "원래 터미널에서 변경 내용과 테스트 결과를 확인하세요. 답변 본문은 저장하지 않았어요.",
+              "Check the changes and tests in the original terminal. Your reply was not saved.",
+            )}
+          </p>
+        </div>
+      </div>
+      <div className="sf-actions">
+        <button
+          className="sf-soft"
+          disabled={status === "opening" || row.offline}
+          onClick={() => void open()}
+        >
+          <Link2 />
+          {l("결과 원문 보기", "Open original result")}
+        </button>
+        {status === "failed" && (
+          <small role="alert">
+            {l(
+              "같은 응답의 창을 확인할 수 없어요. Codex CLI에서 직접 확인하세요.",
+              "Could not verify that turn’s window. Check Codex CLI directly.",
+            )}
+          </small>
+        )}
+      </div>
+    </div>
+  );
+}
 function ReviewDetail({ row, ...p }: Props & { row: Outcome }) {
   const { l, hub, save, open, handoff, manage, readOnly, busy } = p;
   const [mode, setMode] = useState<"review" | "handoff" | "later">("review");
@@ -396,15 +573,22 @@ function ReviewDetail({ row, ...p }: Props & { row: Outcome }) {
     [condition, setCondition] = useState("");
   const [copy, copied] = useState("");
   const item = row.item;
-  const connected = hub.state.profiles.flatMap((profile) =>
-    profile.botManaged || profile.provider === "orca"
+  const returning = !!item.live?.turnKey && item.live.turnKey === row.key;
+  const clock = (at: number) =>
+    new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const connected =
+    hub.error || hub.state.managerHold || item.space === "personal"
       ? []
-      : rulesOf(profile)
-          .filter(
-            (r) => r.sessions.includes(item.id.replace(":", "/")) || r.origins.includes(row.key),
-          )
-          .map((r) => ({ profile, r })),
-  );
+      : hub.state.profiles.flatMap((profile) =>
+          profile.botManaged || profile.provider === "orca"
+            ? []
+            : rulesOf(profile)
+                .filter(
+                  (r) =>
+                    r.sessions.includes(item.id.replace(":", "/")) || r.origins.includes(row.key),
+                )
+                .map((r) => ({ profile, r })),
+        );
   const payload = [
     [l("결정", "Decision"), decision],
     [l("남은 일", "Next step"), remaining],
@@ -430,22 +614,27 @@ function ReviewDetail({ row, ...p }: Props & { row: Outcome }) {
       <div className="outcome-path" aria-label={l("업무 경과", "Task history")}>
         <span>
           <MessageSquareReply />
-          {row.answer
-            ? l("답변", "Reply") + " " + updatedTime(row.answer.at, p.now)
-            : l("시작", "Start") + " " + updatedTime(item.start, p.now)}
+          {row.openedAt
+            ? l("창 열기 ", "Opened ") + clock(row.openedAt)
+            : row.answer
+              ? l("답변", "Reply") + " " + updatedTime(row.answer.at, p.now)
+              : l("시작", "Start") + " " + updatedTime(item.start, p.now)}
         </span>
         <ArrowRight />
         <span className={row.state === "attention" ? "issue" : ""}>
           <GitBranch />
-          {item.stage === "done"
-            ? l("원본 종료", "Source ended")
-            : item.stage === "reply"
-              ? l("질문 열림", "Open question")
-              : item.stage === "issue"
-                ? l("중단", "Stopped")
-                : item.stage === "waiting"
-                  ? l("대기", "Waiting")
-                  : l("진행 중", "In progress")}
+          {returning
+            ? (item.stage === "issue" ? l("중단 ", "Stopped ") : l("응답 종료 ", "Turn ended ")) +
+              clock(row.at)
+            : item.stage === "done"
+              ? l("원본 종료", "Source ended")
+              : item.stage === "reply"
+                ? l("질문 열림", "Open question")
+                : item.stage === "issue"
+                  ? l("중단", "Stopped")
+                  : item.stage === "waiting"
+                    ? l("대기", "Waiting")
+                    : l("진행 중", "In progress")}
         </span>
         <ArrowRight />
         <span className="outcome-end">
@@ -489,33 +678,45 @@ function ReviewDetail({ row, ...p }: Props & { row: Outcome }) {
           )}
         </details>
       )}
-      <div className="outcome-compare">
-        <section>
-          <small>
-            {item.task?.answer
-              ? l("내 답변", "My reply")
-              : l("원래 요청과 조건", "Request or criterion")}
-          </small>
-          <p>
-            {row.original ||
-              l("원문은 연결된 업무에서 확인하세요.", "See the original task for context.")}
-          </p>
-        </section>
-        <ArrowRight />
-        <section data-state={row.state}>
-          <small>
-            {row.related
-              ? l("관련 업무의 최신 상태", "Latest task status")
-              : l("최근 결과", "Latest result")}
-          </small>
-          <p>{row.headline}</p>
-          {row.evidence
-            .filter((s) => s !== row.headline)
-            .map((e, i) => (
-              <p key={i}>{e}</p>
-            ))}
-        </section>
-      </div>
+      {returning ? (
+        <OriginalTurn row={row} l={l} />
+      ) : (
+        <div className="outcome-compare">
+          <section>
+            <small>
+              {item.task?.answer
+                ? l("내 답변", "My reply")
+                : l("원래 요청과 조건", "Request or criterion")}
+            </small>
+            <p>
+              {row.original ||
+                l("원문은 연결된 업무에서 확인하세요.", "See the original task for context.")}
+            </p>
+          </section>
+          <ArrowRight />
+          <section data-state={row.state}>
+            <small>
+              {row.related
+                ? l("관련 업무의 최신 상태", "Latest task status")
+                : l("최근 결과", "Latest result")}
+            </small>
+            <p>{row.headline}</p>
+            {row.evidence
+              .filter((s) => s !== row.headline)
+              .map((e, i) => (
+                <p key={i}>{e}</p>
+              ))}
+          </section>
+        </div>
+      )}
+      {connected.length > 0 && (
+        <small className="sf-note">
+          {l(
+            "결과가 기준과 맞았나요? 기준을 열어 실제 사용을 확인하거나 예외를 반영하세요.",
+            "Did the result follow the guideline? Open it to confirm use or refine an exception.",
+          )}
+        </small>
+      )}
       {connected.map(({ profile, r }) => (
         <button
           key={r.id}
@@ -691,7 +892,53 @@ export function OutcomeDesk(p: Props) {
           </section>
         ))}
       </aside>
-      {row ? (
+      {row?.detached ? (
+        <article className="outcome-detail">
+          <div className="outcome-heading">
+            <small>{l("미룬 결과", "Deferred review")}</small>
+          </div>
+          <h2>{row.item.title}</h2>
+          <div className="outcome-receipt">
+            <TriangleAlert />
+            <div>
+              <strong>{l("원래 응답을 확인할 수 없어요", "Original turn unavailable")}</strong>
+              <p>
+                {l(
+                  "다른 응답이 시작됐거나 출처가 끊겼을 수 있어요. 새 응답으로 바꾸지 않고 이 기록을 남겨 두었습니다.",
+                  "The session may have moved on or disconnected. This reminder still refers to the original turn.",
+                )}
+              </p>
+            </div>
+          </div>
+          {row.state === "later" && (
+            <p>
+              {l("다시 확인 · ", "Review after · ")}
+              {new Date(row.mark!.until!).toLocaleString()}
+            </p>
+          )}
+          <div className="sf-actions">
+            {row.state === "later" && (
+              <button
+                disabled={p.busy || p.readOnly}
+                className="sf-soft"
+                onClick={() => p.save(row, "open")}
+              >
+                {l("지금 확인", "Review now")}
+              </button>
+            )}
+            <button
+              disabled={p.busy || p.readOnly}
+              className="sf-soft"
+              onClick={() => p.save(row, "later", Date.now() + 3600000)}
+            >
+              {l("1시간 후", "In 1 hour")}
+            </button>
+            <button disabled={p.busy || p.readOnly} onClick={() => p.save(row, "checked")}>
+              {l("목록에서 정리", "Dismiss reminder")}
+            </button>
+          </div>
+        </article>
+      ) : row ? (
         <ReviewDetail
           {...p}
           row={row}
@@ -707,8 +954,8 @@ export function OutcomeDesk(p: Props) {
           <h2>{l("표시할 결과가 없어요", "No matching results")}</h2>
           <p>
             {l(
-              "보드의 업무 상세에서 ‘결과 추적’을 선택하세요. 연결이 끊긴 출처는 다시 연결한 뒤 확인하세요.",
-              "Track a result from a task on the board. Reconnect unavailable sources to check again.",
+              "업무 상세에서 ‘결과 추적’을 선택하세요. 자동 추적이 켜져 있으면 원래 창으로 이동한 Codex CLI 질문도 해당 응답이 끝난 뒤 표시됩니다.",
+              "Track a result from a task. With automatic tracking on, Codex CLI questions opened from Stillflow return here when that turn ends.",
             )}
           </p>
           <button className="sf-soft" onClick={back}>

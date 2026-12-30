@@ -7,7 +7,7 @@ use super::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -17,6 +17,22 @@ use std::{
 const DAY: i64 = 86_400_000;
 const WINDOW: u64 = 4 * 1024 * 1024;
 const RECORD: usize = 128 * 1024;
+const MAX_FILES: usize = 48;
+const RECENT: i64 = 6 * 3_600_000;
+
+#[derive(Default, Debug, Serialize)]
+pub(super) struct Coverage {
+    inspected: usize,
+    excluded: usize,
+    unreadable: usize,
+    unresolved: usize,
+}
+impl Coverage {
+    pub(super) fn partial(&self) -> bool {
+        self.excluded + self.unreadable + self.unresolved > 0
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Cursor {
     #[serde(default)]
@@ -32,6 +48,11 @@ pub(super) struct Cursor {
     started: i64,
     state: String,
     turn: Option<String>,
+    // Distinguish successive questions even if one opens and closes between polls.
+    #[serde(default)]
+    ask_epoch: u64,
+    #[serde(default)]
+    ended: Option<i64>,
     project: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending: Vec<Pending>,
@@ -92,20 +113,32 @@ fn collect_files(
     depth: usize,
     now: i64,
     files: &mut Vec<(i64, PathBuf)>,
+    coverage: &mut Coverage,
 ) -> io::Result<()> {
-    for entry in fs::read_dir(dir)?.flatten() {
-        let Ok(typ) = entry.file_type() else { continue };
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else {
+            coverage.unreadable += 1;
+            continue;
+        };
+        let Ok(typ) = entry.file_type() else {
+            coverage.unreadable += 1;
+            continue;
+        };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if depth > 0 {
-            if typ.is_dir() && name.len() <= 4 && name.bytes().all(|b| b.is_ascii_digit()) {
-                let _ = collect_files(&entry.path(), depth - 1, now, files);
+            if typ.is_dir()
+                && name.len() <= 4
+                && name.bytes().all(|b| b.is_ascii_digit())
+                && collect_files(&entry.path(), depth - 1, now, files, coverage).is_err()
+            {
+                coverage.unreadable += 1;
             }
-        } else if typ.is_file()
-            && name.starts_with("rollout-")
-            && name.ends_with(".jsonl")
-            && let Ok(m) = entry.metadata()
-        {
+        } else if typ.is_file() && name.starts_with("rollout-") && name.ends_with(".jsonl") {
+            let Ok(m) = entry.metadata() else {
+                coverage.unreadable += 1;
+                continue;
+            };
             let at = m.mtime() * 1000 + m.mtime_nsec() / 1_000_000;
             if (now - 2 * DAY..=now + 300_000).contains(&at) {
                 files.push((at, entry.path()))
@@ -132,6 +165,9 @@ fn structured_input(c: &mut Cursor, p: &Value) {
             let Some(questions) = args["questions"].as_array() else {
                 return;
             };
+            if !c.pending.iter().any(|x| x.call == call) {
+                c.ask_epoch += 1;
+            }
             // Do not display or cache a secret prompt. A synchronous call is
             // answered by its tool result, unlike an async acknowledgement.
             if questions
@@ -262,16 +298,27 @@ fn record(c: &mut Cursor, line: &[u8], at: i64) {
     match p["type"].as_str().unwrap_or_default() {
         "task_started" | "turn_started" => {
             c.turn = turn.filter(|x| valid_id(x)).map(String::from);
+            c.ask_epoch = 0;
+            c.ended = None;
             c.approval = false;
             c.pending.clear();
             c.started = time;
             c.state = "running".into()
         }
         _ if c.turn.is_some() && turn.is_some() && c.turn.as_deref() != turn => {}
-        "task_complete" | "turn_complete" | "turn_completed" => c.state = "done".into(),
-        "turn_aborted" | "task_aborted" | "turn_failed" => c.state = "issue".into(),
+        "task_complete" | "turn_complete" | "turn_completed" => {
+            c.state = "done".into();
+            c.ended = turn.filter(|t| Some(*t) == c.turn.as_deref()).map(|_| time);
+        }
+        "turn_aborted" | "task_aborted" | "turn_failed" => {
+            c.state = "issue".into();
+            c.ended = turn.filter(|t| Some(*t) == c.turn.as_deref()).map(|_| time);
+        }
         "request_user_input" | "exec_approval_request" | "apply_patch_approval_request" => {
             c.approval = p["type"] != "request_user_input";
+            if c.approval {
+                c.ask_epoch += 1;
+            }
             c.state = "reply".into()
         }
         "user_message" | "item_started" | "item_completed"
@@ -338,6 +385,8 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
             started: 0,
             updated: at,
             turn: None,
+            ask_epoch: 0,
+            ended: None,
             pending: vec![],
             state: String::new(),
             project,
@@ -355,6 +404,8 @@ fn read(path: &Path, at: i64, previous: &HashMap<u64, Cursor>) -> io::Result<Cur
         end += line.len() as u64;
         if index == 0 && begin != cursor.offset {
             cursor.turn = None;
+            cursor.ask_epoch = 0;
+            cursor.ended = None;
             cursor.state.clear();
             cursor.pending.clear();
             cursor.started = 0;
@@ -370,23 +421,43 @@ pub(super) fn scan(
     root: &Path,
     old: Vec<Cursor>,
     now: i64,
-) -> io::Result<(Vec<Session>, Vec<Cursor>)> {
+    waits: &mut HashSet<String>,
+) -> io::Result<(Vec<Session>, Vec<Cursor>, Coverage)> {
     let dir = root.join("sessions");
     if !fs::symlink_metadata(&dir)?.is_dir() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut files = Vec::new();
-    collect_files(&dir, 3, now, &mut files)?;
+    let mut coverage = Coverage::default();
+    collect_files(&dir, 3, now, &mut files, &mut coverage)?;
+    coverage.excluded = files.len().saturating_sub(MAX_FILES);
+    for c in &old {
+        if !c.pending.is_empty() || c.state == "reply" {
+            waits.insert(c.id.clone());
+        }
+    }
     files.sort_by_key(|v| std::cmp::Reverse(v.0));
     let old = old.into_iter().map(|c| (c.inode, c)).collect();
     let names = index(root);
     let mut out = Vec::new();
     let mut cursors = Vec::new();
-    for (at, path) in files.into_iter().take(48) {
+    for (at, path) in files.into_iter().take(MAX_FILES) {
         let Ok(c) = read(&path, at, &old) else {
+            coverage.unreadable += 1;
             continue;
         };
-        if !c.state.is_empty() && now - at <= 6 * 3_600_000 {
+        if now - at > RECENT {
+            coverage.excluded += 1;
+            if !c.pending.is_empty() || c.state == "reply" {
+                waits.insert(c.id.clone());
+            } else if matches!(c.state.as_str(), "done" | "issue") {
+                waits.remove(&c.id);
+            }
+            continue;
+        }
+        coverage.inspected += 1;
+        if !c.state.is_empty() {
+            waits.remove(&c.id);
             let state = if !c.pending.is_empty() {
                 "reply"
             } else if c.state == "running" && now - at > 15 * 60_000 {
@@ -418,13 +489,64 @@ pub(super) fn scan(
         }
         cursors.push(c)
     }
-    Ok((out, cursors))
+    coverage.unresolved = waits.len();
+    Ok((out, cursors, coverage))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn report_scan_limits_and_preserve_only_missing_wait_id_until_resolved() {
+        use std::time::{Duration, SystemTime};
+        let root = std::env::temp_dir().join(format!(
+            "sf-coverage-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_micros()
+        ));
+        let dir = root.join("sessions/2026/12/27");
+        fs::create_dir_all(&dir).unwrap();
+        let make = |id: &str, state: &str, seconds: u64| {
+            let f = dir.join(format!("rollout-{id}.jsonl"));
+            let head = json!({"type":"session_meta","payload":{"id":id,"source":"cli","cwd":"/demo/orders"}});
+            let ev = json!({"type":"event_msg","payload":{"type":state}});
+            fs::write(&f, format!("{head}\n{ev}\n")).unwrap();
+            File::open(&f)
+                .unwrap()
+                .set_modified(SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+            f
+        };
+        let mut lost = HashSet::new();
+        let now = chrono::Utc::now().timestamp_millis();
+        let f = make("waiting", "request_user_input", 6 * 3600 + 10);
+        let (rows, _, report) = scan(&root, vec![], now, &mut lost).unwrap();
+        assert!(rows.is_empty() && report.partial());
+        assert_eq!((report.excluded, report.unresolved), (1, 1));
+        make("waiting", "request_user_input", 300);
+        let (rows, old, report) = scan(&root, vec![], now, &mut lost).unwrap();
+        assert_eq!(rows[0].state, "reply");
+        assert!(!report.partial());
+        for n in 0..48 {
+            make(&format!("s{n}"), "task_started", 5);
+        }
+        let (_, old, report) = scan(&root, old, now, &mut lost).unwrap();
+        assert_eq!(
+            (report.inspected, report.excluded, report.unresolved),
+            (48, 1, 1)
+        );
+        fs::remove_file(f).unwrap();
+        let (_, old, report) = scan(&root, old, now, &mut lost).unwrap();
+        assert_eq!((report.excluded, report.unresolved), (0, 1));
+        make("waiting", "task_complete", 0);
+        let (_, _, report) = scan(&root, old, now, &mut lost).unwrap();
+        assert_eq!(report.unresolved, 0);
+        fs::write(dir.join("rollout-bad.jsonl"), "broken").unwrap();
+        let (_, _, report) = scan(&root, vec![], now, &mut lost).unwrap();
+        assert_eq!(report.unreadable, 1);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn asynchronous_questions_survive_activity_and_clear_by_call_and_index() {
         let mut cursor = Cursor {
@@ -438,6 +560,8 @@ mod tests {
             started: 1,
             state: "running".into(),
             turn: None,
+            ask_epoch: 0,
+            ended: None,
             project: "shop".into(),
             pending: vec![],
         };
@@ -461,6 +585,7 @@ mod tests {
         };
         response(&mut cursor, ask("call_a"));
         response(&mut cursor, ask("call_a"));
+        assert_eq!(cursor.ask_epoch, 1);
         response(
             &mut cursor,
             json!({"type":"function_call_output","call_id":"call_a","output":json!({"accepted":true}).to_string()}),
@@ -492,6 +617,7 @@ mod tests {
         response(&mut cursor, answer("call_a", 0));
         assert!(cursor.pending.is_empty());
         response(&mut cursor, ask("call_b"));
+        assert_eq!(cursor.ask_epoch, 2);
         response(
             &mut cursor,
             json!({"type":"function_call_output","call_id":"call_b","output":json!({"accepted":false}).to_string()}),
@@ -522,12 +648,12 @@ mod tests {
             let prose = json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"Are you sure? request_user_input"}]}});
             let events = format!("{head}\n{prose}\n{ask}\n{}\n", output("other"));
             fs::write(&file, &events).unwrap();
-            let (rows, c) = scan(&root, vec![], now).unwrap();
+            let (rows, c, _) = scan(&root, vec![], now, &mut HashSet::new()).unwrap();
             assert_eq!(rows[0].state, "reply");
             assert_eq!(rows[0].questions[0].options, ["Oui", "Non"]);
             assert_eq!(rows[0].questions.len(), 1);
             fs::write(&file, format!("{events}{}\n", output("call_a"))).unwrap();
-            let (rows, c) = scan(&root, c, now + 1000).unwrap();
+            let (rows, c, _) = scan(&root, c, now + 1000, &mut HashSet::new()).unwrap();
             assert_eq!(rows[0].state, "running");
             assert!(rows[0].questions.is_empty());
             let mut secret = ask.clone();
@@ -535,7 +661,8 @@ mod tests {
                 json!({"questions":[{"question":"private prompt","isSecret":true}]}).to_string()
             );
             fs::write(&file, format!("{head}\n{secret}\n")).unwrap();
-            let (restricted, hidden) = scan(&root, vec![], now + 1000).unwrap();
+            let (restricted, hidden, _) =
+                scan(&root, vec![], now + 1000, &mut HashSet::new()).unwrap();
             assert!(restricted[0].approval && restricted[0].questions.is_empty());
             assert!(
                 !serde_json::to_string(&hidden)
@@ -572,17 +699,20 @@ mod tests {
         )
         .unwrap();
         let now = chrono::Utc::now().timestamp_millis();
-        let (rows, c) = scan(&root, vec![], now).unwrap();
+        let (rows, c, _) = scan(&root, vec![], now, &mut HashSet::new()).unwrap();
         assert_eq!(rows[0].state, "reply");
         assert_eq!(rows[0].project, "project");
         assert!(!serde_json::to_string(&c).unwrap().contains("private"));
         use std::io::Write;
         let mut f = OpenOptions::new().append(true).open(&file).unwrap();
         writeln!(f, "{}", &event("task_complete", "a")[1..]).unwrap();
-        let (rows, c) = scan(&root, c, now + 500).unwrap();
+        let (rows, c, _) = scan(&root, c, now + 500, &mut HashSet::new()).unwrap();
         assert_eq!(rows[0].state, "done");
+        assert!(c[0].ended.is_some());
         writeln!(f, "{}", event("task_started", "c")).unwrap();
-        assert_eq!(scan(&root, c, now + 1000).unwrap().0[0].state, "running");
+        let (rows, c, _) = scan(&root, c, now + 1000, &mut HashSet::new()).unwrap();
+        assert_eq!(rows[0].state, "running");
+        assert_eq!(c[0].ended, None);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

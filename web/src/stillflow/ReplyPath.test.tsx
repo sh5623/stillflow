@@ -204,7 +204,7 @@ it("copies and opens a matched window without passing any input to the terminal"
     expect(node.textContent).toContain("tmux");
     await act(async () => node.querySelector<HTMLButtonElement>(".sf-options button")!.click());
     await act(async () =>
-      node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!.click(),
+      node.querySelector<HTMLButtonElement>(".sf-window-action .sf-solid")!.click(),
     );
     expect(mocked.mock.calls.map((args) => args[0])).toEqual([
       "sessionHost",
@@ -323,7 +323,7 @@ it("explains navigation failures, guards repeated clicks and supports retry with
   };
   try {
     await act(async () => root.render(<ReplyPath l={l} item={question} />));
-    const button = node.querySelector<HTMLButtonElement>(".sf-reply-path .sf-solid")!;
+    const button = node.querySelector<HTMLButtonElement>(".sf-window-action .sf-solid")!;
     expect(button.textContent).toContain("Open session in Orca");
     let finish!: (result: string) => void;
     mocked.mockReturnValueOnce(

@@ -16,6 +16,7 @@ import {
   type Outcome,
 } from "./results";
 import { OutcomeDesk, RecentAnswers } from "./OutcomeDesk";
+import { canFollow, useFollowTurns } from "./followTurns";
 
 import { InterviewRound, groupInterviews } from "./InterviewRound";
 import { NotificationSettings } from "./NotificationSettings";
@@ -54,7 +55,7 @@ import { useMotion } from "@/features/flow/useMotion";
 import { queryClient } from "@/lib/query-client";
 
 import { Agent } from "./Agent";
-import { ReplyPath, canHandoff, SlackLinks, answerable, linkedThread } from "./ReplyPath";
+import { ReplyPath, canHandoff, SlackLinks, answerable, linkedThread, draftKey } from "./ReplyPath";
 import { RecordStatusBadge } from "./DeliveryStatus";
 import { providerName, sourceRecipient } from "./continuity";
 import { LearningDialog, lessonPrompt, reviewQueue, emptySeed, type Seed } from "./Learning";
@@ -293,7 +294,7 @@ function Board({
   const { contact, issue: managerIssue } = managerHeader(hub.state, presence.identity);
   const agentLabel = contact
     ? contact.name + l(" · 기준과 전달", " · Rules & delivery")
-    : l("agent 관리", "Manage agent");
+    : l("프로젝트 담당 설정", "Project managers");
   const candidates = hub.state.profiles.flatMap((p) =>
     [
       ...pendingOf(p),
@@ -392,6 +393,27 @@ function Board({
     )
     .map((t) => applyAcceptance(t, releases.get(t.id)));
   const filtered = filter ? visible.filter((t) => t.live?.sources.includes(filter)) : visible;
+  // Disambiguate the board and inbox only. Do not change source titles or
+  // propagate an excerpt to notifications, knowledge, or a handoff.
+  const sessionLabelsForDisplay = new Map<string, string>();
+  const sameNames = new Map<string, Item[]>();
+  for (const t of visible) {
+    if (!t.live || t.stage === "done" || !/^(codex|claude|orca):/.test(t.id)) continue;
+    const group = sameNames.get(t.title) ?? [];
+    group.push(t);
+    sameNames.set(t.title, group);
+  }
+  for (const [name, group] of sameNames) {
+    if (group.length < 2) continue;
+    group
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .forEach((t, i) => {
+        const why =
+          t.live?.stale || t.live?.approval ? undefined : t.live?.questions?.[0]?.title.trim();
+        sessionLabelsForDisplay.set(t.id, name + " · " + (i + 1) + (why ? " — " + why : ""));
+      });
+  }
+  const displayTitle = (item: Item) => sessionLabelsForDisplay.get(item.id) ?? item.title;
   const active = groupReplies(
     filtered
       .filter(
@@ -428,7 +450,39 @@ function Board({
   );
   const mine = replyQueue(questions);
   const marks = readMarks(book.results);
-  const outcomes = summarize(filtered, index, marks, live.data, now, l, live.isError);
+  const follow = useFollowTurns(
+    all,
+    now,
+    !!sources?.codex && book.followTurns !== false && !readOnly,
+  );
+  const outcomes = summarize(
+    filtered,
+    index,
+    marks,
+    live.data,
+    now,
+    l,
+    live.isError,
+    follow.visits,
+    space !== "personal" && (!filter || filter === "codex"),
+  );
+  const ready = outcomes.filter((r) => r.state === "attention" || r.state === "ready");
+  const showManual =
+    !desktop || !enabled || book.personal || !!book.tasks.some((t) => t.space === "work");
+  const step =
+    sources && hub.loaded && space !== "personal" && !filter
+      ? projectStep(hub, sources, l, openDesk, () => setQuick(true), marks, now)
+      : undefined;
+  const firstProject = step && !hub.state.profiles.length;
+  const boardOnly =
+    !!sources &&
+    !sources.orca &&
+    !sources.ledgers &&
+    (!sources.folder || sources.folder === "none") &&
+    !hub.state.profiles.length &&
+    !hub.error &&
+    !hub.state.unreadable &&
+    !hub.state.managerHold;
   const byOutcome = new Map(outcomes.map((o) => [o.item.id, o]));
   const done = filtered
     .filter(
@@ -443,6 +497,16 @@ function Board({
     .sort(panelOrder.compare);
   const reviewCount = space === "personal" ? 0 : learningCount + candidates.length;
   const replies = useRef<Drafts>(new Map());
+  useEffect(() => {
+    const pending = new Set(
+      all
+        .filter((t) => t.id.startsWith("codex:") && t.stage === "reply" && !t.live?.stale)
+        .map((t) => draftKey(t)),
+    );
+    for (const key of replies.current.keys()) {
+      if (key.startsWith("codex/") && !pending.has(key)) replies.current.delete(key);
+    }
+  }, [all]);
   const activityTime = useActivityTimes(all);
   const byTime = [...filtered].sort((a, b) => activityTime(b) - activityTime(a));
   const list =
@@ -501,6 +565,10 @@ function Board({
     ),
   ];
   const broken = live.isError || !!pulse?.unavailable.length;
+  const coverage = pulse?.codexCoverage;
+  const partial = !!pulse?.limited;
+  const codexPartial =
+    coverage && (coverage.excluded || coverage.unreadable || coverage.unresolved);
   const sync = live.dataUpdatedAt || query.data?.checked;
   const stats = filtered.filter((t) => t.live && t.stage === "running").length;
   const history =
@@ -798,13 +866,19 @@ function Board({
     show("activity");
     inspectResult(
       key ||
+        ready[0]?.key ||
         outcomes.find((o) => o.state !== "checked" && o.state !== "later")?.key ||
         outcomes[0]?.key ||
         "",
     );
   }
   function updateMark(next: ReviewMark, after?: () => void) {
-    return persist({ ...book, results: replaceMark(marks, next) }, after);
+    const updated = replaceMark(marks, next);
+    if (updated === marks) {
+      message(l("미룬 결과를 먼저 정리하세요.", "Clear a deferred review first."));
+      return;
+    }
+    return persist({ ...book, results: updated }, after);
   }
   function review(row: Outcome, state: ReviewMark["state"], until?: number) {
     const at = Date.now();
@@ -824,7 +898,7 @@ function Board({
       );
       return;
     }
-    void updateMark(next, () => inspectResult(row.key));
+    void updateMark(next, () => inspectResult(row.detached && state === "checked" ? "" : next.key));
   }
   const sessionLabels = Object.fromEntries(
     all.flatMap((t) =>
@@ -868,6 +942,8 @@ function Board({
     const m = t.task;
     const trackingKey = subjectKey(t, pulse?.scope);
     const outcome = byOutcome.get(t.id);
+    const autoFollowing =
+      !!t.live?.turnKey && follow.visits?.get(t.id)?.key === t.live.turnKey && !outcome;
     const reviewMark = marks.find((r) => r.key === trackingKey);
     const repeats = reviewMark?.repeats ?? [];
     const receipts =
@@ -964,11 +1040,12 @@ function Board({
         <small className="sf-elapsed">{clockText(t, now, l)}</small>
         {trackingKey && t.stage !== "reply" && (
           <div className="sf-actions">
+            {autoFollowing && <small>{l("이번 응답 추적 중", "Following this turn")}</small>}
             <button
               className="sf-soft"
               disabled={!outcome && (readOnly || busy || t.live?.stale)}
               onClick={() => {
-                if (outcome) showResult(trackingKey);
+                if (outcome) showResult(outcome.key);
                 else
                   void updateMark(
                     {
@@ -984,7 +1061,11 @@ function Board({
               }}
             >
               <ListChecks />
-              {outcome ? l("결과 보기", "View result") : l("결과 추적", "Track result")}
+              {outcome
+                ? l("결과 보기", "View result")
+                : autoFollowing
+                  ? l("세션 계속 추적", "Keep tracking session")
+                  : l("결과 추적", "Track result")}
             </button>
           </div>
         )}
@@ -1031,6 +1112,7 @@ function Board({
               t.live?.sharedThread,
               t.live?.slackAnswered,
               t.live?.questionKey,
+              t.live?.turnKey,
               t.live?.slackRoute,
               t.live?.questions,
               t.live?.stale,
@@ -1038,6 +1120,7 @@ function Board({
             drafts={replies.current}
             notify={message}
             onAccepted={accepted}
+            onVisit={follow.visits && canFollow(t) && !live.isError ? follow.visit : undefined}
             onProgress={() => void live.refetch()}
             item={t}
             entry={entry}
@@ -1066,6 +1149,8 @@ function Board({
           !t.live.stale &&
           !t.live.approval &&
           !hub.state.managerHold &&
+          !hub.error &&
+          !hub.state.unreadable &&
           hub.state.profiles.some(
             (p) =>
               !p.botManaged && p.provider !== "orca" && p.records.some((r) => r.status === "rule"),
@@ -1074,8 +1159,8 @@ function Board({
               <summary>{l("이미 정한 판단인가요?", "Already decided?")}</summary>
               <small>
                 {l(
-                  "다시 물은 질문으로만 기록합니다. 자동으로 답하지 않습니다.",
-                  "Count this as a repeat. No automatic answer.",
+                  "같은 판단을 연결하면 최근 활동에서 기준을 다시 검토할 수 있어요. 답변은 보내지 않아요.",
+                  "Link a repeat to revisit the guideline in Recent activity. No reply is sent.",
                 )}
               </small>
               {hub.state.profiles
@@ -1261,7 +1346,53 @@ function Board({
         {l("예시로 체험하기", "Try an example")}
         <ArrowRight />
       </button>
+      {(boardOnly || firstProject) && (
+        <details className="sf-more">
+          <summary>
+            {l("프로젝트 기준과 기억 · 선택 사항", "Project guidelines and memory · Optional")}
+          </summary>
+          <small>
+            {l(
+              "보드만 사용할 때는 학습 훅을 설치하거나 검토 AI를 호출하지 않아요. 프로젝트를 선택하고 공유 범위를 확인한 뒤 시작하세요.",
+              "The board installs no learning hooks and requests no AI reviews. Choose a project and review sharing before enabling learning.",
+            )}
+          </small>
+          {firstProject && (
+            <button className="sf-soft" onClick={step.action}>
+              <BookPlus />
+              {step.title}
+            </button>
+          )}
+          <button className="sf-soft" onClick={() => openDesk({})}>
+            <AgentMark profile={contact} />
+            {agentLabel}
+          </button>
+          <button className="sf-soft" onClick={() => show("memory")}>
+            <BookOpen />
+            {header.memory}
+          </button>
+        </details>
+      )}
       {desktop && <NotificationSettings l={l} linked={!!(sources?.orca || sources?.ledgers)} />}
+      {sources?.codex && (
+        <>
+          <label className="sf-switch">
+            <input
+              type="checkbox"
+              checked={book.followTurns !== false}
+              disabled={busy || readOnly}
+              onChange={() => void persist({ ...book, followTurns: book.followTurns === false })}
+            />
+            {l("원래 창에서 연 Codex 질문의 결과 보기", "Follow questions opened in Codex CLI")}
+          </label>
+          <small>
+            {l(
+              "확인된 터미널에서 이번 응답이 끝나면 결과 확인에 표시합니다. 임시 추적은 최대 24시간, 앱을 종료하거나 끄면 사라집니다. 수동 추적은 유지됩니다.",
+              "When that turn ends, it appears in Results. Temporary tracking lasts up to 24 hours and clears on quit or when turned off. Manual tracking stays on.",
+            )}
+          </small>
+        </>
+      )}
       <label>
         {l("화면 언어", "Language")}
         <Picker
@@ -1317,6 +1448,12 @@ function Board({
           <ArrowRight size={16} />
         </button>
       ) : null}
+      {!showManual && (
+        <button className="sf-soft" disabled={readOnly} onClick={() => show("new")}>
+          <Plus />
+          {l("할 일 직접 기록", "Record a task")}
+        </button>
+      )}
       <small>
         {l(
           "직접 추가한 일과 답변은 이 기기에만 저장돼요.",
@@ -1354,16 +1491,13 @@ function Board({
           if (result.error === "cancelled") throw new SetupCancelled();
           if (!result.ok || !result.selected) throw Error();
           setQuick(false);
-          openDesk({ id: result.selected, tab: "review", compose: true });
+          // Keep the reviewed turn as the source. The user still chooses the
+          // destination explicitly before drafting a guideline for that result.
+          if (resultKey === null) openDesk({ id: result.selected, tab: "review", compose: true });
         }}
       />
     );
-  const step =
-    sources && hub.loaded && space !== "personal" && !filter
-      ? projectStep(hub, sources, l, openDesk, () => setQuick(true))
-      : undefined;
   const loading = (desktop && query.isPending) || (enabled && live.isPending);
-  const firstProject = step && !hub.state.profiles.length;
   const bot =
     contact?.provider === "orca" && !hub.error && !hub.state.managerHold ? contact : undefined;
   const view = (
@@ -1374,17 +1508,17 @@ function Board({
         <button className="sf-logo" onClick={() => switchSpace("all")} aria-label="Stillflow">
           <img src={night ? moonLogo : logo} alt="Stillflow" />
         </button>
-        <div className="sf-tabs">
-          {(["all", ...areas] as const).map((a) =>
-            a === "personal" && !book.personal ? null : (
+        {book.personal && (
+          <div className="sf-tabs">
+            {(["all", ...areas] as const).map((a) => (
               <button key={a} aria-pressed={space === a} onClick={() => switchSpace(a)}>
                 {a === "all" ? l("전체 보기", "All") : spaceName(a)}
               </button>
-            ),
-          )}
-        </div>
+            ))}
+          </div>
+        )}
         <div className="sf-tools">
-          {desktop && space !== "personal" && (
+          {desktop && space !== "personal" && (!boardOnly || !!desk) && (
             <button
               aria-pressed={!!desk}
               className="sf-manager"
@@ -1398,19 +1532,23 @@ function Board({
               }
             >
               <AgentMark profile={contact} />
-              <span className="sf-manager-label">{contact?.name ?? "agent"}</span>
+              <span className="sf-manager-label">
+                {contact?.name ?? l("프로젝트 담당", "Managers")}
+              </span>
             </button>
           )}
-          <button
-            disabled={space === "personal"}
-            aria-pressed={!!reader && !desk}
-            onClick={() => show("memory")}
-            title={header.memory}
-            aria-label={header.memory}
-          >
-            <BookOpen />
-            <span>{header.memory}</span>
-          </button>
+          {(!boardOnly || !!reader) && (
+            <button
+              disabled={space === "personal"}
+              aria-pressed={!!reader && !desk}
+              onClick={() => show("memory")}
+              title={header.memory}
+              aria-label={header.memory}
+            >
+              <BookOpen />
+              <span>{header.memory}</span>
+            </button>
+          )}
           <button onClick={() => show("find")} title={header.find} aria-label={header.find}>
             <Search />
           </button>
@@ -1525,7 +1663,7 @@ function Board({
           </button>
         </div>
       )}
-      {enabled && !desk && !reader && (
+      {desktop && !desk && !reader && (
         <SourceBar
           l={l}
           bot={sources?.botNames?.[sources.profile]?.trim() || presence.identity.name}
@@ -1535,6 +1673,7 @@ function Board({
           setFilter={filterBy}
           busy={!pulse}
           failed={live.isError}
+          limited={partial}
           unavailable={pulse?.unavailable ?? []}
           stats={stats}
           waiting={primary.length ? waiting : 0}
@@ -1544,7 +1683,7 @@ function Board({
           settings={() => show(pane === "sources" ? "activity" : "sources")}
         />
       )}
-      {enabled && !desk && !reader && (broken || pulse?.limited) && (
+      {enabled && !desk && !reader && space !== "personal" && (broken || partial) && (
         <output className="sf-connection-note">
           {broken
             ? live.isError
@@ -1552,10 +1691,31 @@ function Board({
               : l("확인할 수 없는 출처", "Unavailable") +
                 " · " +
                 pulse?.unavailable.map(feedTitle).join(", ")
-            : l(
-                "일부 작업은 다음 갱신에서 확인할 수 있어요.",
-                "Only part of the activity is available.",
-              )}
+            : ""}
+          {codexPartial && coverage
+            ? (broken ? " · " : "") +
+              l(
+                "Codex 최근 6시간 · 파일 " +
+                  coverage.inspected +
+                  "개 확인, " +
+                  coverage.excluded +
+                  "개 범위 밖" +
+                  (coverage.unreadable ? " · 읽기 실패 " + coverage.unreadable : "") +
+                  (coverage.unresolved ? " · 이전 대기 " + coverage.unresolved + "건 미확인" : ""),
+                "Codex · last 6h · " +
+                  coverage.inspected +
+                  " files checked, " +
+                  coverage.excluded +
+                  " outside scope" +
+                  (coverage.unreadable ? " · " + coverage.unreadable + " read errors" : "") +
+                  (coverage.unresolved
+                    ? " · " + coverage.unresolved + " previous waits unverified"
+                    : ""),
+              )
+            : null}
+          {(pulse?.orcaLimited ?? (partial && !codexPartial)) && (
+            <span> {l("Orca 목록 일부만 확인됨", "Partial Orca list")}</span>
+          )}
         </output>
       )}
       {desk ? (
@@ -1673,11 +1833,18 @@ function Board({
                     : enabled && space !== "personal"
                       ? broken
                         ? l("출처 연결을 확인하세요", "Check your sources")
-                        : l(
-                            "지금은 내 답을 기다리는 일이 없어요",
-                            "Nothing needs your reply right now",
-                          )
-                      : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
+                        : partial
+                          ? l(
+                              "확인한 범위에 대기 질문이 없어요",
+                              "No questions in the checked sources",
+                            )
+                          : l(
+                              "지금은 내 답을 기다리는 일이 없어요",
+                              "Nothing needs your reply right now",
+                            )
+                      : desktop && space !== "personal"
+                        ? l("연결할 도구를 선택하세요", "Choose a tool to connect")
+                        : l("첫 번째 일을 추가해 보세요.", "Add your first task.")}
                 </h2>
                 {!loading && space !== "personal" && (
                   <>
@@ -1698,12 +1865,12 @@ function Board({
                                 "Start work in a connected tool. A pink knot marks your turn.",
                               )
                             : l(
-                                "직접 기록하거나 예시로 질문과 기준을 살펴보세요.",
-                                "Record a task or try the example.",
+                                "먼저 예시를 살펴보거나 출처 설정에서 쓰던 도구를 연결하세요.",
+                                "Try a sample session or connect your tools in Source settings.",
                               )}
                     </p>
                     <div className="ag-actions">
-                      {broken ? (
+                      {broken || (desktop && !enabled) ? (
                         <button className="sf-solid" onClick={() => show("sources")}>
                           {header.sources}
                         </button>
@@ -1726,7 +1893,9 @@ function Board({
                       )}
                       <button
                         className={
-                          broken || bot || (step && !firstProject) ? "sf-soft" : "sf-solid"
+                          broken || (desktop && !enabled) || bot || (step && !firstProject)
+                            ? "sf-soft"
+                            : "sf-solid"
                         }
                         onClick={() => preview(true)}
                       >
@@ -1735,7 +1904,7 @@ function Board({
                     </div>
                   </>
                 )}
-                {!loading && (!enabled || space === "personal") && (
+                {!loading && space === "personal" && (
                   <button disabled={readOnly} className="sf-soft" onClick={() => show("new")}>
                     <Plus />
                     {header.new}
@@ -1780,7 +1949,7 @@ function Board({
                             {t.live && t.live.project && t.live.project !== t.title && (
                               <span className="sf-project">{t.live.project}</span>
                             )}
-                            <strong title={t.title}>{t.title}</strong>
+                            <strong title={displayTitle(t)}>{displayTitle(t)}</strong>
                             <span className="sf-meta">
                               {t.agents.length || managerFor(t) ? assignees(t, true) : origin(t)}
                               <i>·</i>
@@ -1859,6 +2028,9 @@ function Board({
               settings
             ) : pane === "sources" && sources ? (
               <SourceForm
+                globalBot={
+                  hub.state.profiles.find((p) => p.provider === "orca" && !p.project)?.name
+                }
                 initial={{
                   ...sources,
                   manage: managed,
@@ -1923,10 +2095,23 @@ function Board({
                     {l("전체 기록 보기", "Show all records")}
                   </button>
                 )}
-                {pane === "activity" && (
+                {(pane === "activity" || (pane === "mine" && !mine.length && ready.length > 0)) && (
                   <RecentAnswers rows={outcomes} select={showResult} l={l} now={now} />
                 )}
-                {pane === "activity" && step && !loading && <ProjectStep step={step} />}
+                {pane === "activity" &&
+                  follow.uncertain &&
+                  space !== "personal" &&
+                  (!filter || filter === "codex") && (
+                    <small className="sf-note">
+                      {l(
+                        "다녀온 Codex 작업의 종료를 확인할 수 없어요. 원래 창에서 확인하세요.",
+                        "A visited Codex turn could not be verified. Check the original window.",
+                      )}
+                    </small>
+                  )}
+                {pane === "activity" && step && !firstProject && !loading && (
+                  <ProjectStep step={step} />
+                )}
                 {space !== "personal" &&
                   manager &&
                   offerTracking &&
@@ -1939,10 +2124,23 @@ function Board({
                     />
                   )}
                 {!list.length &&
-                  !(pane === "activity" && (step || filtered.length || outcomes.length)) && (
+                  !(
+                    pane === "activity" &&
+                    ((step && !firstProject) || filtered.length || outcomes.length)
+                  ) && (
                     <p className="sf-note">
                       {pane === "mine"
-                        ? l("지금 확인할 일이 없어요.", "Nothing needs your attention right now.")
+                        ? broken || partial
+                          ? l(
+                              "확인된 질문이 없어요. 미확인 출처를 확인하세요.",
+                              "No confirmed waits. Some sources are incomplete.",
+                            )
+                          : ready.length
+                            ? l("기다리는 질문은 없어요.", "No questions waiting.")
+                            : l(
+                                "지금 확인할 일이 없어요.",
+                                "Nothing needs your attention right now.",
+                              )
                         : l("표시할 기록이 없어요.", "No records to show.")}
                     </p>
                   )}
@@ -1951,7 +2149,7 @@ function Board({
                     {list.map((t) => (
                       <button
                         key={t.id}
-                        title={t.title}
+                        title={displayTitle(t)}
                         onClick={() => open(t.id)}
                         onPointerEnter={() => light(t.id)}
                         onPointerLeave={() => light("")}
@@ -1961,7 +2159,7 @@ function Board({
                         <time>{updatedTime(previewing ? activityTime(t) : t.updated, now)}</time>
                         <i className={t.stage} />
                         <span>
-                          <b>{t.title}</b>
+                          <b>{displayTitle(t)}</b>
                           {t.interview && !previewing && (
                             <small>
                               {t.interview
@@ -2125,10 +2323,12 @@ function Board({
         </div>
       )}
       <div className="sf-foot">
-        <button onClick={() => show("new")} className="sf-add" disabled={readOnly}>
-          <Plus />
-          {header.new}
-        </button>
+        {showManual && (
+          <button onClick={() => show("new")} className="sf-add" disabled={readOnly}>
+            <Plus />
+            {header.new}
+          </button>
+        )}
         {desktop && (
           <button
             onClick={refresh}
@@ -2157,8 +2357,7 @@ function Board({
           aria-pressed={resultKey !== null}
         >
           <ListChecks />
-          {l("결과 확인", "Review results")}{" "}
-          {outcomes.filter((r) => r.state === "attention" || r.state === "ready").length}
+          {l("결과 확인", "Review results")} {ready.length}
         </button>
         <button className="sf-completed" onClick={() => show("done")}>
           {l("완료", "Done")} {done.length}
