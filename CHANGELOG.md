@@ -1,5 +1,11 @@
 # Releases
 
+## [0.12.2 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.2)
+
+- Choose **Newest session first** (the default) or **Oldest session first** on the board. Stillflow remembers the direction across launches.
+- Both directions use session creation time. Starting another task resets its clock without moving the session. Hover over the clock to compare the task and session start times.
+- History continues to show the most recent activity first.
+
 ## [0.12.1 beta](https://github.com/sh5623/stillflow/releases/tag/v0.12.1)
 
 - Keep the left-hand flow in session start order, oldest first. Activity and questions no longer reshuffle the list. History still shows the latest activity first.

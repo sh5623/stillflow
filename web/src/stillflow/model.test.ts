@@ -119,13 +119,13 @@ describe("session lanes and task time", () => {
       ]),
       enabled,
     ).items;
-    expect(bySessionStart(items).map((i) => i.id)).toEqual([
+    expect(bySessionStart(items, "oldest").map((i) => i.id)).toEqual([
       "claude:a",
       "claude:c",
       "claude:b",
       "claude:d",
     ]);
-    expect(bySessionStart([...items].reverse())).toEqual(bySessionStart(items));
+    expect(bySessionStart([...items].reverse(), "oldest")).toEqual(bySessionStart(items, "oldest"));
     expect(items[0]?.id).toEqual("claude:b");
   });
   it("formats elapsed wall time across unit boundaries", () => {
@@ -154,5 +154,73 @@ describe("session lanes and task time", () => {
     expect(
       elapsedOrigin({ ...item, started: null, sessionStarted: null, firstSeen: NaN }, 1000),
     ).toBeNull();
+  });
+});
+
+describe("session creation order", () => {
+  it.each(["newest", "oldest"] as const)(
+    "keeps %s order across fresh requests, activity and questions",
+    (order) => {
+      const items = snapshot(
+        feed([
+          {
+            ...row,
+            id: "codex:current",
+            sources: ["codex"],
+            sessionStarted: 100,
+            started: 850,
+            updated: 875,
+          },
+          { ...row, id: "claude:earliest", sessionStarted: 20, started: 300, updated: 990 },
+          { ...row, id: "claude:later", sessionStarted: 470, started: 700, updated: 880 },
+          { ...row, id: "claude:unknown", sessionStarted: null, started: 900, updated: 1000 },
+        ]),
+        enabled,
+      ).items;
+      const expected =
+        order === "newest"
+          ? ["claude:later", "codex:current", "claude:earliest", "claude:unknown"]
+          : ["claude:earliest", "codex:current", "claude:later", "claude:unknown"];
+      expect(bySessionStart(items, order).map((x) => x.id)).toEqual(expected);
+      const changed = items
+        .slice()
+        .reverse()
+        .map((item, i) => ({
+          ...item,
+          started: 1000 + i,
+          updated: 1200 + i,
+          stage: "running" as const,
+        }));
+      expect(bySessionStart(changed, order).map((x) => x.id)).toEqual(expected);
+    },
+  );
+  it("uses stable first observations, breaks ties by session ID and never substitutes a turn clock", () => {
+    const items = snapshot(
+      feed([
+        { ...row, id: "claude:z", started: null, sessionStarted: 350 },
+        { ...row, id: "claude:d", started: 451, firstSeen: 300 },
+        { ...row, id: "claude:c", started: 488, firstSeen: 300, updated: 900 },
+        { ...row, id: "claude:x", started: 180 },
+        { ...row, id: "claude:a", started: null, sessionStarted: null },
+      ]),
+      enabled,
+    ).items;
+    expect(bySessionStart(items, "newest").map((i) => i.id)).toEqual([
+      "claude:z",
+      "claude:c",
+      "claude:d",
+      "claude:a",
+      "claude:x",
+    ]);
+    expect(bySessionStart(items, "oldest").map((i) => i.id)).toEqual([
+      "claude:c",
+      "claude:d",
+      "claude:z",
+      "claude:a",
+      "claude:x",
+    ]);
+    for (const order of ["newest", "oldest"] as const) {
+      expect(bySessionStart(items, order)).toEqual(bySessionStart([...items].reverse(), order));
+    }
   });
 });

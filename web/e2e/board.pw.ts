@@ -285,6 +285,7 @@ test("the flow keeps only work, questions, approvals and unconfirmed requests", 
   page,
 }) => {
   const f = demo("en", true);
+  f.settings.sessionOrder = "oldest";
   const [ask, working, idle, done] = f.feed.rows;
   idle.state = "waiting";
   const approval = {
@@ -537,6 +538,7 @@ test("the flow stays in session start order across activity, new turns and filte
   page,
 }) => {
   const f = demo("en", true);
+  f.settings.sessionOrder = "oldest";
   f.feed.rows[2].updated = f.feed.checked;
   await start(page, f);
   const titles = page.locator(".tasks .task-title");
@@ -567,6 +569,7 @@ test("elapsed time ticks without updates, reflects the new request, and labels f
   page,
 }) => {
   const f = demo("ko", true);
+  f.settings.sessionOrder = "oldest";
   await page.clock.install({ time: new Date(f.feed.checked - 3000) });
   await page.clock.pauseAt(new Date(f.feed.checked));
   // The one-hour session is newer than the 1h 00m 10s session even though
@@ -659,4 +662,96 @@ test("the find shortcut opens a focused search and Escape restores the preview",
   await page.keyboard.press("Escape");
   await expect(page.getByRole("searchbox")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "See all" })).toBeVisible();
+});
+
+test("offer only two directions by creation time and keep an older conversation fixed across turns", async ({
+  page,
+}) => {
+  const f = demo("ko", true);
+  const [codex, claude, gemini] = f.feed.rows;
+  const now = f.feed.checked;
+  Object.assign(codex, {
+    sessionStarted: now - 6 * 3600000,
+    started: now - 59000,
+    updated: now - 40000,
+  });
+  Object.assign(claude, {
+    sessionStarted: now - 8 * 3600000,
+    started: now - 8 * 60000,
+    updated: now,
+  });
+  Object.assign(gemini, {
+    sessionStarted: now - 3600000,
+    started: now - 3 * 60000,
+    updated: now - 2000,
+  });
+  await page.clock.setFixedTime(new Date(now));
+  await start(page, f);
+  const order = page.getByRole("combobox", { name: "세션 생성 순서" });
+  const titles = page.locator(".tasks .task-title");
+  const newest = [gemini.title, codex.title, claude.title];
+  const oldest = [claude.title, codex.title, gemini.title];
+  await expect(order.locator("option")).toHaveText(["최신 세션순", "오래된 세션순"]);
+  await expect(order).toHaveValue("newest");
+  await expect(titles).toHaveText(newest);
+  await expect(page.locator(".elapsed").nth(1)).toHaveText("59초");
+  await page.locator(".sf-entry.reply").click();
+  await order.selectOption("oldest");
+  await expect(titles).toHaveText(oldest);
+  await expect(page.locator(".details h2")).toHaveText(codex.title);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".history-title strong").first()).toHaveText(claude.title);
+  await page.reload();
+  await expect(order).toHaveValue("oldest");
+  await expect(titles).toHaveText(oldest);
+  await page.evaluate(() => {
+    const { rows } = window.fixture.feed;
+    rows[0].started = Date.now();
+    rows[0].updated = Date.now();
+    rows[0].state = "running";
+    rows.reverse();
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".elapsed").nth(1)).toHaveText("0초");
+  await expect(titles).toHaveText(oldest);
+  await order.selectOption("newest");
+  await expect(titles).toHaveText(newest);
+  await page.evaluate(() => {
+    const { rows } = window.fixture.feed;
+    for (const row of rows) {
+      if (["claude", "codex"].includes((row.sources as string[])[0])) {
+        row.state = "reply";
+        row.updated = Date.now() + 1000;
+      }
+    }
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.locator(".needs")).toContainText("2");
+  await expect(titles).toHaveText(newest);
+  await page.locator(".needs").click();
+  await expect(titles).toHaveText([codex.title, claude.title]);
+  await order.selectOption("oldest");
+  await expect(titles).toHaveText([claude.title, codex.title]);
+  await expect(page.locator(".details h2")).toHaveText(codex.title);
+});
+
+test("failed order change keeps the visible preference and existing task positions", async ({
+  page,
+}) => {
+  const f = demo("en", true);
+  await start(page, f);
+  const order = page.getByRole("combobox", { name: "Session creation order" });
+  await expect(order.locator("option")).toHaveText([
+    "Newest session first",
+    "Oldest session first",
+  ]);
+  await expect(page.locator(".tasks .sf-entry")).toHaveCount(3);
+  const before = await page.locator(".tasks .task-title").allTextContents();
+  await page.evaluate(() => {
+    window.fixture.rejectSave = true;
+  });
+  await order.selectOption("oldest");
+  await expect(page.getByRole("alert")).toContainText("save");
+  await expect(order).toHaveValue("newest");
+  await expect(page.locator(".tasks .task-title")).toHaveText(before);
 });

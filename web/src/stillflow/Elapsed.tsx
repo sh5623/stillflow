@@ -46,7 +46,17 @@ export function Elapsed({ item, t }: { item: Item; t: Translate }) {
   ];
   const delta = Math.max(0, Math.floor((now - origin.at) / 1000));
   const text = duration(delta, t);
-  const title = label + " · " + new Date(origin.at).toLocaleString();
+  const orderAt = item.sessionStarted || item.firstSeen;
+  const title = [
+    label + " · " + new Date(origin.at).toLocaleString(),
+    orderAt && origin.kind === "task"
+      ? (item.sessionStarted ? t("세션 생성", "Session created") : t("첫 감지", "First detected")) +
+        " · " +
+        new Date(orderAt).toLocaleString()
+      : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
   return (
     <time
       className="elapsed"

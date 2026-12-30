@@ -493,6 +493,53 @@
   border-left: 1px solid var(--line);
   padding-left: 14px;
 }
+.sort-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-right: 6px;
+  color: var(--main);
+  font-size: 13px;
+  font-weight: 670;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  white-space: nowrap;
+}
+.sort-control:hover {
+  background: var(--glow);
+}
+.sort-control select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 0 31px 0 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.sort-control svg {
+  pointer-events: none;
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  left: 11px;
+}
+.sort-control svg:last-child {
+  left: auto;
+  right: 9px;
+}
+@media (max-width: 690px) {
+  .sort-control select {
+    width: 34px;
+    color: transparent;
+    padding: 0;
+  }
+  .sort-control svg {
+    left: 9px;
+  }
+  .sort-control svg:last-child {
+    display: none;
+  }
+}
 .summary {
   display: flex;
   align-items: center;

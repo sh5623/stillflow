@@ -1,11 +1,13 @@
 export const providers = ["claude", "codex", "gemini", "grok"] as const;
 export type Provider = (typeof providers)[number];
 export const names = { claude: "Claude", codex: "Codex", gemini: "Gemini", grok: "Grok" };
+export type SessionOrder = "newest" | "oldest";
 export type Settings = {
   configured: boolean;
   providers: Record<Provider, boolean>;
   language: "ko" | "en";
   theme: "auto" | "light" | "dark";
+  sessionOrder: SessionOrder;
   menu: boolean;
   dock: boolean;
 };

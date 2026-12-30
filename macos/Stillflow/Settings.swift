@@ -27,6 +27,26 @@ struct Settings: Codable, Equatable {
   var theme = "auto"
   var menu = true
   var dock = true
+  var sessionOrder = "newest"
+
+  init() {}
+
+  init(from decoder: Decoder) throws {
+    let values = try decoder.container(keyedBy: CodingKeys.self)
+    configured = try values.decode(Bool.self, forKey: .configured)
+    providers = try values.decode([String: Bool].self, forKey: .providers)
+    language = try values.decode(String.self, forKey: .language)
+    theme = try values.decode(String.self, forKey: .theme)
+    menu = try values.decode(Bool.self, forKey: .menu)
+    dock = try values.decode(Bool.self, forKey: .dock)
+    // Old preferences have no sort key. An explicit null or unknown order is invalid.
+    if values.contains(.sessionOrder) {
+      sessionOrder = try values.decode(String.self, forKey: .sessionOrder)
+      // Build 29's third option used ascending session creation time.
+      if sessionOrder == "session" { sessionOrder = "oldest" }
+      guard ["oldest", "newest"].contains(sessionOrder) else { throw SourceError.invalid }
+    }
+  }
 
   private static let key = "flowSettingsV1"
   var selected: [Provider] {
@@ -35,7 +55,7 @@ struct Settings: Codable, Equatable {
   var object: [String: Any] {
     [
       "configured": configured, "providers": providers, "language": language, "theme": theme,
-      "menu": menu, "dock": dock,
+      "menu": menu, "dock": dock, "sessionOrder": sessionOrder,
     ]
   }
 
@@ -49,6 +69,7 @@ struct Settings: Codable, Equatable {
   }
 
   static func save(_ body: [String: Any], to defaults: UserDefaults) throws -> Settings {
+    guard body["sessionOrder"] as? String != "session" else { throw SourceError.invalid }
     var input = body
     input["configured"] = true
     let settings = try decode(JSONSerialization.data(withJSONObject: input))

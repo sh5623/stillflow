@@ -1,4 +1,4 @@
-import type { Item, Translate } from "./model";
+import type { Item, SessionOrder, Translate } from "./model";
 
 function valid(at: number | null | undefined, now = Number.MAX_SAFE_INTEGER): at is number {
   return typeof at === "number" && Number.isSafeInteger(at) && at > 0 && at <= now + 1000;
@@ -7,13 +7,20 @@ function valid(at: number | null | undefined, now = Number.MAX_SAFE_INTEGER): at
 function sessionStart(item: Item) {
   if (valid(item.sessionStarted)) return item.sessionStarted;
   if (valid(item.firstSeen)) return item.firstSeen;
-  if (valid(item.started)) return item.started;
-  return Number.MAX_SAFE_INTEGER;
+  return null;
 }
 
-// A session keeps its lane across new turns, question transitions and log updates.
-export function bySessionStart(items: Item[]) {
-  return [...items].sort((a, b) => sessionStart(a) - sessionStart(b) || a.id.localeCompare(b.id));
+// The clock can restart on each turn. Neither turn time nor activity affects position.
+export function bySessionStart(items: Item[], order: SessionOrder) {
+  const direction = order === "oldest" ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const left = sessionStart(a);
+    const right = sessionStart(b);
+    if (left === right) return a.id.localeCompare(b.id);
+    if (left === null) return 1;
+    if (right === null) return -1;
+    return (left - right) * direction;
+  });
 }
 
 export function elapsedOrigin(item: Item, now: number) {

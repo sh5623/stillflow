@@ -117,6 +117,7 @@ import Foundation
     defer { defaults.removePersistentDomain(forName: suite) }
     let first = Settings.load(defaults)
     check(!first.configured && first.selected.isEmpty, "no collection before confirmation")
+    check(first.object["sessionOrder"] as? String == "newest", "newest sessions first by default")
     check(first.providers.values.filter { $0 }.count == 4, "four providers preselected")
     let legacy = Data(#"{"claude":false,"codex":true,"extra":true}"#.utf8)
     defaults.set(legacy, forKey: "liveSources")
@@ -129,10 +130,12 @@ import Foundation
     body["theme"] = "light"
     body["menu"] = false
     body["language"] = "ko"
+    body["sessionOrder"] = "oldest"
     body["questions"] = ["Private content"]
     let settings = try Settings.save(body, to: defaults)
     check(settings.configured && settings.selected == [.codex], "only selected providers")
     check(settings == Settings.load(defaults), "settings round trip")
+    check(settings.object["sessionOrder"] as? String == "oldest", "persist oldest-first order")
     check(
       !settings.menu && settings.dock && settings.language == "ko" && settings.theme == "light",
       "preferences")
@@ -144,12 +147,26 @@ import Foundation
     body = settings.object
     body["theme"] = "invalid"
     check((try? Settings.save(body, to: defaults)) == nil, "invalid values rejected")
+    body = settings.object
+    for order: Any in ["session", "recent", "", true, NSNull()] {
+      body["sessionOrder"] = order
+      check((try? Settings.save(body, to: defaults)) == nil, "invalid session order rejected")
+    }
     check(settings == Settings.load(defaults), "bad data does not modify settings")
     var previous = settings.object
     previous["hideIdle"] = true
     defaults.set(try JSONSerialization.data(withJSONObject: previous), forKey: "flowSettingsV1")
     check(
       Settings.load(defaults) == settings, "ignore the retired filter without losing preferences")
+    previous.removeValue(forKey: "sessionOrder")
+    defaults.set(try JSONSerialization.data(withJSONObject: previous), forKey: "flowSettingsV1")
+    var migrated = settings
+    migrated.sessionOrder = "newest"
+    check(Settings.load(defaults) == migrated, "legacy selections and theme survive the new default")
+    check(try Settings.save(migrated.object, to: defaults) == migrated, "save newest-first order")
+    previous["sessionOrder"] = "session"
+    defaults.set(try JSONSerialization.data(withJSONObject: previous), forKey: "flowSettingsV1")
+    check(Settings.load(defaults) == settings, "migrate legacy fixed order to oldest session first")
     body = settings.object
     body["providers"] = settings.providers.mapValues { _ in false }
     let paused = try Settings.save(body, to: defaults)

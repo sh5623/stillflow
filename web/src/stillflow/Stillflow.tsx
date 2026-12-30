@@ -1,5 +1,5 @@
-import { Moon, Settings as Gear, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ArrowUpDown, ChevronDown, Moon, Settings as Gear, Sun } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { desktop, request } from "../desktop/bridge";
 import { bySessionStart, clock, duplicateLabels } from "./boardOrder";
 import { activeWork, mergeHistory } from "./history";
@@ -27,7 +27,11 @@ type BoardProps = {
 function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProps) {
   const { feed, failed } = useFeed(settings);
   const archive = useHistory(settings.providers, failed ? -1 : feed?.historyRevision);
-  const ordered = bySessionStart(feed?.items ?? []);
+  const ordered = bySessionStart(feed?.items ?? [], settings.sessionOrder);
+  const flow = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (flow.current) flow.current.scrollTop = 0;
+  }, [settings.sessionOrder]);
   const history = mergeHistory(archive.saved, ordered);
   const labels = duplicateLabels(history);
   const [query, setQuery] = useState<string | null>(null);
@@ -114,6 +118,24 @@ function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProp
           )}
         </div>
         <div className="board-controls">
+          <label
+            className="sort-control"
+            title={t("세션 생성 시각 기준 정렬", "Sort by session creation time")}
+          >
+            <ArrowUpDown aria-hidden="true" />
+            <select
+              aria-label={t("세션 생성 순서", "Session creation order")}
+              value={settings.sessionOrder}
+              disabled={saving}
+              onChange={(e) =>
+                save({ ...settings, sessionOrder: e.target.value as Settings["sessionOrder"] })
+              }
+            >
+              <option value="newest">{t("최신 세션순", "Newest session first")}</option>
+              <option value="oldest">{t("오래된 세션순", "Oldest session first")}</option>
+            </select>
+            <ChevronDown aria-hidden="true" />
+          </label>
           <button
             className="icon-btn"
             title={themeAction}
@@ -164,7 +186,7 @@ function Board({ settings, edit, t, night, save, saving, saveFailed }: BoardProp
       )}
       <div className="layout">
         {rows.length ? (
-          <div className="tasks" role="region" aria-label={t("작업 흐름", "Task flow")}>
+          <div ref={flow} className="tasks" role="region" aria-label={t("작업 흐름", "Task flow")}>
             {filtered && (
               <button className="show-all" onClick={() => setQuestionsOnly(false)}>
                 {t("모든 작업 보기", "Show all tasks")}
@@ -298,10 +320,17 @@ export default function Stillflow() {
   async function save(draft: Settings) {
     if (saving) return;
     setSaveState("saving");
-    const { providers, language, theme, menu, dock } = draft;
+    const { providers, language, theme, menu, dock, sessionOrder } = draft;
     try {
       const next = desktop
-        ? await request<Settings>("configure", { providers, language, theme, menu, dock })
+        ? await request<Settings>("configure", {
+            providers,
+            language,
+            theme,
+            menu,
+            dock,
+            sessionOrder,
+          })
         : { ...draft, configured: true };
       set(next);
       setEditing(false);
@@ -344,6 +373,7 @@ export default function Stillflow() {
         providers: { claude: true, codex: true, gemini: true, grok: true },
         language: navigator.language.startsWith("ko") ? "ko" : "en",
         theme: "auto",
+        sessionOrder: "newest",
         menu: true,
         dock: true,
       });

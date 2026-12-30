@@ -71,6 +71,7 @@ export function demo(language = "en", configured = false) {
       configured,
       language,
       theme: "auto",
+      sessionOrder: "newest",
       menu: true,
       dock: true,
       providers: { claude: true, codex: true, gemini: true, grok: true },
